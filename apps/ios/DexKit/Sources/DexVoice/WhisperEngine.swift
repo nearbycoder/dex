@@ -156,6 +156,12 @@ public actor WhisperTranscriber: VoiceTranscribing {
         self.store = store
     }
 
+    /// Releases the loaded Whisper model to reclaim memory once transcription finishes or before voice encoding.
+    public func unload() {
+        runnerTask?.cancel()
+        runnerTask = nil
+    }
+
     private func loadRunner(progress: @escaping @Sendable (Double) -> Void) async throws -> WhisperExecuTorchRunner {
         if let runnerTask { return try await runnerTask.value }
         let server = server

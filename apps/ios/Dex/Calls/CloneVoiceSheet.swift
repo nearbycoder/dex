@@ -125,6 +125,7 @@ struct CloneVoiceSheet: View {
             .onDisappear {
                 stopPlaying()
                 recorder?.cancel()
+                Task { await Calls.unloadWhisper() }
             }
         }
     }
@@ -771,6 +772,8 @@ struct CloneVoiceSheet: View {
             transcribeProgress = nil
         }
         do {
+            // Free any resident Reverb TTS model before loading Whisper so peak memory stays low on iPhone.
+            await Calls.unloadReverb()
             let transcriber = Calls.transcriber(for: client)
             let result = try await transcriber.transcribe(
                 samples16k: clip.samples16k,
@@ -804,6 +807,8 @@ struct CloneVoiceSheet: View {
             cloneProgress = nil
         }
         do {
+            // Free Whisper and any loaded TTS model before running the codec encoder so only one model is in RAM.
+            await Calls.unloadAll()
             let cloner = Calls.cloner(for: client)
             let encoded = try await cloner.cloneVoice(
                 samples24k: clip.samples24k,

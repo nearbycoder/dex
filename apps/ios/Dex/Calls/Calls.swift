@@ -100,6 +100,26 @@ enum Calls {
         return engine
     }
 
+    /// Releases loaded Reverb TTS models to keep peak memory low before running Whisper or voice cloning.
+    static func unloadReverb() async {
+        for engine in reverbEngines.values {
+            await engine.unload()
+        }
+    }
+
+    /// Releases loaded Whisper models when leaving the Clone Voice sheet or starting voice encoding.
+    static func unloadWhisper() async {
+        for engine in whisperEngines.values {
+            await engine.unload()
+        }
+    }
+
+    /// Releases all cached ExecuTorch models (called before heavy voice encoding and on memory warnings).
+    static func unloadAll() async {
+        await unloadReverb()
+        await unloadWhisper()
+    }
+
     /// Starts a voice call with a sidekick, agent, or chat: what you say goes to the conversation marked as spoken.
     static func start(target: CallTarget, feed: ChatFeed, client: DexClient) -> VoiceCall {
         let listener: SpeechListening

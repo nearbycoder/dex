@@ -341,6 +341,7 @@ public enum VoiceModelKey: String, CaseIterable, Sendable, Hashable {
     case reverbXnnpack8da8w = "reverb-xnnpack-8da8w.pte"
     case reverbMlxInt4 = "reverb-mlx-int4.pte"
     case reverbCodecDecoderCoreML = "reverb-codec-decoder-coreml-fp16.pte"
+    case reverbCodecEncoderXnnpack = "reverb-codec-encoder-xnnpack-int8.pte"
     case reverbCodecEncoderCoreML = "reverb-codec-encoder-coreml-int4.pte"
     case reverbTokenizer = "reverb-tokenizer.json"
     case whisperBaseCoreML = "whisper-base-coreml-fp16.pte"
@@ -353,7 +354,7 @@ public enum VoiceModelKey: String, CaseIterable, Sendable, Hashable {
     public var version: String {
         switch self {
         case .reverbXnnpack8da8w, .reverbMlxInt4, .reverbTokenizer: VoiceText.reverbRevision
-        case .reverbCodecDecoderCoreML, .reverbCodecEncoderCoreML: VoiceText.reverbCodecRevision
+        case .reverbCodecDecoderCoreML, .reverbCodecEncoderXnnpack, .reverbCodecEncoderCoreML: VoiceText.reverbCodecRevision
         case .whisperBaseCoreML, .whisperBaseMlx, .whisperTokenizer: VoiceText.whisperRevision
         case .legacyTinyVoca: String(VoiceText.revision.prefix(12))
         }
@@ -365,6 +366,7 @@ public enum VoiceModelKey: String, CaseIterable, Sendable, Hashable {
         case .reverbXnnpack8da8w: 326_000_000
         case .reverbMlxInt4: 232_000_000
         case .reverbCodecDecoderCoreML: 44_000_000
+        case .reverbCodecEncoderXnnpack: 400_000_000
         case .reverbCodecEncoderCoreML: 136_000_000
         case .reverbTokenizer: 2_200_000
         case .whisperBaseCoreML: 146_000_000

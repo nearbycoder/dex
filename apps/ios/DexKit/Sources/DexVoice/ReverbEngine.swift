@@ -2,16 +2,15 @@ import DexCore
 import ExecuTorch
 import Foundation
 
-// DexVoice: Reverb-TTS (XNNPACK 8da8w backbone + CoreML fp16 Higgs codec decoder + lazy CoreML int4 Higgs codec encoder)
+// DexVoice: Reverb-TTS (XNNPACK 8da8w backbone + CoreML fp16 Higgs codec decoder + lazy XNNPACK int8 Higgs codec encoder)
 // on ExecuTorch, apart from DexCore so only the app links the ExecuTorch runtime, not widgets or notification extensions.
 
-/// Low-level ExecuTorch runner for Reverb-TTS synthesis and optional zero-shot voice encoding.
+/// Low-level ExecuTorch runner for Reverb-TTS synthesis.
 /// Owned exclusively inside the `ReverbSynthesizer` actor so every ExecuTorch call is strictly serialized.
 final class ReverbExecuTorchRunner: @unchecked Sendable {
     private let backbone: Module
     private let decoder: Module
     private let tokenizer: HFTokenizer
-    private var encoder: Module?
 
     private let maxPromptTokens = 512
     private let minTargetFrames = ReverbSampler.minFrames
@@ -31,13 +30,6 @@ final class ReverbExecuTorchRunner: @unchecked Sendable {
         self.backbone = backbone
         self.decoder = decoder
         self.tokenizer = tokenizer
-    }
-
-    func loadEncoder(at url: URL) throws {
-        guard encoder == nil else { return }
-        let mod = Module(filePath: url.path, loadMode: .mmap)
-        try mod.load("forward")
-        self.encoder = mod
     }
 
     /// Synthesizes prepared text in a Reverb voice reference into 24 kHz mono PCM samples.
@@ -174,30 +166,6 @@ final class ReverbExecuTorchRunner: @unchecked Sendable {
         }
         return ReverbSampler.postprocess(audioTensor.scalars())
     }
-
-    /// Encodes 24 kHz mono PCM (3–20 s) into compact `[8, frames]` Higgs Audio v2 codec codes.
-    func encodeVoice(samples24k: [Float]) throws -> (codes: [Int32], frames: Int, speechFrames: Int) {
-        guard let encoder else {
-            throw VoiceError("Voice cloning encoder is not loaded.")
-        }
-        let frameCount = min(samples24k.count / VoiceCodec.frameSamples, VoiceCodec.maxFrames)
-        guard frameCount >= VoiceCodec.minFrames else {
-            throw VoiceError("Voice recording must be at least \(VoiceCodec.minSeconds) seconds long.")
-        }
-        let clip = Array(samples24k.prefix(frameCount * VoiceCodec.frameSamples))
-        let audioTensor = Tensor<Float>(clip, shape: [frameCount, VoiceCodec.frameSamples])
-        let outputs = try encoder.forward([audioTensor])
-        guard let codesTensor: Tensor<Int64> = outputs.first?.tensor() else {
-            throw VoiceError("Voice encoder returned no codec codes.")
-        }
-        let rawCodes = codesTensor.scalars()
-        guard rawCodes.count == VoiceCodec.codebooks * frameCount else {
-            throw VoiceError("Unexpected voice codec output size.")
-        }
-        let codes = rawCodes.map { Int32(clamping: max(0, min($0, Int64(VoiceCodec.codes - 1)))) }
-        let speechFrames = ReverbSampler.speechFrames(clip, sampleRate: VoiceText.sampleRate)
-        return (codes, frameCount, speechFrames)
-    }
 }
 
 /// On-device Reverb-TTS synthesizer and voice cloner backed by Dex's model proxy and `VoiceModelStore`.
@@ -207,7 +175,6 @@ public actor ReverbSynthesizer: VoiceSynthesizing, VoiceCloning {
     private let store: VoiceModelStore
 
     private var runnerTask: Task<ReverbExecuTorchRunner, Error>?
-    private var encoderLoaded = false
     private var customVoiceCache: [String: ReverbVoiceReference] = [:]
 
     public static let ttsBundle: [VoiceModelKey] = [
@@ -223,6 +190,12 @@ public actor ReverbSynthesizer: VoiceSynthesizing, VoiceCloning {
 
     public func prepare(progress: @escaping @Sendable (Double) -> Void) async throws {
         _ = try await loadRunner(progress: progress)
+    }
+
+    /// Releases the loaded Reverb backbone & codec decoder to reclaim memory (e.g., before Whisper or voice cloning).
+    public func unload() {
+        runnerTask?.cancel()
+        runnerTask = nil
     }
 
     private func loadRunner(progress: @escaping @Sendable (Double) -> Void = { _ in }) async throws -> ReverbExecuTorchRunner {
@@ -285,22 +258,19 @@ public actor ReverbSynthesizer: VoiceSynthesizing, VoiceCloning {
             throw VoiceError("Enter a transcript of what is spoken in the clip.")
         }
 
-        // Only download the Higgs codec encoder (136 MB) on demand when the user clones a voice.
-        let encoderURL = try await store.file(.reverbCodecEncoderCoreML, from: server) { fraction in
+        // Release any loaded TTS backbone/decoder first so peak memory stays safely within iOS Jetsam limits.
+        unload()
+
+        // Download the XNNPACK int8 Higgs codec encoder on demand (CoreML CPU/BNNS encoder variants return zeros and
+        // segfault in libBNNS on clips longer than ~7.2s under ExecuTorch 1.6 / iOS 26+).
+        let encoderURL = try await store.file(.reverbCodecEncoderXnnpack, from: server) { fraction in
             progress(fraction * 0.9)
         }
 
-        // If the main runner is already loaded, reuse it; otherwise run a standalone encoder module so cloning
-        // doesn't force downloading the 326 MB Reverb TTS backbone before the user even previews or calls!
-        let (codes, frames, speechFrames): ([Int32], Int, Int)
-        if let runnerTask, let runner = try? await runnerTask.value {
-            if !encoderLoaded {
-                try runner.loadEncoder(at: encoderURL)
-                encoderLoaded = true
-            }
-            (codes, frames, speechFrames) = try runner.encodeVoice(samples24k: samples24k)
-        } else {
-            (codes, frames, speechFrames) = try Self.encodeStandalone(encoderURL: encoderURL, samples24k: samples24k)
+        // Run the encoder standalone in an autoreleasepool and drop it immediately after extracting the ~6 KB codes
+        // so the ~400 MB encoder never sits resident alongside TTS or Whisper.
+        let (codes, frames, speechFrames) = try autoreleasepool {
+            try Self.encodeStandalone(encoderURL: encoderURL, samples24k: samples24k)
         }
 
         progress(0.95)
@@ -336,6 +306,9 @@ public actor ReverbSynthesizer: VoiceSynthesizing, VoiceCloning {
             throw VoiceError("Unexpected voice codec output size.")
         }
         let codes = rawCodes.map { Int32(clamping: max(0, min($0, Int64(VoiceCodec.codes - 1)))) }
+        guard codes.contains(where: { $0 != 0 }) else {
+            throw VoiceError("Voice encoder produced empty output. Try recording again.")
+        }
         let speechFrames = ReverbSampler.speechFrames(clip, sampleRate: VoiceText.sampleRate)
         return (codes, frameCount, speechFrames)
     }

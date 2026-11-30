@@ -40,6 +40,10 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
     func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
         PushRegistration.shared.didFail(error)
     }
+
+    func applicationDidReceiveMemoryWarning(_ application: UIApplication) {
+        Task { await Calls.unloadAll() }
+    }
 }
 
 /// Hears Home Screen quick actions while the app is running.

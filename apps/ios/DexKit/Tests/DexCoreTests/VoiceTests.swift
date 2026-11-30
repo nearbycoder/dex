@@ -369,6 +369,7 @@ final class Fractions: @unchecked Sendable {
         let server = VoiceServer(server: URL(string: "https://dex.example.com")!, token: nil)
         #expect(server.modelURL(.reverbXnnpack8da8w).absoluteString == "https://dex.example.com/api/voice/model/reverb-xnnpack-8da8w.pte?v=v1.0.0")
         #expect(server.modelURL(.reverbCodecDecoderCoreML).absoluteString == "https://dex.example.com/api/voice/model/reverb-codec-decoder-coreml-fp16.pte?v=v1.0.0")
+        #expect(server.modelURL(.reverbCodecEncoderXnnpack).absoluteString == "https://dex.example.com/api/voice/model/reverb-codec-encoder-xnnpack-int8.pte?v=v1.0.0")
         #expect(server.modelURL(.whisperBaseCoreML).absoluteString == "https://dex.example.com/api/voice/model/whisper-base-coreml-fp16.pte?v=v0.11.1")
         #expect(server.presetVoiceURL("en_female_narrator").absoluteString == "https://dex.example.com/api/voice/preset/en_female_narrator.json?v=v1.0.0")
         #expect(server.customVoiceURL("custom-1", updatedAt: 12345).absoluteString == "https://dex.example.com/api/voice/custom/custom-1?v=12345")
@@ -408,12 +409,14 @@ final class Fractions: @unchecked Sendable {
         }
         let directory = FileManager.default.temporaryDirectory.appending(path: "dex-voice-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: directory) }
-        // Legacy tiny-voca directory and superseded MLX Reverb export get cleaned up once a new model downloads.
+        // Legacy tiny-voca directory and superseded model exports get cleaned up once a new model downloads.
         try FileManager.default.createDirectory(at: directory.appending(path: "tiny-voca-old"), withIntermediateDirectories: true)
-        let legacyMlxDir = directory.appending(path: "models-\(VoiceText.reverbRevision)")
-        try FileManager.default.createDirectory(at: legacyMlxDir, withIntermediateDirectories: true)
-        let legacyMlxFile = legacyMlxDir.appending(path: VoiceModelKey.reverbMlxInt4.rawValue)
+        let legacyDir = directory.appending(path: "models-\(VoiceText.reverbRevision)")
+        try FileManager.default.createDirectory(at: legacyDir, withIntermediateDirectories: true)
+        let legacyMlxFile = legacyDir.appending(path: VoiceModelKey.reverbMlxInt4.rawValue)
+        let legacyCoreMLEncFile = legacyDir.appending(path: VoiceModelKey.reverbCodecEncoderCoreML.rawValue)
         try Data("stale".utf8).write(to: legacyMlxFile)
+        try Data("stale".utf8).write(to: legacyCoreMLEncFile)
 
         let store = VoiceModelStore(directory: directory)
         let server = VoiceServer(server: URL(string: "https://bundle.test")!, token: "tok", session: StubProtocol.session)
@@ -424,6 +427,7 @@ final class Fractions: @unchecked Sendable {
         #expect(fractions.values.last == 1.0 && fractions.values == fractions.values.sorted())
         #expect(!FileManager.default.fileExists(atPath: directory.appending(path: "tiny-voca-old").path))
         #expect(!FileManager.default.fileExists(atPath: legacyMlxFile.path))
+        #expect(!FileManager.default.fileExists(atPath: legacyCoreMLEncFile.path))
         // Cached on second call: no more downloads.
         _ = try await store.ensureBundle([.reverbTokenizer, .whisperTokenizer], from: server) { _ in }
         #expect(downloads.count == 2)
@@ -711,7 +715,7 @@ struct ReverbSmokeTests {
         let mapping: [(String, VoiceModelKey)] = [
             ("reverb_xnnpack_8da8w.pte", .reverbXnnpack8da8w),
             ("codec_decoder_coreml_fp16.pte", .reverbCodecDecoderCoreML),
-            ("codec_encoder_coreml_int4.pte", .reverbCodecEncoderCoreML),
+            ("codec_encoder_xnnpack_int8.pte", .reverbCodecEncoderXnnpack),
             ("whisper_base_coreml_fp16.pte", .whisperBaseCoreML),
             ("reverb-tokenizer.json", .reverbTokenizer),
             ("whisper-tokenizer.json", .whisperTokenizer)
@@ -728,7 +732,7 @@ struct ReverbSmokeTests {
             withDestinationURL: srcDir.appending(path: "en_female_narrator.json")
         )
 
-        let server = VoiceServer(server: URL(string: "https://smoke-offline.invalid")!, token: "tok", session: StubProtocol.session)
+        let server = VoiceServer(server: URL(string: "https://smoke-custom.test")!, token: "tok", session: StubProtocol.session)
         let store = VoiceModelStore(directory: storeDir)
 
         // 1. Reverb-TTS synthesis (XNNPACK 8da8w backbone + CoreML fp16 Higgs codec decoder)
@@ -740,19 +744,59 @@ struct ReverbSmokeTests {
         #expect(peak > 0.05 && peak <= 1.0)
         #expect(audio24k.allSatisfy { $0.isFinite })
 
-        // 2. Zero-shot voice cloning (CoreML int4 Higgs codec encoder)
-        let cloned = try await synth.cloneVoice(samples24k: audio24k, transcript: text, language: .en) { _ in }
-        let decodedCodes = try VoiceCodec.decodeCodesB64(cloned.codesB64)
-        #expect(cloned.frames >= VoiceCodec.minFrames)
-        #expect(decodedCodes.count == VoiceCodec.codebooks * cloned.frames)
-        #expect(decodedCodes.allSatisfy { $0 >= 0 && $0 < Int32(VoiceCodec.codes) })
-
-        // 3. On-device Whisper transcription roundtrip (CoreML fp16 whisper-base)
+        // 2. Unload TTS, transcribe synthesized speech with CoreML fp16 Whisper
+        await synth.unload()
         let synth16k = VoiceAudioDecoder.resample(audio24k, from: Double(VoiceText.sampleRate), to: Double(VoiceText.whisperSampleRate))
         let whisper = WhisperTranscriber(server: server, store: store)
         let transcript = try await whisper.transcribe(samples16k: synth16k, language: nil, task: .transcribe) { _ in }
         let words = Set(VoiceText.words(transcript.text))
         #expect(transcript.language == .en)
         #expect(words.contains("voice") && words.contains("working"))
+
+        // 3. Unload Whisper, encode a 12-second voice clip AND a full 20-second clip with XNNPACK int8 codec encoder
+        await whisper.unload()
+        let clip12s = Array(repeating: audio24k, count: 4).flatMap { $0 }.prefix(12 * VoiceText.sampleRate)
+        let cloned = try await synth.cloneVoice(samples24k: Array(clip12s), transcript: "\(text) \(text) \(text)", language: .en) { _ in }
+        let decodedCodes = try VoiceCodec.decodeCodesB64(cloned.codesB64)
+        #expect(cloned.frames == 300)
+        #expect(decodedCodes.count == VoiceCodec.codebooks * cloned.frames)
+        #expect(decodedCodes.allSatisfy { $0 >= 0 && $0 < Int32(VoiceCodec.codes) })
+        // Guard against degenerate all-zero encoder output.
+        #expect(Set(decodedCodes.prefix(cloned.frames)).count > 20)
+
+        let clip20s = Array(repeating: audio24k, count: 6).flatMap { $0 }.prefix(20 * VoiceText.sampleRate)
+        let cloned20s = try await synth.cloneVoice(samples24k: Array(clip20s), transcript: text, language: .en) { _ in }
+        #expect(cloned20s.frames == VoiceCodec.maxFrames)
+
+        // 4. Serve the cloned voice from stub server, synthesize a NEW sentence in the cloned voice, and roundtrip via Whisper!
+        let customData = CustomVoiceData(
+            id: "custom-smoke-1",
+            name: "Smoke Clone",
+            language: cloned.language,
+            transcript: cloned.transcript,
+            frames: cloned.frames,
+            speechFrames: cloned.speechFrames,
+            duration: cloned.duration,
+            createdAt: 1,
+            updatedAt: 1,
+            codesB64: cloned.codesB64
+        )
+        let customPayload = try JSONEncoder.dex.encode(customData)
+        StubProtocol.register("smoke-custom.test") { request, _ in
+            if request.url?.path() == "/api/voice/custom/custom-smoke-1" {
+                return (200, ["Content-Type": "application/json"], customPayload)
+            }
+            return (404, [:], Data())
+        }
+        let clonedSpeech = try await synth.synthesize("Your cloned voice is working great on iPhone.", voice: Voice(rawValue: "custom-smoke-1")!, language: .en, updatedAt: 1)
+        let clonedPeak = clonedSpeech.map { abs($0) }.max() ?? 0
+        #expect(clonedSpeech.count > VoiceText.sampleRate)
+        #expect(clonedPeak > 0.05 && clonedPeak <= 1.0)
+
+        await synth.unload()
+        let cloned16k = VoiceAudioDecoder.resample(clonedSpeech, from: Double(VoiceText.sampleRate), to: Double(VoiceText.whisperSampleRate))
+        let clonedTranscript = try await whisper.transcribe(samples16k: cloned16k, language: .en, task: .transcribe) { _ in }
+        let clonedWords = Set(VoiceText.words(clonedTranscript.text))
+        #expect(clonedWords.contains("voice") && clonedWords.contains("working"))
     }
 }
