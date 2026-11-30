@@ -4,6 +4,7 @@ import com.google.common.truth.Truth.assertThat
 import dev.trydex.core.model.ReverbLanguage
 import dev.trydex.core.model.Voice
 import dev.trydex.core.model.VoiceCodec
+import dev.trydex.core.model.VoicePhraseStream
 import dev.trydex.core.model.Voices
 import org.junit.Test
 import kotlin.math.abs
@@ -135,5 +136,23 @@ class ReverbCoreTest {
             duration = { it.length * 0.12 },
         )
         assertThat(chunks).containsExactly("First sentence here.", "Second sentence here.", "Third sentence here.").inOrder()
+    }
+
+    @Test fun phraseStreamAndNormalizationCheck() {
+        assertThat(Voices.needsNormalization("Hey Josh, that sounds awesome!")).isFalse()
+        assertThat(Voices.needsNormalization("It costs $49 today.")).isTrue()
+        assertThat(Voices.needsNormalization("Call Dr. Smith at 3 p.m.")).isTrue()
+        assertThat(Voices.needsNormalization("Check the API status.")).isTrue()
+
+        val stream = VoicePhraseStream()
+        assertThat(stream.take("Hey Josh! ")).containsExactly("Hey Josh!")
+        assertThat(stream.take("Hey Josh! Ask Dr. ")).isEmpty()
+        assertThat(stream.take("Hey Josh! Ask Dr. Smith today. ")).containsExactly("Ask Dr. Smith today.")
+        assertThat(stream.rest("Hey Josh! Ask Dr. Smith today. Thanks!")).containsExactly("Thanks!")
+
+        val clause = VoicePhraseStream()
+        assertThat(clause.take("Hey Josh, I just checked on that, ")).isEmpty()
+        assertThat(clause.take("Hey Josh, I just checked on that, and")).containsExactly("Hey Josh, I just checked on that,")
+        assertThat(clause.rest("Hey Josh, I just checked on that, and everything is ready.")).containsExactly("and everything is ready.")
     }
 }

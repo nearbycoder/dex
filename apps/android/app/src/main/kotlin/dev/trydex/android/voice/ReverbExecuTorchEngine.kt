@@ -48,6 +48,7 @@ class ReverbExecuTorchEngine(
     @Volatile private var runner: Runner? = null
     @Volatile private var encoderModule: Module? = null
     private val customVoiceCache = ConcurrentHashMap<String, ReverbVoiceReference>()
+    private val refCodesCache = ConcurrentHashMap<String, LongArray>()
 
     private class Runner(
         val backbone: Module,
@@ -57,6 +58,11 @@ class ReverbExecuTorchEngine(
 
     private fun requireSession(): DexSession =
         sessionProvider() ?: throw VoiceException("Sign in again to use voice.", 401)
+
+    override suspend fun warmVoice(voice: Voice, updatedAt: Long?) {
+        val session = sessionProvider() ?: return
+        resolveReference(session, voice, updatedAt)
+    }
 
     override suspend fun load(onProgress: (Float) -> Unit) {
         if (runner != null) return
@@ -123,52 +129,104 @@ class ReverbExecuTorchEngine(
         language: ReverbLanguage?,
         updatedAt: Long?,
     ): FloatArray {
+        val pieces = ArrayList<FloatArray>()
+        var totalSamples = 0
+        synthesizeStream(text, voice, language, updatedAt) { chunk ->
+            pieces.add(chunk)
+            totalSamples += chunk.size
+        }
+        if (pieces.isEmpty()) return FloatArray(0)
+        if (pieces.size == 1) return pieces[0]
+        val combined = FloatArray(totalSamples)
+        var offset = 0
+        for (piece in pieces) {
+            System.arraycopy(piece, 0, combined, offset, piece.size)
+            offset += piece.size
+        }
+        return combined
+    }
+
+    override suspend fun synthesizeStream(
+        text: String,
+        voice: Voice,
+        language: ReverbLanguage?,
+        updatedAt: Long?,
+        onChunk: suspend (FloatArray) -> Unit,
+    ) {
         val trimmed = text.trim()
-        if (trimmed.isEmpty()) return FloatArray(0)
+        if (trimmed.isEmpty()) return
         load()
         val active = runner ?: throw VoiceException("Voice engine is not ready.")
         val session = requireSession()
         val reference = resolveReference(session, voice, updatedAt)
         val effectiveLanguage = language ?: reference.language
-        val prepared = DexVoice.prepareText(http, session, trimmed, effectiveLanguage)
-        if (prepared.isBlank()) return FloatArray(0)
+        val prepared = if (Voices.needsNormalization(trimmed)) {
+            DexVoice.prepareText(http, session, trimmed, effectiveLanguage)
+        } else {
+            trimmed
+        }
+        if (prepared.isBlank()) return
 
-        return withContext(Dispatchers.Default) {
+        withContext(Dispatchers.Default) {
             runMutex.withLock {
-                synthesizeLocked(active, prepared, reference, effectiveLanguage)
+                synthesizeStreamLocked(
+                    active = active,
+                    preparedText = prepared,
+                    voice = reference,
+                    language = effectiveLanguage,
+                    onChunk = onChunk,
+                )
             }
         }
     }
 
-    private suspend fun synthesizeLocked(
+    private suspend fun synthesizeStreamLocked(
         active: Runner,
         preparedText: String,
         voice: ReverbVoiceReference,
         language: ReverbLanguage,
         steps: Int = ReverbSampler.DEFAULT_STEPS,
         remaskRatio: Double = ReverbSampler.DEFAULT_REMASK_RATIO,
-    ): FloatArray {
+        firstChunkDuration: Double = ReverbSampler.FIRST_STREAM_CHUNK_DURATION,
+        maxChunkDuration: Double = ReverbSampler.STREAM_CHUNK_DURATION,
+        onChunk: suspend (FloatArray) -> Unit,
+    ) {
         val refFrames = voice.frames
         if (refFrames < VoiceCodec.MIN_FRAMES || voice.codes.size != VoiceCodec.CODEBOOKS * refFrames) {
             throw VoiceException("Invalid voice reference data.")
         }
         val paceFrames = voice.speechFrames.coerceIn(1, refFrames)
-        val refCodes64 = LongArray(voice.codes.size) { voice.codes[it].toLong() }
+        val refKey = "${voice.id}#$refFrames#${voice.codes.firstOrNull() ?: 0}#${voice.codes.lastOrNull() ?: 0}"
+        val refCodes64 = refCodesCache.getOrPut(refKey) {
+            LongArray(voice.codes.size) { voice.codes[it].toLong() }
+        }
 
         fun encodePrompt(chunk: String): IntArray =
             active.tokenizer.encode(ReverbSampler.buildPrompt(language, voice.transcript, chunk))
 
+        fun chunkDuration(chunk: String): Double =
+            ReverbSampler.estimateTargetFrames(chunk, voice.transcript, paceFrames).toDouble() / VoiceCodec.FRAME_RATE.toDouble()
+
+        val initialCap = min(firstChunkDuration, maxChunkDuration)
         val chunks = ReverbSampler.partitionText(
             text = preparedText,
-            maxDuration = ReverbSampler.DEFAULT_MAX_CHUNK_DURATION,
-            duration = { chunk ->
-                ReverbSampler.estimateTargetFrames(chunk, voice.transcript, paceFrames).toDouble() / VoiceCodec.FRAME_RATE.toDouble()
-            },
+            maxDuration = maxChunkDuration,
+            duration = ::chunkDuration,
             fits = { chunk -> encodePrompt(chunk).size <= MAX_PROMPT_TOKENS },
-        )
+        ).toMutableList()
+        if (chunks.isNotEmpty() && chunkDuration(chunks[0]) > initialCap) {
+            val splitFirst = ReverbSampler.partitionText(
+                text = chunks[0],
+                maxDuration = initialCap,
+                duration = ::chunkDuration,
+                fits = { chunk -> encodePrompt(chunk).size <= MAX_PROMPT_TOKENS },
+            )
+            if (splitFirst.size > 1) {
+                chunks.removeAt(0)
+                chunks.addAll(0, splitFirst)
+            }
+        }
 
-        val pieces = ArrayList<FloatArray>(chunks.size * 2)
-        var totalSamples = 0
         val baseSeed = Random.nextInt().toUInt()
 
         for ((chunkIndex, chunk) in chunks.withIndex()) {
@@ -178,7 +236,7 @@ class ReverbExecuTorchEngine(
             val estimated = ReverbSampler.estimateTargetFrames(chunk, voice.transcript, paceFrames)
             val frames = estimated.coerceIn(ReverbSampler.MIN_FRAMES, VoiceCodec.MAX_FRAMES)
             val ids64 = LongArray(ids32.size) { ids32[it].toLong() }
-            val audio = synthesizeChunk(
+            var audio = synthesizeChunk(
                 active = active,
                 ids = ids64,
                 refCodes = refCodes64,
@@ -188,26 +246,19 @@ class ReverbExecuTorchEngine(
                 remaskRatio = remaskRatio,
                 seed = baseSeed + chunkIndex.toUInt(),
             )
-            pieces.add(audio)
-            totalSamples += audio.size
-
             val pause = ReverbSampler.pauseAfter(chunk)
             if (chunkIndex < chunks.lastIndex && pause > 0.0) {
                 val silenceSamples = (pause * Voices.SAMPLE_RATE).roundToInt()
                 if (silenceSamples > 0) {
-                    pieces.add(FloatArray(silenceSamples))
-                    totalSamples += silenceSamples
+                    val padded = FloatArray(audio.size + silenceSamples)
+                    System.arraycopy(audio, 0, padded, 0, audio.size)
+                    audio = padded
                 }
             }
+            if (audio.isNotEmpty()) {
+                onChunk(audio)
+            }
         }
-
-        val combined = FloatArray(totalSamples)
-        var offset = 0
-        for (piece in pieces) {
-            System.arraycopy(piece, 0, combined, offset, piece.size)
-            offset += piece.size
-        }
-        return combined
     }
 
     private suspend fun synthesizeChunk(

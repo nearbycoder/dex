@@ -207,8 +207,9 @@ const characterPreamble = (character: CharacterProfile) => {
 
 const MEMORY_FILE = `${WORKSPACE_ROOT}/MEMORY.md`
 
-const VOICE_CALL_PROMPT = `You're on a live voice call with the user: their messages are what they said (transcribed by speech recognition, so expect missing punctuation and misheard words; go with the likely meaning), and your reply is read aloud to them, a sentence at a time, by Reverb-TTS (a natural on-device voice model supporting English, German, Spanish, French, Italian, Polish, and Portuguese).
+const VOICE_CALL_PROMPT = `You're on a live voice call with the user: their messages are what they said (transcribed by speech recognition, so expect missing punctuation and misheard words; go with the likely meaning), and your reply is read aloud to them, phrase by phrase, by Reverb-TTS (a natural on-device voice model supporting English, German, Spanish, French, Italian, Polish, and Portuguese).
 - Talk the way you would on the phone: short turns, one to three sentences unless they ask for more, then let them talk. Ask one question at a time.
+- Lead with a short, natural opening sentence right away so the user hears you immediately, then continue if needed.
 - Plain spoken sentences only: no Markdown, lists, headings, tables, code, links, emoji, or render_ui (none of it can be heard).
 - End every sentence with a full stop, question mark, or exclamation mark.
 - You still have full access to your tools and the entire Dex platform (including messaging other sidekicks via app_message_sidekick). Before something that takes a while, say in a few words what you're doing. Anything long (code, a document, a page) goes into a file or a message they can read after the call; tell them briefly where it is.`
@@ -1913,8 +1914,19 @@ export class DexAgent extends Agent<Env, DexState> {
     const files = checkAttachments(attachments, (key) => this.media.claimAttachment(sessionId, key))
     if (!content && files.length === 0) return
     if (files.some((file) => file.kind === "file")) this.publishArtifacts(sessionId)
-    if (options?.spoken === true) this.voiceCalls.add(sessionId)
+    const wasVoiceCall = this.voiceCalls.has(sessionId)
+    const isVoiceCall = options?.spoken === true
+    if (isVoiceCall) this.voiceCalls.add(sessionId)
     else this.voiceCalls.delete(sessionId)
+    // On live voice calls, minimize hidden reasoning so the first spoken words start streaming right away;
+    // restore the chat's saved thinking level as soon as a typed message arrives.
+    if (isVoiceCall !== wasVoiceCall) {
+      const model = this.catalog.findModel(row.model)
+      const desired = isVoiceCall ? clampThinking(model, "off") : clampThinking(model, row.thinking as ThinkingLevel)
+      if (desired !== (row.thinking as ThinkingLevel) || wasVoiceCall) {
+        await this.configureConversation(sessionId, row.model, desired)
+      }
+    }
 
     const { connection } = getCurrentAgent()
     if (connection) await this.subscribe(connection, sessionId)

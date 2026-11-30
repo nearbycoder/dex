@@ -91,6 +91,24 @@ private func voiceFixture(_ name: String) throws -> Data {
         #expect(VoiceText.words("Hello, World! It's 3 o'clock.") == ["hello", "world", "it's", "3", "o'clock"])
         #expect(VoiceText.words("…?!").isEmpty)
     }
+
+    @Test func phraseStreamAndNormalizationCheck() {
+        #expect(!VoiceText.needsNormalization("Hey Josh, that sounds awesome!"))
+        #expect(VoiceText.needsNormalization("It costs $49 today."))
+        #expect(VoiceText.needsNormalization("Call Dr. Smith at 3 p.m."))
+        #expect(VoiceText.needsNormalization("Check the API status."))
+
+        var stream = VoicePhraseStream()
+        #expect(stream.take("Hey Josh! ") == ["Hey Josh!"])
+        #expect(stream.take("Hey Josh! Ask Dr. ").isEmpty)
+        #expect(stream.take("Hey Josh! Ask Dr. Smith today. ") == ["Ask Dr. Smith today."])
+        #expect(stream.rest("Hey Josh! Ask Dr. Smith today. Thanks!") == ["Thanks!"])
+
+        var clause = VoicePhraseStream()
+        #expect(clause.take("Hey Josh, I just checked on that, ").isEmpty)
+        #expect(clause.take("Hey Josh, I just checked on that, and") == ["Hey Josh, I just checked on that,"])
+        #expect(clause.rest("Hey Josh, I just checked on that, and everything is ready.") == ["and everything is ready."])
+    }
 }
 
 // MARK: - HFTokenizer & ReverbSampler

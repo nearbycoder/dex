@@ -3,8 +3,8 @@ package dev.trydex.core.voice
 import dev.trydex.core.model.CallReply
 import dev.trydex.core.model.ClonedVoiceResult
 import dev.trydex.core.model.ReverbLanguage
-import dev.trydex.core.model.SentenceStream
 import dev.trydex.core.model.Voice
+import dev.trydex.core.model.VoicePhraseStream
 import dev.trydex.core.model.Voices
 import dev.trydex.core.model.WhisperResult
 import dev.trydex.core.model.WhisperTask
@@ -58,7 +58,7 @@ class VoiceCall(
     private var pending = 0
     private var speaker: Job? = null
     private var batches = Channel<Batch>(Channel.UNLIMITED)
-    private var stream = SentenceStream()
+    private var stream = VoicePhraseStream()
     private var replyKey: String? = null
     private var unsaid: String? = null
     private var replyDone = true
@@ -80,7 +80,9 @@ class VoiceCall(
         listen()
         work.launch {
             try {
+                val warm = launch { runCatching { speech.warmVoice(voice, voiceUpdatedAt) } }
                 speech.load { fraction -> update { copy(downloading = fraction) } }
+                warm.join()
                 if (over) return@launch
                 update { copy(downloading = null, phase = if (speaking()) CallPhase.Speaking else if (waitingForReply) CallPhase.Thinking else CallPhase.Listening) }
             } catch (error: CancellationException) {
@@ -99,7 +101,7 @@ class VoiceCall(
         if (reply.key != replyKey) {
             val before = replyKey == null && !waitingForReply
             replyKey = reply.key
-            stream = SentenceStream()
+            stream = VoicePhraseStream()
             if (before) {
                 unsaid = reply.key
                 return
@@ -164,12 +166,12 @@ class VoiceCall(
         when (event) {
             is RecognitionEvent.Partial -> {
                 interim = if (isEcho(event.text)) "" else event.text.trim()
-                hearing()
+                hearing(isFinal = false)
             }
             is RecognitionEvent.Final -> {
                 if (!isEcho(event.text)) finalText = "$finalText ${event.text}".trim()
                 interim = ""
-                hearing()
+                hearing(isFinal = true)
             }
             // Recognition stops after each utterance (and after a silence); it's started again for the whole call.
             RecognitionEvent.Ended -> {
@@ -189,15 +191,16 @@ class VoiceCall(
         }
     }
 
-    private fun hearing() {
+    private fun hearing(isFinal: Boolean) {
         val heard = "$finalText $interim".trim()
         if (heard.isEmpty()) return
         // You talking over them: they stop.
         if (speaking() && Voices.words(heard).size >= 2) cutOff()
         update { copy(heard = heard) }
         turnTimer?.cancel()
+        val waitMs = if (isFinal && interim.isEmpty()) FINAL_END_OF_TURN_MS else END_OF_TURN_MS
         turnTimer = work.launch {
-            delay(END_OF_TURN_MS)
+            delay(waitMs)
             // What's still coming for these words would come back as a new turn: this session goes, and a new one starts.
             if (listening) {
                 stopListening()
@@ -262,12 +265,21 @@ class VoiceCall(
     private suspend fun speak(batch: Batch) {
         try {
             if (batch.generation != generation || over) return
-            val samples = speech.synthesize(batch.text, voice, language, voiceUpdatedAt)
-            if (batch.generation != generation || over) return
-            if (samples.isNotEmpty()) {
-                recentlySaid += Said(Voices.words(batch.text), clock())
-                // The caption follows the voice: it changes when this piece starts playing.
-                player.play(samples) { work.launch { if (batch.generation == generation) update { copy(saying = batch.text) } } }
+            var started = false
+            speech.synthesizeStream(batch.text, voice, language, voiceUpdatedAt) { samples ->
+                if (batch.generation != generation || over) return@synthesizeStream
+                if (samples.isEmpty()) return@synthesizeStream
+                val firstChunk = !started
+                if (firstChunk) {
+                    started = true
+                    recentlySaid += Said(Voices.words(batch.text), clock())
+                }
+                // The caption follows the voice: it changes when the first chunk of this phrase starts playing.
+                player.play(samples) {
+                    if (firstChunk) {
+                        work.launch { if (batch.generation == generation) update { copy(saying = batch.text) } }
+                    }
+                }
             }
         } catch (error: CancellationException) {
             throw error
@@ -312,8 +324,10 @@ class VoiceCall(
     }
 
     companion object {
-        /** How long after your last words a pause counts as the end of what you're saying. */
-        const val END_OF_TURN_MS = 900L
+        /** How long after your last partial words a pause counts as the end of what you're saying. */
+        const val END_OF_TURN_MS = 650L
+        /** Shorter pause after speech recognition already committed a final utterance. */
+        const val FINAL_END_OF_TURN_MS = 450L
         /** The pause before recognition starts again after it stops. */
         const val RESTART_MS = 250L
     }
@@ -369,6 +383,8 @@ interface Recognition {
 interface Speech {
     /** Gets the TTS model ready, downloading it the first time ([onProgress] from 0 to 1). */
     suspend fun load(onProgress: (Float) -> Unit = {})
+    /** Pre-warms [voice]'s reference in parallel with [load] so the first phrase plays without a network wait. */
+    suspend fun warmVoice(voice: Voice, updatedAt: Long? = null) {}
     /** Synthesizes [text] in [voice] as 24 kHz mono float PCM samples. */
     suspend fun synthesize(
         text: String,
@@ -376,6 +392,17 @@ interface Speech {
         language: ReverbLanguage? = null,
         updatedAt: Long? = null,
     ): FloatArray
+    /** Streams 24 kHz mono float PCM chunks as soon as each audio chunk finishes decoding. */
+    suspend fun synthesizeStream(
+        text: String,
+        voice: Voice,
+        language: ReverbLanguage? = null,
+        updatedAt: Long? = null,
+        onChunk: suspend (FloatArray) -> Unit,
+    ) {
+        val samples = synthesize(text, voice, language, updatedAt)
+        if (samples.isNotEmpty()) onChunk(samples)
+    }
 }
 
 /** On-device Whisper speech-to-text & translation (lazy model download only when transcribing a voice clip). */

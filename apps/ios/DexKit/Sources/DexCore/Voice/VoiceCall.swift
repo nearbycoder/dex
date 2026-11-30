@@ -123,8 +123,9 @@ public final class VoiceCall {
     /// Sentences of this reply waiting to be spoken (older generations' aren't counted).
     @ObservationIgnored private var pending = 0
     @ObservationIgnored private var playing: Set<Int> = []
+    @ObservationIgnored private var playingOrder: [(id: Int, caption: String)] = []
     @ObservationIgnored private var nextPiece = 0
-    @ObservationIgnored private var stream = SentenceStream()
+    @ObservationIgnored private var stream = VoicePhraseStream()
     @ObservationIgnored private var replyKey: String?
     @ObservationIgnored private var unsaid: String?
     @ObservationIgnored private var replyDone = true
@@ -135,7 +136,7 @@ public final class VoiceCall {
     /// `endOfTurn`: how long after your last words a pause counts as the end of what you're saying.
     public init(voice: Voice, voiceUpdatedAt: Double? = nil, language: ReverbLanguage? = nil,
                 listener: SpeechListening, synthesizer: VoiceSynthesizing, player: VoicePlaying,
-                endOfTurn: Duration = .milliseconds(900), relisten: Duration = .milliseconds(250),
+                endOfTurn: Duration = .milliseconds(650), relisten: Duration = .milliseconds(250),
                 now: @escaping () -> Date = Date.init,
                 send: @escaping (String) async throws -> Void) {
         self.voice = voice; self.voiceUpdatedAt = voiceUpdatedAt; self.language = language
@@ -143,11 +144,11 @@ public final class VoiceCall {
         self.endOfTurn = endOfTurn; self.relisten = relisten; self.now = now; self.send = send
     }
 
-    /// Starts the call: listening at once, and the voice model gets ready meanwhile on demand.
+    /// Starts the call: listening at once, and the voice model + voice reference get ready meanwhile on demand.
     public func start() async {
         listen()
         do {
-            try await synthesizer.prepare { [weak self] fraction in
+            try await synthesizer.prepare(voice: voice, updatedAt: voiceUpdatedAt) { [weak self] fraction in
                 Task { @MainActor [weak self] in
                     guard let self, !self.isOver, !self.prepared else { return }
                     self.downloading = fraction
@@ -171,7 +172,7 @@ public final class VoiceCall {
         if reply.key != replyKey {
             let before = replyKey == nil && !waitingForReply
             replyKey = reply.key
-            stream = SentenceStream()
+            stream = VoicePhraseStream()
             if before {
                 unsaid = reply.key
                 return
@@ -264,7 +265,7 @@ public final class VoiceCall {
             if speaking, VoiceText.words(heard).count >= 2 { cutOff() }
             self.heard = heard
             turnTimer?.cancel()
-            let delay = endOfTurn
+            let delay = (isFinal && interim.isEmpty) ? min(endOfTurn, .milliseconds(450)) : endOfTurn
             turnTimer = Task { [weak self] in
                 try? await Task.sleep(for: delay)
                 guard !Task.isCancelled else { return }
@@ -354,11 +355,13 @@ public final class VoiceCall {
                 }
                 guard generation == self.generation, !Task.isCancelled else { return }
                 do {
-                    let samples = try await synthesizer.synthesize(trimmed, voice: voice, language: language, updatedAt: updatedAt)
-                    guard generation == self.generation, !Task.isCancelled else { return }
-                    self.recentlySaid.append((VoiceText.words(trimmed), self.now()))
-                    self.saying = trimmed
-                    self.play(samples)
+                    try await synthesizer.synthesizeStream(trimmed, voice: voice, language: language, updatedAt: updatedAt) { [weak self] chunk in
+                        await MainActor.run { [weak self] in
+                            guard let self, generation == self.generation, !self.isOver else { return }
+                            self.recentlySaid.append((VoiceText.words(trimmed), self.now()))
+                            self.play(chunk, caption: trimmed)
+                        }
+                    }
                 } catch {
                     if generation == self.generation, !(error is CancellationError) {
                         self.error = Self.message(error)
@@ -385,19 +388,27 @@ public final class VoiceCall {
         return batches
     }
 
-    private func play(_ samples: [Float]) {
+    private func play(_ samples: [Float], caption: String) {
         guard !samples.isEmpty, !isOver else { return }
         nextPiece += 1
         let piece = nextPiece
+        let wasIdle = playingOrder.isEmpty
         playing.insert(piece)
+        playingOrder.append((id: piece, caption: caption))
+        if wasIdle { saying = caption }
         player.play(samples) { [weak self] in
             guard let self, self.playing.remove(piece) != nil else { return }
+            self.playingOrder.removeAll { $0.id == piece }
+            if let nextCaption = self.playingOrder.first?.caption {
+                self.saying = nextCaption
+            }
             self.settle()
         }
     }
 
     private func silence() {
         playing.removeAll()
+        playingOrder.removeAll()
         player.stop()
     }
 

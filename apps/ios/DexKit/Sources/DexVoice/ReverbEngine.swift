@@ -11,6 +11,8 @@ final class ReverbExecuTorchRunner: @unchecked Sendable {
     private let backbone: Module
     private let decoder: Module
     private let tokenizer: HFTokenizer
+    private var cachedRefKey: String?
+    private var cachedRefCodes64: [Int64] = []
 
     private let maxPromptTokens = 512
     private let minTargetFrames = ReverbSampler.minFrames
@@ -41,39 +43,86 @@ final class ReverbExecuTorchRunner: @unchecked Sendable {
         remaskRatio: Double = ReverbSampler.defaultRemaskRatio,
         seed: UInt32 = UInt32.random(in: 0..<UInt32.max)
     ) throws -> [Float] {
+        var output: [Float] = []
+        try synthesizeStreaming(
+            preparedText: preparedText,
+            voice: voice,
+            language: language,
+            maxChunkDuration: ReverbSampler.defaultMaxChunkDuration,
+            steps: steps,
+            remaskRatio: remaskRatio,
+            seed: seed
+        ) { chunk in
+            output.append(contentsOf: chunk)
+        }
+        return output
+    }
+
+    /// Synthesizes prepared text in short chunks, invoking `emit` after each chunk decodes so playback begins immediately.
+    func synthesizeStreaming(
+        preparedText: String,
+        voice: ReverbVoiceReference,
+        language: ReverbLanguage,
+        maxChunkDuration: Double = ReverbSampler.streamChunkDuration,
+        firstChunkDuration: Double = ReverbSampler.firstStreamChunkDuration,
+        steps: Int = ReverbSampler.defaultSteps,
+        remaskRatio: Double = ReverbSampler.defaultRemaskRatio,
+        seed: UInt32 = UInt32.random(in: 0..<UInt32.max),
+        emit: ([Float]) -> Void
+    ) throws {
         let trimmed = preparedText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return [] }
+        guard !trimmed.isEmpty else { return }
 
         let refFrames = voice.frames
         guard refFrames >= VoiceCodec.minFrames, voice.codes.count == VoiceCodec.codebooks * refFrames else {
             throw VoiceError("Invalid voice reference data.")
         }
         let paceFrames = min(max(voice.speechFrames, 1), refFrames)
-        let refCodes64 = voice.codes.map(Int64.init)
+        let refKey = "\(voice.id)#\(refFrames)#\(voice.codes.first ?? 0)#\(voice.codes.last ?? 0)"
+        let refCodes64: [Int64]
+        if cachedRefKey == refKey, cachedRefCodes64.count == voice.codes.count {
+            refCodes64 = cachedRefCodes64
+        } else {
+            refCodes64 = voice.codes.map(Int64.init)
+            cachedRefKey = refKey
+            cachedRefCodes64 = refCodes64
+        }
 
         func encodePrompt(_ chunk: String) -> [Int32] {
             tokenizer.encode(ReverbSampler.buildPrompt(language: language, referenceTranscript: voice.transcript, text: chunk))
         }
 
-        let chunks = ReverbSampler.partitionText(
-            trimmed,
-            maxDuration: ReverbSampler.defaultMaxChunkDuration,
-            duration: { chunk in
-                Double(ReverbSampler.estimateTargetFrames(text: chunk, referenceText: voice.transcript, referenceFrames: paceFrames)) / Double(VoiceCodec.frameRate)
-            },
-            fits: { chunk in
-                encodePrompt(chunk).count <= maxPromptTokens
-            }
-        )
+        func chunkDuration(_ chunk: String) -> Double {
+            Double(ReverbSampler.estimateTargetFrames(text: chunk, referenceText: voice.transcript, referenceFrames: paceFrames)) / Double(VoiceCodec.frameRate)
+        }
 
-        var output: [Float] = []
+        // Partition into compact chunks so the very first spoken chunk finishes fast and starts playing while the rest synthesize.
+        let initialCap = min(firstChunkDuration, maxChunkDuration)
+        var chunks = ReverbSampler.partitionText(
+            trimmed,
+            maxDuration: maxChunkDuration,
+            duration: chunkDuration,
+            fits: { encodePrompt($0).count <= maxPromptTokens }
+        )
+        if let first = chunks.first, chunkDuration(first) > initialCap {
+            let splitFirst = ReverbSampler.partitionText(
+                first,
+                maxDuration: initialCap,
+                duration: chunkDuration,
+                fits: { encodePrompt($0).count <= maxPromptTokens }
+            )
+            if splitFirst.count > 1 {
+                chunks.replaceSubrange(0...0, with: splitFirst)
+            }
+        }
+
         for (chunkIndex, chunk) in chunks.enumerated() {
             try Task.checkCancellation()
             let ids32 = encodePrompt(chunk)
             guard !ids32.isEmpty else { continue }
             let estimated = ReverbSampler.estimateTargetFrames(text: chunk, referenceText: voice.transcript, referenceFrames: paceFrames)
             let frames = min(max(estimated, minTargetFrames), maxTargetFrames)
-            let chunkAudio = try synthesizeChunk(
+            var chunkAudio = try synthesizeChunk(
                 ids: ids32.map(Int64.init),
                 refCodes: refCodes64,
                 refFrames: refFrames,
@@ -82,16 +131,17 @@ final class ReverbExecuTorchRunner: @unchecked Sendable {
                 remaskRatio: remaskRatio,
                 seed: seed &+ UInt32(chunkIndex)
             )
-            output.append(contentsOf: chunkAudio)
             let pause = ReverbSampler.pauseAfter(chunk)
             if chunkIndex < chunks.count - 1, pause > 0 {
                 let silenceSamples = Int((pause * Double(VoiceText.sampleRate)).rounded())
                 if silenceSamples > 0 {
-                    output.append(contentsOf: repeatElement(Float(0), count: silenceSamples))
+                    chunkAudio.append(contentsOf: repeatElement(Float(0), count: silenceSamples))
                 }
             }
+            if !chunkAudio.isEmpty {
+                emit(chunkAudio)
+            }
         }
-        return output
     }
 
     private func synthesizeChunk(
@@ -192,6 +242,16 @@ public actor ReverbSynthesizer: VoiceSynthesizing, VoiceCloning {
         _ = try await loadRunner(progress: progress)
     }
 
+    public func prepare(voice: Voice?, updatedAt: Double?, progress: @escaping @Sendable (Double) -> Void) async throws {
+        async let modelReady: Void = { _ = try await self.loadRunner(progress: progress) }()
+        if let voice {
+            async let voiceWarm: Void = { _ = try? await self.resolveReference(for: voice, updatedAt: updatedAt) }()
+            _ = try await (modelReady, voiceWarm)
+        } else {
+            try await modelReady
+        }
+    }
+
     /// Releases the loaded Reverb backbone & codec decoder to reclaim memory (e.g., before Whisper or voice cloning).
     public func unload() {
         runnerTask?.cancel()
@@ -243,8 +303,55 @@ public actor ReverbSynthesizer: VoiceSynthesizing, VoiceCloning {
         async let refFuture = resolveReference(for: voice, updatedAt: updatedAt)
         let (runner, reference) = try await (runnerFuture, refFuture)
         let effectiveLang = language ?? reference.language
-        let prepared = await server.prepareText(trimmed, language: effectiveLang)
+        let prepared = VoiceText.needsNormalization(trimmed)
+            ? await server.prepareText(trimmed, language: effectiveLang)
+            : trimmed
         return try runner.synthesize(preparedText: prepared, voice: reference, language: effectiveLang)
+    }
+
+    public func synthesizeStream(
+        _ text: String,
+        voice: Voice,
+        language: ReverbLanguage?,
+        updatedAt: Double?,
+        onChunk: @escaping @Sendable ([Float]) async -> Void
+    ) async throws {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        async let runnerFuture = loadRunner()
+        async let refFuture = resolveReference(for: voice, updatedAt: updatedAt)
+        let (runner, reference) = try await (runnerFuture, refFuture)
+        let effectiveLang = language ?? reference.language
+        // Skip the /api/voice/prepare HTTPS round-trip for plain spoken prose (no digits, currency, symbols, or abbreviations).
+        let prepared = VoiceText.needsNormalization(trimmed)
+            ? await server.prepareText(trimmed, language: effectiveLang)
+            : trimmed
+        // Stream each synthesized chunk directly out to the caller as soon as its codec decode completes.
+        let chunkCap = ReverbSampler.streamChunkDuration
+        let firstCap = ReverbSampler.firstStreamChunkDuration
+        let (stream, continuation) = AsyncStream<[Float]>.makeStream()
+        let consumer = Task {
+            for await chunk in stream {
+                await onChunk(chunk)
+            }
+        }
+        do {
+            try runner.synthesizeStreaming(
+                preparedText: prepared,
+                voice: reference,
+                language: effectiveLang,
+                maxChunkDuration: chunkCap,
+                firstChunkDuration: firstCap
+            ) { chunk in
+                continuation.yield(chunk)
+            }
+            continuation.finish()
+            await consumer.value
+        } catch {
+            continuation.finish()
+            consumer.cancel()
+            throw error
+        }
     }
 
     public func cloneVoice(

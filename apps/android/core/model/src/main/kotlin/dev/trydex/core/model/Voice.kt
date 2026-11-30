@@ -441,6 +441,30 @@ object Voices {
     fun words(text: String): List<String> = WORDS.findAll(text.lowercase()).map { it.value }.toList()
     private val WORDS = Regex("""[\p{L}\p{N}']+""")
 
+    private const val NORMALIZATION_SYMBOLS = "${'$'}€£¥¢%°+&@#/=×÷±"
+    private val NORMALIZATION_ABBREVIATION = Regex(
+        """(?:^|[$WS])(?:mr|mrs|ms|dr|prof|sr|jr|st|vs|etc|no|inc|ltd|co|e\.g|i\.e|a\.m|p\.m)\.""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    /**
+     * Whether [text] contains digits, currency/unit symbols, acronyms, or abbreviations that Verbalis should normalize.
+     * Plain conversational prose skips the `/api/voice/prepare` network round-trip for instant on-device TTS startup.
+     */
+    fun needsNormalization(text: String): Boolean {
+        var upperRun = 0
+        for (ch in text) {
+            if (ch in '0'..'9' || ch in NORMALIZATION_SYMBOLS) return true
+            if (ch in 'A'..'Z') {
+                upperRun++
+                if (upperRun >= 2) return true
+            } else {
+                upperRun = 0
+            }
+        }
+        return NORMALIZATION_ABBREVIATION.containsMatchIn(text)
+    }
+
     /** The reply after your latest message, as a call reads it: its text so far, and whether it's over (voice-call.tsx). */
     fun latestReply(transcript: TranscriptState): CallReply? {
         var startEntry = 0
@@ -515,5 +539,135 @@ class SentenceStream {
         val fresh = split(text).drop(spoken)
         spoken += fresh.size
         return fresh
+    }
+}
+
+/**
+ * Low-latency streaming phrase splitter for live voice calls (mirrors `phraseStream()` in `apps/web/src/shared/voice.ts`
+ * and `VoicePhraseStream` in `apps/ios/DexKit/Sources/DexCore/Voice/VoiceText.swift`):
+ * - Emits a completed sentence as soon as whitespace follows `.`, `!`, `?`, or `…` (without waiting for sentence 2).
+ * - Flushes an early opening clause at `,`, `;`, `:`, `—`, `–` once it has >= 5 words and >= 24 chars so speech
+ *   begins playing while the LLM is still streaming the rest of the sentence.
+ * - Splits very long run-on sentences at clause pauses (>= 11 words and >= 55 chars).
+ */
+class VoicePhraseStream {
+    private var lastRaw = ""
+    private var emittedText = ""
+    private var emittedCount = 0
+
+    fun take(raw: String): List<String> {
+        if (raw == lastRaw) return emptyList()
+        return run(raw, isFinal = false)
+    }
+
+    fun rest(raw: String = lastRaw): List<String> = run(raw, isFinal = true)
+
+    private fun run(raw: String, isFinal: Boolean): List<String> {
+        lastRaw = raw
+        val hasTrailingBreak = raw.lastOrNull()?.isWhitespace() == true
+        val clean = Voices.speakable(raw)
+        if (clean.isEmpty()) return emptyList()
+        if (!clean.startsWith(emittedText)) {
+            var common = 0
+            val limit = minOf(clean.length, emittedText.length)
+            while (common < limit && clean[common] == emittedText[common]) common++
+            emittedText = clean.substring(0, common)
+        }
+        var remaining = clean.substring(emittedText.length)
+        val out = mutableListOf<String>()
+        while (remaining.isNotEmpty()) {
+            val cut = findNextFlush(remaining, isFirst = emittedCount == 0, hasTrailingBreak = hasTrailingBreak)
+                ?: break
+            val prefix = remaining.substring(0, cut)
+            val piece = prefix.trim()
+            emittedText += prefix
+            remaining = remaining.substring(cut)
+            if (piece.isNotEmpty() && Voices.words(piece).isNotEmpty()) {
+                out += piece
+                emittedCount++
+            }
+        }
+        if (isFinal) {
+            val tail = remaining.trim()
+            emittedText = clean
+            if (tail.isNotEmpty() && Voices.words(tail).isNotEmpty()) {
+                out += tail
+                emittedCount++
+            }
+        }
+        return out
+    }
+
+    companion object {
+        private const val CLOSERS = "\"'”’)]}"
+        private const val SENTENCE_ENDS = ".!?…"
+        private const val CLAUSE_ENDS = ",;:—–"
+        private val ABBREVIATIONS = setOf(
+            "mr.", "mrs.", "ms.", "dr.", "prof.", "sr.", "jr.", "st.", "vs.", "etc.",
+            "no.", "inc.", "ltd.", "co.", "e.g.", "i.e.", "a.m.", "p.m.",
+        )
+
+        private fun isAbbreviationOrDigit(candidate: String): Boolean {
+            if (!candidate.endsWith('.')) return false
+            val lastWord = candidate.substringAfterLast(' ').substringAfterLast('\n').lowercase()
+            if (lastWord in ABBREVIATIONS) return true
+            if (lastWord.length == 2 && (lastWord[0].isLetter() || lastWord[0].isDigit())) return true
+            val stem = lastWord.dropLast(1)
+            if (stem.isNotEmpty() && stem.all { it.isDigit() }) return true
+            return false
+        }
+
+        private fun findNextFlush(text: String, isFirst: Boolean, hasTrailingBreak: Boolean): Int? {
+            val minClauseWords = if (isFirst) 5 else 11
+            val minClauseChars = if (isFirst) 24 else 55
+            var i = 0
+            val n = text.length
+            while (i < n) {
+                val ch = text[i]
+                if (ch == '\n') {
+                    val before = text.substring(0, i).trim()
+                    val after = text.substring(i + 1).trim()
+                    if (before.isNotEmpty() && after.isNotEmpty()) return i + 1
+                    i++
+                    continue
+                }
+                if (ch in SENTENCE_ENDS) {
+                    var end = i + 1
+                    while (end < n && text[end] in CLOSERS) end++
+                    val followedBySpace = (end < n && text[end].isWhitespace()) || (end == n && hasTrailingBreak)
+                    if (followedBySpace) {
+                        val candidate = text.substring(0, end).trim()
+                        if (ch == '.' && isAbbreviationOrDigit(candidate)) {
+                            i = end
+                            continue
+                        }
+                        if (Voices.words(candidate).isNotEmpty()) {
+                            var next = end
+                            while (next < n && text[next].isWhitespace()) next++
+                            return next
+                        }
+                    }
+                    i = end
+                    continue
+                }
+                if (ch in CLAUSE_ENDS) {
+                    val end = i + 1
+                    if (end < n && text[end].isWhitespace()) {
+                        var next = end
+                        while (next < n && text[next].isWhitespace()) next++
+                        if (next < n) {
+                            val candidate = text.substring(0, end).trim()
+                            if (candidate.length >= minClauseChars && Voices.words(candidate).size >= minClauseWords) {
+                                return next
+                            }
+                        }
+                    }
+                    i = end
+                    continue
+                }
+                i++
+            }
+            return null
+        }
     }
 }

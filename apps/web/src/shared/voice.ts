@@ -466,3 +466,170 @@ export function sentenceStream() {
     rest: (text = last): string[] => run(text, true)
   }
 }
+
+const RE_WORD_COUNT = /[\p{L}\p{N}']+/gu
+const RE_LETTER_OR_DIGIT = /[\p{L}\p{N}]/u
+const RE_TRAIL_DIGIT = /\d\.\s*$/
+const RE_CLAUSE_CHARS = /^[,;:—–]$/
+
+/**
+ * Low-latency streaming phrase splitter for live voice calls:
+ * - Emits a completed sentence as soon as whitespace follows `.`, `!`, `?`, or `…` (no waiting for sentence 2).
+ * - Flushes an early first clause at `,`, `;`, `:`, `—`, `–` once it has >= 5 words and >= 24 chars so the first
+ *   spoken words begin playing while the LLM is still streaming the rest of the sentence.
+ * - Splits very long run-on sentences at clause pauses (>= 11 words and >= 55 chars) so Reverb-TTS streams
+ *   piece-by-piece instead of waiting for one giant chunk.
+ */
+export function phraseStream() {
+  let lastRaw = ""
+  let emittedText = ""
+  let emittedCount = 0
+
+  const countWords = (s: string) => (s.match(RE_WORD_COUNT) ?? []).length
+
+  const findNextFlush = (remaining: string, isFirst: boolean, hasTrailingBreak: boolean): number => {
+    const minClauseWords = isFirst ? 5 : 11
+    const minClauseChars = isFirst ? 24 : 55
+    for (let i = 0; i < remaining.length; i++) {
+      const ch = remaining[i]!
+      // Paragraph break with content before and after
+      if (ch === "\n") {
+        const prefix = remaining.slice(0, i).trim()
+        if (prefix.length > 0 && remaining.slice(i + 1).trim().length > 0) return i + 1
+        continue
+      }
+      // Sentence ending punctuation followed by optional closers and whitespace (or trailing break in raw stream)
+      if (ch === "." || ch === "!" || ch === "?" || ch === "…") {
+        let end = i + 1
+        while (end < remaining.length && `"'”’)]}`.includes(remaining[end]!)) end++
+        const followedBySpace = (end < remaining.length && /\s/.test(remaining[end]!)) || (end === remaining.length && hasTrailingBreak)
+        if (followedBySpace) {
+          const candidate = remaining.slice(0, end).trim()
+          if (ch === "." && (ABBREVIATIONS.test(candidate) || RE_TRAIL_DIGIT.test(candidate))) {
+            continue
+          }
+          if (RE_LETTER_OR_DIGIT.test(candidate)) {
+            let next = end
+            while (next < remaining.length && /\s/.test(remaining[next]!)) next++
+            return next
+          }
+        }
+        continue
+      }
+      // Natural clause pause followed by whitespace and more text
+      if (RE_CLAUSE_CHARS.test(ch)) {
+        const end = i + 1
+        if (end < remaining.length && /\s/.test(remaining[end]!)) {
+          let next = end
+          while (next < remaining.length && /\s/.test(remaining[next]!)) next++
+          if (next < remaining.length) {
+            const candidate = remaining.slice(0, end).trim()
+            if (candidate.length >= minClauseChars && countWords(candidate) >= minClauseWords) {
+              return next
+            }
+          }
+        }
+      }
+    }
+    return -1
+  }
+
+  const run = (raw: string, isFinal: boolean): string[] => {
+    if (!isFinal && raw === lastRaw) return []
+    lastRaw = raw
+    const hasTrailingBreak = /\s$/.test(raw)
+    const clean = speakable(raw)
+    if (!clean) return []
+    if (!clean.startsWith(emittedText)) {
+      // Streaming markdown rewrote an earlier span (e.g. closing emphasis): keep our cursor bounded safely.
+      const common = (() => {
+        let k = 0
+        const lim = Math.min(clean.length, emittedText.length)
+        while (k < lim && clean[k] === emittedText[k]) k++
+        return k
+      })()
+      emittedText = clean.slice(0, common)
+    }
+    let remaining = clean.slice(emittedText.length)
+    const out: string[] = []
+    while (remaining.length > 0) {
+      const cut = findNextFlush(remaining, emittedCount === 0, hasTrailingBreak)
+      if (cut <= 0) break
+      const piece = remaining.slice(0, cut).trim()
+      emittedText += remaining.slice(0, cut)
+      remaining = remaining.slice(cut)
+      if (piece && RE_LETTER_OR_DIGIT.test(piece)) {
+        out.push(piece)
+        emittedCount++
+      }
+    }
+    if (isFinal) {
+      const tail = remaining.trim()
+      emittedText = clean
+      if (tail && RE_LETTER_OR_DIGIT.test(tail)) {
+        out.push(tail)
+        emittedCount++
+      }
+    }
+    return out
+  }
+
+  return {
+    take: (text: string): string[] => run(text, false),
+    rest: (text = lastRaw): string[] => run(text, true)
+  }
+}
+
+/**
+ * Splits a long spoken utterance into short streaming chunks (preferring sentence boundaries, then clause pauses,
+ * then words) so TTS yields its first audio quickly instead of synthesizing one giant clip.
+ */
+export function splitVoiceChunks(text: string, firstMaxChars = 85, nextMaxChars = 135): string[] {
+  const cleaned = text.replace(/\s+/g, " ").trim()
+  if (!cleaned) return []
+  if (cleaned.length <= firstMaxChars) return [cleaned]
+  const out: string[] = []
+  let rest = cleaned
+  while (rest.length > 0) {
+    const limit = out.length === 0 ? firstMaxChars : nextMaxChars
+    if (rest.length <= limit) {
+      out.push(rest)
+      break
+    }
+    const window = rest.slice(0, limit + 1)
+    let cut = -1
+    // Prefer sentence ending inside the window (past the first ~30% so chunks aren't tiny)
+    const minCut = Math.floor(limit * 0.35)
+    for (let i = window.length - 1; i >= minCut; i--) {
+      if (/[.!?…]/.test(window[i - 1]!) && /\s/.test(window[i]!)) {
+        const head = window.slice(0, i).trim()
+        if (!ABBREVIATIONS.test(head)) {
+          cut = i
+          break
+        }
+      }
+    }
+    // Fall back to clause punctuation
+    if (cut < 0) {
+      for (let i = window.length - 1; i >= minCut; i--) {
+        if (/[,;:—–]/.test(window[i - 1]!) && /\s/.test(window[i]!)) {
+          cut = i
+          break
+        }
+      }
+    }
+    // Fall back to nearest word boundary
+    if (cut < 0) {
+      cut = window.lastIndexOf(" ")
+      if (cut < minCut) cut = rest.indexOf(" ", limit)
+    }
+    if (cut <= 0) {
+      out.push(rest)
+      break
+    }
+    const piece = rest.slice(0, cut).trim()
+    if (piece) out.push(piece)
+    rest = rest.slice(cut).trim()
+  }
+  return out
+}

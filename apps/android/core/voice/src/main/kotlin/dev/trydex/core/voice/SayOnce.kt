@@ -3,6 +3,8 @@ package dev.trydex.core.voice
 import dev.trydex.core.model.ReverbLanguage
 import dev.trydex.core.model.Voice
 import dev.trydex.core.model.Voices
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
 
@@ -21,11 +23,16 @@ suspend fun sayOnce(
     onProgress: (Float) -> Unit = {},
 ) {
     try {
-        speech.load(onProgress)
+        coroutineScope {
+            val warm = launch { runCatching { speech.warmVoice(voice, updatedAt) } }
+            speech.load(onProgress)
+            warm.join()
+        }
         val sentences = Voices.sentences(text).ifEmpty { listOf(text.trim()).filter { it.isNotEmpty() } }
         for (sentence in sentences) {
-            val samples = speech.synthesize(sentence, voice, language, updatedAt)
-            if (samples.isNotEmpty()) player.play(samples)
+            speech.synthesizeStream(sentence, voice, language, updatedAt) { samples ->
+                if (samples.isNotEmpty()) player.play(samples)
+            }
         }
         // Until the last piece has played.
         suspendCancellableCoroutine { done ->

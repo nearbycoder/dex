@@ -26,6 +26,7 @@ import {
   REVERB_FRAME_RATE,
   REVERB_REVISION,
   type ReverbLanguage,
+  splitVoiceChunks,
   VOICE_SAMPLE_RATE,
   voiceModelUrl
 } from "~/shared/voice"
@@ -40,7 +41,7 @@ import {
  */
 
 export type ReverbRequest =
-  | { type: "load-tts" }
+  | { type: "load-tts"; voiceId?: string; voiceUpdatedAt?: number }
   | { type: "speak"; id: number; text: string; voiceId: string; voiceUpdatedAt?: number; language?: ReverbLanguage; steps?: number; seed?: number }
   | { type: "clone"; id: number; samples24k: Float32Array; transcript: string; language: ReverbLanguage }
 
@@ -246,7 +247,7 @@ self.onmessage = ({ data }: MessageEvent<ReverbRequest>) => {
     const id = "id" in data ? data.id : undefined
     try {
       if (data.type === "load-tts") {
-        await loadTts()
+        await Promise.all([loadTts(), data.voiceId ? loadVoiceRef(data.voiceId, data.voiceUpdatedAt).catch(() => undefined) : Promise.resolve()])
         post({ type: "ready" })
         return
       }
@@ -256,13 +257,18 @@ self.onmessage = ({ data }: MessageEvent<ReverbRequest>) => {
           data.language && data.language !== voice.language ? { ...voice, language: data.language } : voice
         const text = data.text.trim()
         if (text) {
-          const samples = await tts.synthesize(text, voiceForLang, {
-            steps: data.steps ?? 8,
-            seed: data.seed ?? Math.floor(Math.random() * 0x7fffffff)
-          })
-          const copy = new Float32Array(samples)
-          limitPeak(copy)
-          post({ type: "audio", id: data.id, samples: copy }, [copy.buffer])
+          const chunks = splitVoiceChunks(text)
+          const steps = data.steps ?? 5
+          const baseSeed = data.seed ?? Math.floor(Math.random() * 0x7fffffff)
+          for (let i = 0; i < chunks.length; i++) {
+            const samples = await tts.synthesize(chunks[i]!, voiceForLang, {
+              steps,
+              seed: baseSeed + i
+            })
+            const copy = new Float32Array(samples)
+            limitPeak(copy)
+            post({ type: "audio", id: data.id, samples: copy }, [copy.buffer])
+          }
         }
         post({ type: "done", id: data.id })
         return

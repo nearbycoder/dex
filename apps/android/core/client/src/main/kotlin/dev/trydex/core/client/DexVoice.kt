@@ -23,6 +23,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.File
 import java.io.IOException
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.TimeUnit
 import kotlin.coroutines.coroutineContext
 
 /** Why the voice couldn't be had; `status` is the server's (401: sign in again; 503: try again shortly). */
@@ -238,8 +239,11 @@ object DexVoice {
             .header("User-Agent", DexAuth.USER_AGENT)
             .post(payload.toRequestBody("application/json".toMediaType()))
             .build()
+        val quickClient = client.newBuilder()
+            .callTimeout(1_500L, TimeUnit.MILLISECONDS)
+            .build()
         runCatching {
-            client.newCall(request).execute().use { resp ->
+            quickClient.newCall(request).execute().use { resp ->
                 if (!resp.isSuccessful) return@use clipped
                 val decoded = DexJson.decodeFromString(PrepareResponse.serializer(), resp.body.string())
                 decoded.text.takeIf { it.isNotBlank() } ?: clipped

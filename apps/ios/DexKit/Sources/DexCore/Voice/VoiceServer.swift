@@ -4,13 +4,40 @@ import Foundation
 public protocol VoiceSynthesizing: Sendable {
     /// Gets the voice engine ready (on-demand download of Reverb-TTS + codec decoder + tokenizer, `progress` 0...1).
     func prepare(progress: @escaping @Sendable (Double) -> Void) async throws
+    /// Gets the voice engine ready and optionally pre-warms `voice`'s reference JSON so the first utterance has no fetch delay.
+    func prepare(voice: Voice?, updatedAt: Double?, progress: @escaping @Sendable (Double) -> Void) async throws
     /// Synthesizes text into 24 kHz mono PCM samples in `voice`.
     func synthesize(_ text: String, voice: Voice, language: ReverbLanguage?, updatedAt: Double?) async throws -> [Float]
+    /// Streams 24 kHz mono PCM chunks as soon as each chunk finishes decoding so playback starts without waiting for the whole utterance.
+    func synthesizeStream(
+        _ text: String,
+        voice: Voice,
+        language: ReverbLanguage?,
+        updatedAt: Double?,
+        onChunk: @escaping @Sendable ([Float]) async -> Void
+    ) async throws
 }
 
 public extension VoiceSynthesizing {
+    func prepare(voice: Voice?, updatedAt: Double?, progress: @escaping @Sendable (Double) -> Void) async throws {
+        try await prepare(progress: progress)
+    }
+
     func synthesize(_ text: String, voice: Voice) async throws -> [Float] {
         try await synthesize(text, voice: voice, language: nil, updatedAt: nil)
+    }
+
+    func synthesizeStream(
+        _ text: String,
+        voice: Voice,
+        language: ReverbLanguage?,
+        updatedAt: Double?,
+        onChunk: @escaping @Sendable ([Float]) async -> Void
+    ) async throws {
+        let samples = try await synthesize(text, voice: voice, language: language, updatedAt: updatedAt)
+        if !samples.isEmpty {
+            await onChunk(samples)
+        }
     }
 }
 
@@ -215,7 +242,7 @@ public struct VoiceServer: Sendable {
         var request = DexHTTP.request(server.appending(path: "api/voice/prepare"), token: token)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.timeoutInterval = 8
+        request.timeoutInterval = 1.5
         let clipped = Self.clip(trimmed)
         guard let payload = try? JSONEncoder().encode(["text": clipped, "language": language.rawValue]) else {
             return clipped

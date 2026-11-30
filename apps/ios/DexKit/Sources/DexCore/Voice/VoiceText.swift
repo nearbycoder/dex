@@ -500,6 +500,27 @@ public enum VoiceText {
         return wordPattern.matches(in: lower, range: NSRange(location: 0, length: source.length)).map { source.substring(with: $0.range) }
     }
 
+    private static let normalizationAbbreviation = regex(#"(?:^|\s)(?:mr|mrs|ms|dr|prof|sr|jr|st|vs|etc|no|inc|ltd|co|e\.g|i\.e|a\.m|p\.m)\."#, .caseInsensitive)
+
+    /// Whether `text` contains digits, currency/unit symbols, acronyms, or abbreviations that Verbalis should normalize.
+    /// Plain conversational prose skips the `/api/voice/prepare` network round-trip for instant on-device TTS startup.
+    public static func needsNormalization(_ text: String) -> Bool {
+        if text.unicodeScalars.contains(where: { (48...57).contains($0.value) || "$€£¥¢%°+&@#/=×÷±".unicodeScalars.contains($0) }) {
+            return true
+        }
+        // Check for >= 2 consecutive ASCII uppercase letters (e.g. API, USD, CEO).
+        var upperRun = 0
+        for scalar in text.unicodeScalars {
+            if (65...90).contains(scalar.value) {
+                upperRun += 1
+                if upperRun >= 2 { return true }
+            } else {
+                upperRun = 0
+            }
+        }
+        return matches(normalizationAbbreviation, text)
+    }
+
     // MARK: JavaScript's string methods
 
     static func trim(_ text: String) -> String { replace(edges, in: text, with: "") }
@@ -573,5 +594,140 @@ public struct SentenceStream: Sendable {
         let fresh = all.count > spoken ? Array(all[spoken...]) : []
         spoken += fresh.count
         return fresh
+    }
+}
+
+/// Low-latency streaming phrase splitter for live voice calls (mirrors `phraseStream()` in `apps/web/src/shared/voice.ts`):
+/// - Emits a completed sentence as soon as whitespace follows `.`, `!`, `?`, or `…` (without waiting for sentence 2).
+/// - Flushes an early opening clause at `,`, `;`, `:`, `—`, `–` once it has >= 5 words and >= 24 chars so speech
+///   begins playing while the LLM is still streaming the rest of the sentence.
+/// - Splits very long run-on sentences at clause pauses (>= 11 words and >= 55 chars).
+public struct VoicePhraseStream: Sendable {
+    private var lastRaw = ""
+    private var emittedText = ""
+    private var emittedCount = 0
+
+    public init() {}
+
+    public mutating func take(_ raw: String) -> [String] {
+        guard raw != lastRaw else { return [] }
+        return run(raw, isFinal: false)
+    }
+
+    public mutating func rest(_ raw: String? = nil) -> [String] {
+        run(raw ?? lastRaw, isFinal: true)
+    }
+
+    private mutating func run(_ raw: String, isFinal: Bool) -> [String] {
+        lastRaw = raw
+        let hasTrailingBreak = raw.last.map(\.isWhitespace) ?? false
+        let clean = VoiceText.speakable(raw)
+        guard !clean.isEmpty else { return [] }
+        if !clean.hasPrefix(emittedText) {
+            let common = String(zip(clean, emittedText).prefix { $0 == $1 }.map(\.0))
+            emittedText = common
+        }
+        var remaining = String(clean.dropFirst(emittedText.count))
+        var out: [String] = []
+        while !remaining.isEmpty {
+            guard let cut = Self.findNextFlush(in: remaining, isFirst: emittedCount == 0, hasTrailingBreak: hasTrailingBreak) else {
+                break
+            }
+            let prefix = String(remaining[..<cut])
+            let piece = VoiceText.trim(prefix)
+            emittedText += prefix
+            remaining = String(remaining[cut...])
+            if !piece.isEmpty, !VoiceText.words(piece).isEmpty {
+                out.append(piece)
+                emittedCount += 1
+            }
+        }
+        if isFinal {
+            let tail = VoiceText.trim(remaining)
+            emittedText = clean
+            if !tail.isEmpty, !VoiceText.words(tail).isEmpty {
+                out.append(tail)
+                emittedCount += 1
+            }
+        }
+        return out
+    }
+
+    private static let closers: Set<Character> = ["\"", "'", "”", "’", ")", "]", "}"]
+    private static let sentenceEnds: Set<Character> = [".", "!", "?", "…"]
+    private static let clauseEnds: Set<Character> = [",", ";", ":", "—", "–"]
+    private static let abbreviationList: Set<String> = [
+        "mr.", "mrs.", "ms.", "dr.", "prof.", "sr.", "jr.", "st.", "vs.", "etc.",
+        "no.", "inc.", "ltd.", "co.", "e.g.", "i.e.", "a.m.", "p.m."
+    ]
+
+    private static func isAbbreviationOrDigit(_ candidate: String) -> Bool {
+        guard candidate.hasSuffix(".") else { return false }
+        let lastWord = candidate.split(whereSeparator: \.isWhitespace).last.map(String.init) ?? candidate
+        let lower = lastWord.lowercased()
+        if abbreviationList.contains(lower) { return true }
+        // Single-letter initial like "J." or numeric prefix like "3."
+        if lower.count == 2, let first = lower.first, first.isLetter || first.isNumber { return true }
+        if lower.dropLast().allSatisfy(\.isNumber) { return true }
+        return false
+    }
+
+    private static func findNextFlush(in text: String, isFirst: Bool, hasTrailingBreak: Bool) -> String.Index? {
+        let minClauseWords = isFirst ? 5 : 11
+        let minClauseChars = isFirst ? 24 : 55
+        var idx = text.startIndex
+        while idx < text.endIndex {
+            let ch = text[idx]
+            if ch == "\n" {
+                let before = VoiceText.trim(String(text[..<idx]))
+                let nextIdx = text.index(after: idx)
+                let after = VoiceText.trim(String(text[nextIdx...]))
+                if !before.isEmpty && !after.isEmpty { return nextIdx }
+                idx = nextIdx
+                continue
+            }
+            if sentenceEnds.contains(ch) {
+                var end = text.index(after: idx)
+                while end < text.endIndex, closers.contains(text[end]) {
+                    end = text.index(after: end)
+                }
+                let followedBySpace = (end < text.endIndex && text[end].isWhitespace) || (end == text.endIndex && hasTrailingBreak)
+                if followedBySpace {
+                    let candidate = VoiceText.trim(String(text[..<end]))
+                    if ch == "." && isAbbreviationOrDigit(candidate) {
+                        idx = end
+                        continue
+                    }
+                    if !VoiceText.words(candidate).isEmpty {
+                        var next = end
+                        while next < text.endIndex, text[next].isWhitespace {
+                            next = text.index(after: next)
+                        }
+                        return next
+                    }
+                }
+                idx = end
+                continue
+            }
+            if clauseEnds.contains(ch) {
+                let end = text.index(after: idx)
+                if end < text.endIndex, text[end].isWhitespace {
+                    var next = end
+                    while next < text.endIndex, text[next].isWhitespace {
+                        next = text.index(after: next)
+                    }
+                    if next < text.endIndex {
+                        let candidate = VoiceText.trim(String(text[..<end]))
+                        if candidate.count >= minClauseChars && VoiceText.words(candidate).count >= minClauseWords {
+                            return next
+                        }
+                    }
+                }
+                idx = end
+                continue
+            }
+            idx = text.index(after: idx)
+        }
+        return nil
     }
 }

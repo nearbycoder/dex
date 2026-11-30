@@ -1,4 +1,4 @@
-import { finished, type ReverbLanguage, sentences, sentenceStream, type Voice, VOICE_SAMPLE_RATE } from "~/shared/voice"
+import { finished, phraseStream, type ReverbLanguage, sentences, type Voice, VOICE_SAMPLE_RATE } from "~/shared/voice"
 import type { ReverbReply, ReverbRequest } from "./reverb.worker"
 import type { WhisperReply, WhisperRequest, WhisperTask } from "./whisper.worker"
 
@@ -68,7 +68,8 @@ export const canCall = () => Boolean(recognitionClass()) && typeof Worker !== "u
 export const canUseReverb = () => typeof Worker !== "undefined" && typeof AudioContext !== "undefined" && hasWebGpu()
 
 /** How long after your last words a pause counts as the end of what you're saying. */
-const END_OF_TURN_MS = 900
+const END_OF_TURN_MS = 650
+const FINAL_END_OF_TURN_MS = 450
 const words = (text: string) => text.toLowerCase().match(/[\p{L}\p{N}']+/gu) ?? []
 
 // ── Shared Reverb Web Worker ──────────────────────────────────────────────────
@@ -98,8 +99,12 @@ const ensureReverbWorker = () => {
 }
 
 /** Shared Reverb TTS worker, loaded lazily on demand and kept warm between calls. */
-const speechWorker = (onProgress: (fraction: number) => void) => {
+const speechWorker = (onProgress: (fraction: number) => void, warmVoice?: { voiceId: string; voiceUpdatedAt?: number }) => {
   const worker = ensureReverbWorker()
+  if (reverbTtsReady && warmVoice) {
+    // Model is already loaded, but warm the active voice reference in the background.
+    worker.postMessage({ type: "load-tts", voiceId: warmVoice.voiceId, voiceUpdatedAt: warmVoice.voiceUpdatedAt } satisfies ReverbRequest)
+  }
   reverbTtsReady ??= new Promise<void>((resolve, reject) => {
     const listener = (reply: ReverbReply) => {
       if (reply.type === "progress" && reply.stage === "tts" && reply.total) onProgress(Math.min(1, reply.loaded / reply.total))
@@ -108,7 +113,7 @@ const speechWorker = (onProgress: (fraction: number) => void) => {
       if (reply.type === "ready" || (reply.type === "error" && reply.id === undefined)) reverbListeners.delete(listener)
     }
     reverbListeners.add(listener)
-    worker.postMessage({ type: "load-tts" } satisfies ReverbRequest)
+    worker.postMessage({ type: "load-tts", voiceId: warmVoice?.voiceId, voiceUpdatedAt: warmVoice?.voiceUpdatedAt } satisfies ReverbRequest)
   }).catch((error: unknown) => {
     reverbTtsReady = undefined
     throw error
@@ -244,7 +249,7 @@ export class VoiceCall {
   private readonly captionTimers = new Set<ReturnType<typeof setTimeout>>()
   private speech = Promise.resolve()
   private pending = 0
-  private stream = sentenceStream()
+  private stream = phraseStream()
   private replyKey: string | null = null
   private unsaid: string | null = null
   private seenChat = false
@@ -287,7 +292,10 @@ export class VoiceCall {
     void this.audio.resume()
     this.listen()
     try {
-      const { ready } = speechWorker((fraction) => this.update({ downloading: fraction }))
+      const { ready } = speechWorker(
+        (fraction) => this.update({ downloading: fraction }),
+        { voiceId: this.options.voice, voiceUpdatedAt: this.options.voiceUpdatedAt }
+      )
       await ready
       if (this.isOver()) return
       // A reply may have started speaking while the voice downloaded.
@@ -306,7 +314,7 @@ export class VoiceCall {
     if (reply.key === this.unsaid) return
     if (reply.key !== this.replyKey) {
       this.replyKey = reply.key
-      this.stream = sentenceStream()
+      this.stream = phraseStream()
       if (first) {
         this.unsaid = reply.key
         return
@@ -379,10 +387,12 @@ export class VoiceCall {
     recognition.onresult = (event) => {
       if (this.recognition !== recognition) return
       let interim = ""
+      let gotFinal = false
       for (let index = event.resultIndex; index < event.results.length; index++) {
         const result = event.results[index]!
         const text = result[0]?.transcript ?? ""
         if (result.isFinal) {
+          gotFinal = true
           if (!this.isEcho(text)) this.finalText = `${this.finalText} ${text}`.trim()
         } else interim += text
       }
@@ -392,7 +402,7 @@ export class VoiceCall {
       if (this.speaking() && words(heard).length >= 2) this.cutOff()
       this.update({ heard })
       clearTimeout(this.turnTimer)
-      this.turnTimer = setTimeout(() => this.endTurn(), END_OF_TURN_MS)
+      this.turnTimer = setTimeout(() => this.endTurn(), gotFinal && !this.interim ? FINAL_END_OF_TURN_MS : END_OF_TURN_MS)
     }
     recognition.onerror = (event) => {
       if (event.error === "not-allowed" || event.error === "service-not-allowed") this.fail("Dex needs the microphone for calls. Allow it in the browser's site settings.")
@@ -481,6 +491,7 @@ export class VoiceCall {
     const worker = ensureReverbWorker()
     const id = nextRequest++
     return new Promise<void>((resolve) => {
+      let captionScheduled = false
       const listener = (reply: ReverbReply) => {
         if (reply.type === "error" && reply.id === undefined) {
           reverbListeners.delete(listener)
@@ -490,13 +501,16 @@ export class VoiceCall {
         }
         if (!("id" in reply) || reply.id !== id) return
         if (reply.type === "audio" && generation === this.generation) {
-          this.recentlySaid.push({ words: words(text), at: Date.now() })
+          if (!captionScheduled) this.recentlySaid.push({ words: words(text), at: Date.now() })
           const delay = this.play(reply.samples)
-          const timer = setTimeout(() => {
-            this.captionTimers.delete(timer)
-            if (generation === this.generation) this.update({ saying: text })
-          }, delay)
-          this.captionTimers.add(timer)
+          if (!captionScheduled) {
+            captionScheduled = true
+            const timer = setTimeout(() => {
+              this.captionTimers.delete(timer)
+              if (generation === this.generation) this.update({ saying: text })
+            }, delay)
+            this.captionTimers.add(timer)
+          }
         }
         if (reply.type === "done" || reply.type === "error") {
           reverbListeners.delete(listener)
@@ -528,7 +542,7 @@ export class VoiceCall {
       this.playing.delete(source)
       this.settle()
     }
-    const when = Math.max(this.playAt, this.audio.currentTime + 0.05)
+    const when = Math.max(this.playAt, this.audio.currentTime + 0.02)
     source.start(when)
     this.playAt = when + buffer.duration
     this.playing.add(source)

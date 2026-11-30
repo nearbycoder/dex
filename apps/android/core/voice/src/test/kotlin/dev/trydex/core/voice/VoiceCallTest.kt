@@ -119,13 +119,13 @@ class VoiceCallTest {
         assertThat(s.recognition.starts).isEqualTo(1)
 
         s.recognition.hear(RecognitionEvent.Partial("what are we"))
-        advanceTimeBy(800)
+        advanceTimeBy(VoiceCall.END_OF_TURN_MS - 100)
         s.recognition.hear(RecognitionEvent.Partial("what are we making"))
         assertThat(s.call.state.value.heard).isEqualTo("what are we making")
-        advanceTimeBy(899)
+        advanceTimeBy(VoiceCall.END_OF_TURN_MS - 1)
         runCurrent()
         assertThat(s.sent).isEmpty()
-        // 0.9 s after the last words: sent.
+        // END_OF_TURN_MS after the last words: sent.
         advanceTimeBy(2)
         runCurrent()
         assertThat(s.sent).containsExactly("what are we making")

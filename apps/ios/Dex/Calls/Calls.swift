@@ -161,11 +161,15 @@ final class VoicePreview {
     private(set) var error: String?
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var player: VoicePlaying?
+    @ObservationIgnored private var activePieces = 0
+    @ObservationIgnored private var streamDone = false
 
     func play(_ line: String, in voice: Voice, client: DexClient) {
         stop()
         error = nil
         speaking = voice
+        activePieces = 0
+        streamDone = false
         let synthesizer = Calls.synthesizer(for: client)
         let custom = client.state?.voice(voice.rawValue)
         let language = custom?.language ?? voice.presetInfo?.language
@@ -174,22 +178,29 @@ final class VoicePreview {
         self.player = player
         task = Task { [weak self] in
             do {
-                try await synthesizer.prepare { fraction in
-                    Task { @MainActor in
+                try await synthesizer.prepare(voice: voice, updatedAt: updatedAt) { [weak self] fraction in
+                    Task { @MainActor [weak self] in
                         if self?.speaking == voice, self?.task != nil {
                             self?.progress = fraction < 1 ? fraction : nil
                         }
                     }
                 }
                 self?.progress = nil
-                let samples = try await synthesizer.synthesize(line, voice: voice, language: language, updatedAt: updatedAt)
-                guard !Task.isCancelled, let self else { return }
-                if samples.isEmpty {
-                    self.finished(voice)
-                    return
+                try await synthesizer.synthesizeStream(line, voice: voice, language: language, updatedAt: updatedAt) { [weak self] chunk in
+                    await MainActor.run { [weak self] in
+                        guard !Task.isCancelled, let self, self.speaking == voice, let activePlayer = self.player else { return }
+                        self.activePieces += 1
+                        activePlayer.play(chunk) { [weak self] in
+                            guard let self, self.speaking == voice else { return }
+                            self.activePieces -= 1
+                            if self.activePieces <= 0 && self.streamDone { self.finished(voice) }
+                        }
+                    }
                 }
-                player.play(samples) { [weak self] in
-                    self?.finished(voice)
+                guard !Task.isCancelled, let self, self.speaking == voice else { return }
+                self.streamDone = true
+                if self.activePieces <= 0 {
+                    self.finished(voice)
                 }
             } catch {
                 guard !Task.isCancelled else { return }
@@ -211,5 +222,7 @@ final class VoicePreview {
         player = nil
         speaking = nil
         progress = nil
+        activePieces = 0
+        streamDone = false
     }
 }

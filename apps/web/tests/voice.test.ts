@@ -5,9 +5,11 @@ import {
   encodeVoiceCodesB64,
   finished,
   normalizeVoiceId,
+  phraseStream,
   sentences,
   sentenceStream,
   speakable,
+  splitVoiceChunks,
   voiceOf
 } from "../src/shared/voice.ts"
 
@@ -59,4 +61,29 @@ test("encodeVoiceCodesB64 / decodeVoiceCodesB64 round-trips codec codes cleanly"
   const encoded = encodeVoiceCodesB64(original)
   const decoded = decodeVoiceCodesB64(encoded)
   assert.deepEqual([...decoded], [...original])
+})
+
+test("phraseStream flushes sentences on trailing space and flushes early first clauses without breaking abbreviations", () => {
+  const stream = phraseStream()
+  // Sentence 1 flushes as soon as whitespace follows punctuation — before sentence 2's first letter arrives.
+  assert.deepEqual(stream.take("Hey Josh! "), ["Hey Josh!"])
+  // Doesn't split abbreviations like Dr. Smith.
+  assert.deepEqual(stream.take("Hey Josh! Ask Dr. "), [])
+  assert.deepEqual(stream.take("Hey Josh! Ask Dr. Smith today. "), ["Ask Dr. Smith today."])
+  assert.deepEqual(stream.rest("Hey Josh! Ask Dr. Smith today. Thanks!"), ["Thanks!"])
+
+  // Early first-clause flush on a long opening sentence so audio begins before the sentence ends.
+  const clause = phraseStream()
+  assert.deepEqual(clause.take("Hey Josh, I just checked on that, "), [])
+  assert.deepEqual(clause.take("Hey Josh, I just checked on that, and"), ["Hey Josh, I just checked on that,"])
+  assert.deepEqual(clause.rest("Hey Josh, I just checked on that, and everything is ready."), ["and everything is ready."])
+})
+
+test("splitVoiceChunks keeps short text intact and splits long utterances cleanly", () => {
+  assert.deepEqual(splitVoiceChunks("Short sentence."), ["Short sentence."])
+  const longText =
+    "I just checked your workspace, looked over the latest changes, and everything looks completely ready to ship whenever you want to deploy."
+  const chunks = splitVoiceChunks(longText, 70, 90)
+  assert.ok(chunks.length >= 2)
+  assert.equal(chunks.join(" "), longText)
 })
