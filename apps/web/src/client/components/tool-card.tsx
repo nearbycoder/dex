@@ -3,6 +3,7 @@ import { Link, useParams } from "@tanstack/react-router"
 import {
   BookOpen,
   Camera,
+  Code2,
   Monitor,
   ChevronRight,
   Clock,
@@ -46,7 +47,8 @@ const icons: Record<string, LucideIcon> = {
   vm_agent_send: Monitor,
   vm_agent_stop: Monitor,
   tool_search: Search,
-  batch_tools: Layers
+  batch_tools: Layers,
+  codemode: Code2
 }
 
 const summaryKeys = ["command", "path", "uri", "query", "url", "prompt", "name", "id", "operation"]
@@ -57,6 +59,13 @@ export const summarize = (args: unknown) => {
   for (const key of summaryKeys) {
     const value = record[key]
     if (typeof value === "string" && value) return value.split("\n")[0] ?? ""
+  }
+  if (typeof record.code === "string" && record.code) {
+    const first = record.code
+      .split("\n")
+      .map((line) => line.trim())
+      .find((line) => line && !line.startsWith("// @options:"))
+    return (first ?? record.code.trim()).slice(0, 120)
   }
   return JSON.stringify(args).slice(0, 120)
 }
@@ -96,7 +105,8 @@ const activities: Record<string, string> = {
   app_operations: "Looking up app operations",
   app_call: "Managing Dex",
   tool_search: "Loading tools",
-  batch_tools: "Running tools in parallel"
+  batch_tools: "Running tools in parallel",
+  codemode: "Running a script"
 }
 
 /** Images fetched this session, by ref, so reopening a step or scrolling back doesn't fetch again. */
@@ -182,6 +192,17 @@ export function ToolCard({ call, result, live }: { call: ToolCall; result?: Tool
   const rawVm = typeof call.arguments === "object" && call.arguments !== null ? (call.arguments as Record<string, unknown>).vm : undefined
   const vmNum = typeof rawVm === "number" && Number.isInteger(rawVm) && rawVm > 1 ? rawVm : 1
   const watchKey = chatId ? vmKeyFor(chatId, vmNum) : undefined
+  const isCodeMode = call.name === "codemode"
+  const codeSource =
+    isCodeMode && typeof call.arguments === "object" && call.arguments !== null && typeof (call.arguments as Record<string, unknown>).code === "string"
+      ? ((call.arguments as Record<string, unknown>).code as string)
+      : null
+  const detailSource = result?.details ?? live?.details
+  const rawCalls =
+    isCodeMode && detailSource && typeof detailSource === "object" && !Array.isArray(detailSource)
+      ? (detailSource as { calls?: Array<{ id?: number; name: string; args?: string; status: string; durationMs?: number; error?: string }> }).calls
+      : undefined
+  const nestedCalls = Array.isArray(rawCalls) ? rawCalls : []
   // Stream a running VM command open so its output is visible as it arrives.
   const showLive = onVm && pending && output.length > 0
 
@@ -205,6 +226,11 @@ export function ToolCard({ call, result, live }: { call: ToolCall; result?: Tool
           <span className="shrink-0 font-medium text-zinc-300">{call.name}</span>
         )}
         <span className="truncate font-mono text-zinc-500">{summarize(call.arguments)}</span>
+        {nestedCalls.length > 0 && (
+          <span className="shrink-0 rounded bg-zinc-800 px-1.5 py-0.5 font-mono text-[10px] text-zinc-400">
+            {nestedCalls.length} {nestedCalls.length === 1 ? "call" : "calls"}
+          </span>
+        )}
         {onVm && (
           <Link
             to={watchKey ? "/machine/$vmKey" : "/machine"}
@@ -255,9 +281,24 @@ export function ToolCard({ call, result, live }: { call: ToolCall; result?: Tool
       <Collapse open={open}>
         {() => (
           <div className="space-y-2 border-t border-zinc-800 px-3 py-2">
-            <pre className="scrollbar-thin max-h-48 overflow-auto font-mono whitespace-pre-wrap text-zinc-400">
-              {JSON.stringify(call.arguments, null, 2)}
+            <pre className="scrollbar-thin max-h-64 overflow-auto rounded bg-zinc-950/60 p-2 font-mono whitespace-pre-wrap text-zinc-300">
+              {codeSource ?? JSON.stringify(call.arguments, null, 2)}
             </pre>
+            {nestedCalls.length > 0 && (
+              <ul className="space-y-1 rounded border border-zinc-800/80 bg-zinc-950/50 p-2 font-mono text-[11px]">
+                {nestedCalls.map((nested, idx) => (
+                  <li key={nested.id ?? idx} className="flex flex-wrap items-baseline gap-x-2 gap-y-0.5">
+                    <span className={nested.status === "error" ? "text-red-400" : nested.status === "cancelled" ? "text-amber-400" : "text-emerald-400"}>
+                      {nested.status === "error" ? "✗" : nested.status === "cancelled" ? "◌" : "✓"}
+                    </span>
+                    <span className="text-zinc-200">{nested.name}</span>
+                    {nested.args && <span className="truncate text-zinc-500">{nested.args}</span>}
+                    {typeof nested.durationMs === "number" && <span className="ml-auto shrink-0 text-zinc-600">{nested.durationMs}ms</span>}
+                    {nested.error && <span className="w-full pl-4 text-red-400/90">{nested.error}</span>}
+                  </li>
+                ))}
+              </ul>
+            )}
             {output && (
               <pre
                 className={`scrollbar-thin max-h-96 overflow-auto rounded bg-zinc-950 p-2 font-mono whitespace-pre-wrap ${failed ? "text-red-300" : "text-zinc-300"}`}

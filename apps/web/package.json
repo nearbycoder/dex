@@ -22,12 +22,14 @@
     "test:sidekick-face": "node --test tests/sidekick-face.test.ts",
     "test:vpn": "node --test tests/vpn.test.ts",
     "test:web-search": "node --test tests/web-search.test.ts",
+    "test:codemode": "node --test tests/codemode.test.ts",
     "sidekicks:assets": "node scripts/sidekick-assets.ts"
   },
   "dependencies": {
     "@block65/webcrypto-web-push": "^2.0.0",
     "@earendil-works/chord": "~1.6.1",
     "@earendil-works/pi-ai": "~1.6.1",
+    "@earendil-works/pi-codemode": "~1.6.1",
     "@earendil-works/pi-durable": "~1.6.1",
     "@openuidev/lang-core": "^1.2.0",
     "@openuidev/react-headless": "^0.20.1",

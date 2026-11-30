@@ -145,6 +145,8 @@ export const mcpExtension = (server: McpExtensionInput): Extension => {
       description: `[${server.name} MCP] ${tool.description ?? tool.name}${tag}`.slice(0, 1024),
       parameters: toParameters(tool.inputSchema),
       ...(defer ? { deferred: true as const } : {}),
+      // Approval-gated MCP tools must be called directly by the model so clients render the Confirm card.
+      ...(needsApproval ? { callers: ["model"] as const } : {}),
       execute: (args, api, context) => {
         const record = (args ?? {}) as Record<string, unknown>
         if (needsApproval && server.requestApproval) {
@@ -193,6 +195,10 @@ export const mcpExtension = (server: McpExtensionInput): Extension => {
   }
   return defineExtension({
     name: mcpExtensionName(server.id),
+    namespace: {
+      name: server.prefix,
+      description: `${server.name} MCP server (${server.url})`
+    },
     tools,
     sections: [
       section(`mcp_${server.prefix}`, () => {

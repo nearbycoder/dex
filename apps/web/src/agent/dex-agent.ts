@@ -16,6 +16,7 @@ import {
   UsageDoc
 } from "@earendil-works/pi-durable"
 import { createToolSearchExtension } from "@earendil-works/pi-durable/tool-search"
+import { createInlineCodemodeSandbox } from "@earendil-works/pi-codemode/cloudflare"
 import { Agent, callable, type Connection, getCurrentAgent, type Schedule, type WSMessage } from "agents"
 import { PiHarness } from "agents/harness/pi"
 import { Effect, Layer, ManagedRuntime, Option, Redacted, Schema } from "effect"
@@ -118,6 +119,7 @@ import { chatGPTSearch } from "./chatgpt-search"
 import { appTools } from "./tools/app-tools"
 import { batchToolsTool } from "./tools/batch-tools"
 import { loadUiGuideTool, renderUiTool } from "./tools/render-ui"
+import { CODEMODE_SANDBOX_OPTIONS, createDexCodemodeExtension } from "./codemode"
 import { SearchIndex } from "./search-index"
 import { resolveMentions } from "./mentions"
 import { WebhookCenter } from "./webhooks"
@@ -156,6 +158,7 @@ const decodeClientMessage = Schema.decodeUnknownOption(ClientMessageJson)
 const CAPABILITIES = `You can:
 - Use this chat's own cloud VMs, full Ubuntu machines with a desktop (vm_exec, vm_browser, vm_computer, vm_screenshot, vm_read_file, vm_write_file, vm_expose_port, vm_stop; up to 10 at once with vm_start and vm_agents). Use it for real work: cloning repos, installing packages, running code, tests, servers, Docker, and driving a browser. The user can watch it live and take over. It is created the first time you call a VM tool in this chat, which costs time and money, so only use it when the task needs real execution; answer questions, research, and light file work without it.
 - Keep notes and small files in ${WORKSPACE_ROOT} with a lightweight simulated shell (bash, read_file, write_file, edit_file). It cannot install or run programs; use the VM for that.
+- Run sandboxed JavaScript with codemode to script multi-step tool workflows (loops, branching, filtering, parsing, or parallel fan-out across workspace, web, and auto-approved MCP tools) in one turn without flooding context or starting a VM. Tools that render UI or need user confirmation (render_ui, app_call, and approval-gated MCP tools) must be called directly.
 - Research the web (web_search, web_fetch, and curl inside bash).
 - Build web pages, games, and demos for the user to open (vm_expose_port). Many open them on an iPhone, where sound fails unless it starts from a tap's end and the silent switch is handled: in every page with sound, put this as the first thing in <head>, unchanged (it makes any AudioContext, or library built on one, play after the first tap or key press), and start sounds from click, pointerup, touchend, or keydown, never touchstart alone:
 ${AUDIO_UNLOCK_SCRIPT}
@@ -607,11 +610,14 @@ export class DexAgent extends Agent<Env, DexState> {
     }
   }
 
+  private readonly codemodeSandbox = createInlineCodemodeSandbox(CODEMODE_SANDBOX_OPTIONS)
+
   readonly harness = new PiHarness({
     harness: ({ storage, context, onWake }) => {
       this.registry.install(this.coreExtension())
       this.registry.install(this.spaceExtension())
       this.registry.install(createToolSearchExtension())
+      this.registry.install(createDexCodemodeExtension(this.codemodeSandbox))
       const registry = this.registry
       const models = createModels()
       this.installProviders(models)

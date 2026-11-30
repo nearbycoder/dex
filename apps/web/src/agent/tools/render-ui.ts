@@ -28,6 +28,7 @@ export const renderUiTool = defineTool({
     title: Type.Optional(Type.String({ description: "Short label for this UI." })),
     code: Type.String({ description: "OpenUI Lang program. Must define `root = Card(...)`." })
   }),
+  callers: ["model"],
   replay: "safe",
   execute: async ({ code }) => ({
     output: [
@@ -130,6 +131,7 @@ export const loadUiGuideTool = defineTool({
   name: "load_ui_guide",
   description: `Load the OpenUI Lang reference for the ${RENDER_UI_TOOL} tool: components, charts, forms, actions, and examples.`,
   parameters: Type.Object({}),
+  callers: ["model"],
   replay: "safe",
   execute: async () => ({ output: [{ type: "text", text: getReference() }] })
 })

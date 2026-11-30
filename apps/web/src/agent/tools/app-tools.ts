@@ -51,6 +51,8 @@ export const appTools = (access: AccessCenter) => [
       operation: Type.String({ description: "The operation's name, e.g. app_create_session." }),
       arguments: Type.Optional(Type.Record(Type.String(), Type.Unknown(), { description: "The operation's arguments as an object." }))
     }),
+    // Admin operations return a confirmation card that web/iOS/Android render on direct model tool calls.
+    callers: ["model"],
     execute: async ({ operation, arguments: args }, api) => {
       const outcome = await access.execute(operation, args ?? {}, { kind: "chat", sessionId: String(api.conversationId) })
       if (outcome.ok === "pending") {

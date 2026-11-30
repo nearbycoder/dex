@@ -33,6 +33,7 @@ export const batchToolsTool = defineTool({
       { minItems: 1, maxItems: MAX_BATCH_CALLS, description: "Independent tool calls to execute concurrently." }
     )
   }),
+  callers: ["model"],
   execute: async ({ calls }, api, context) => {
     const items = calls.slice(0, MAX_BATCH_CALLS)
     const confirmations: Array<{ id: string; summary: string }> = []
