@@ -123,6 +123,19 @@ class GoldenTest {
             assertThat(split.notes).isEqualTo(case["notes"]!!.jsonArray.map { it.str })
             assertThat(split.text).isEqualTo(case["text"].str)
         }
+        assertThat(Tools.icon("codemode")).isEqualTo(Tools.Icon.Code)
+        assertThat(Tools.icon("batch_tools")).isEqualTo(Tools.Icon.Layers)
+        assertThat(Tools.icon("tool_search")).isEqualTo(Tools.Icon.Search)
+        val nested = Tools.nestedCalls(
+            DexJson.parseToJsonElement(
+                """{"calls":[{"id":1,"name":"read_note","args":"{\"key\":\"a\"}","status":"ok","durationMs":12},{"id":2,"name":"linear__list_issues","args":"{}","status":"error","durationMs":45,"error":"rate limited"},{"name":""},"ignored"]}"""
+            )
+        )
+        assertThat(nested).containsExactly(
+            Tools.NestedCall(id = 1, name = "read_note", args = """{"key":"a"}""", status = "ok", durationMs = 12),
+            Tools.NestedCall(id = 2, name = "linear__list_issues", args = "{}", status = "error", durationMs = 45, error = "rate limited"),
+        ).inOrder()
+        assertThat(Tools.nestedCalls(null)).isEmpty()
     }
 
     @Test fun mediaAndRepos() {

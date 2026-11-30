@@ -11,7 +11,28 @@ public enum ToolDisplay: Sendable, Equatable {
     case file(path: String, action: FileAction, onVm: Bool)
     /// app_call: a Dex operation and its arguments.
     case appCall(operation: String, arguments: JSONValue)
+    /// codemode: a sandboxed JS script that calls other tools.
+    case codeMode(code: String)
     case generic
+
+    /// One nested tool call recorded by a `codemode` script in `details.calls`.
+    public struct NestedCall: Sendable, Equatable, Identifiable {
+        public var id: Int
+        public var name: String
+        public var args: String
+        public var status: String
+        public var durationMs: Int?
+        public var error: String?
+
+        public init(id: Int, name: String, args: String = "", status: String = "ok", durationMs: Int? = nil, error: String? = nil) {
+            self.id = id
+            self.name = name
+            self.args = args
+            self.status = status
+            self.durationMs = durationMs
+            self.error = error
+        }
+    }
 
     public enum FileAction: Sendable, Equatable {
         case read
@@ -30,6 +51,7 @@ public enum ToolDisplay: Sendable, Equatable {
         case "write_file", "vm_write_file": self = .file(path: path, action: .write(content: args["content"]?.string ?? ""), onVm: call.name.hasPrefix("vm_"))
         case "edit_file": self = .file(path: path, action: .edit(old: args["old_string"]?.string ?? "", new: args["new_string"]?.string ?? ""), onVm: false)
         case "app_call": self = .appCall(operation: args["operation"]?.string ?? "", arguments: args["arguments"] ?? .object([:]))
+        case "codemode": self = .codeMode(code: args["code"]?.string ?? "")
         default: self = .generic
         }
     }
@@ -41,7 +63,7 @@ public enum ToolDisplay: Sendable, Equatable {
         case "bash": return "terminal"
         case "read_file", "vm_read_file": return "doc.text"
         case "write_file", "edit_file", "vm_write_file": return "square.and.pencil"
-        case "web_search": return "magnifyingglass"
+        case "web_search", "tool_search": return "magnifyingglass"
         case "web_fetch", "vm_expose_port", "vm_browser": return "globe"
         case "schedule_prompt", "list_scheduled_prompts", "cancel_scheduled_prompt": return "clock"
         case "vm_exec", "vm_stop", "vm_start", "vm_agents", "vm_agent_send", "vm_agent_stop": return "desktopcomputer"
@@ -49,12 +71,28 @@ public enum ToolDisplay: Sendable, Equatable {
         case "vm_computer": return "cursorarrow.click.2"
         case "share_media": return "photo.on.rectangle"
         case "app_operations", "app_call": return "slider.horizontal.3"
+        case "batch_tools": return "square.3.layers.3d"
+        case "codemode": return "chevron.left.forwardslash.chevron.right"
         case "space_start_thread": return "plus.bubble"
         case "space_message_thread": return "arrowshape.turn.up.right"
         case "space_list_threads", "space_read_thread": return "list.bullet.rectangle"
         case "space_stop_thread": return "stop.circle"
         case "render_ui", "load_ui_guide": return "rectangle.3.group"
         default: return name.contains("__") ? "powerplug" : "wrench.and.screwdriver"
+        }
+    }
+
+    /// Nested tool calls recorded by a `codemode` script in `details.calls`.
+    public static func nestedCalls(from details: JSONValue?) -> [NestedCall] {
+        guard let items = details?["calls"]?.array else { return [] }
+        return items.enumerated().compactMap { index, item in
+            guard let object = item.object, let name = object["name"]?.string, !name.isEmpty else { return nil }
+            let id = object["id"]?.int ?? index
+            let args = object["args"]?.string ?? ""
+            let status = object["status"]?.string ?? "ok"
+            let durationMs = object["durationMs"]?.number.map { Int($0.rounded()) }
+            let error = object["error"]?.string.flatMap { $0.isEmpty ? nil : $0 }
+            return NestedCall(id: id, name: name, args: args, status: status, durationMs: durationMs, error: error)
         }
     }
 

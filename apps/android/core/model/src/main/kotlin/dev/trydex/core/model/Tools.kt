@@ -35,6 +35,9 @@ object Tools {
         "share_media" to "Sharing a file from the VM",
         "app_operations" to "Looking up app operations",
         "app_call" to "Managing Dex",
+        "tool_search" to "Loading tools",
+        "batch_tools" to "Running tools in parallel",
+        "codemode" to "Running a script",
     )
 
     /** "Running a command", "Using github" (MCP tools are `<prefix>__<tool>`), "Reading a skill". */
@@ -44,20 +47,27 @@ object Tools {
         else -> activities[name] ?: "Using $name"
     }
 
-    private val summaryKeys = listOf("command", "path", "query", "url", "prompt", "name", "id", "operation")
+    private val summaryKeys = listOf("command", "path", "uri", "query", "url", "prompt", "name", "id", "operation")
 
-    /** The argument worth showing beside a tool's name: its command, path, query, … (first line), else its JSON. */
+    /** The argument worth showing beside a tool's name: its command, path, query, script line, … (first line), else its JSON. */
     fun summarize(arguments: JsonElement?): String {
         val args = arguments as? JsonObject ?: return ""
         for (key in summaryKeys) {
             val value = args[key].str
             if (!value.isNullOrEmpty()) return value.lineSequence().first()
         }
+        val code = args["code"].str
+        if (!code.isNullOrEmpty()) {
+            val first = code.split("\n")
+                .map { it.trim() }
+                .firstOrNull { it.isNotEmpty() && !it.startsWith("// @options:") }
+            return (first ?: code.trim()).take(120)
+        }
         return args.toString().take(120)
     }
 
     /** Which icon a tool gets (the app maps these keys to Material symbols). */
-    enum class Icon { Terminal, FileText, FilePen, Search, Globe, Clock, Monitor, Camera, Book, Plug, Wrench }
+    enum class Icon { Terminal, FileText, FilePen, Search, Globe, Clock, Monitor, Camera, Book, Plug, Layers, Code, Wrench }
 
     private val icons = mapOf(
         "bash" to Icon.Terminal,
@@ -80,11 +90,41 @@ object Tools {
         "vm_agents" to Icon.Monitor,
         "vm_agent_send" to Icon.Monitor,
         "vm_agent_stop" to Icon.Monitor,
+        "tool_search" to Icon.Search,
+        "batch_tools" to Icon.Layers,
+        "codemode" to Icon.Code,
     )
 
     fun icon(name: String): Icon = when {
         "skill" in name -> Icon.Book
         else -> icons[name] ?: if ("__" in name) Icon.Plug else Icon.Wrench
+    }
+
+    /** One nested tool call recorded by a `codemode` script in `details.calls`. */
+    data class NestedCall(
+        val id: Int,
+        val name: String,
+        val args: String = "",
+        val status: String = "ok",
+        val durationMs: Long? = null,
+        val error: String? = null,
+    )
+
+    /** Nested tool calls recorded by a `codemode` script in `details.calls`. */
+    fun nestedCalls(details: JsonElement?): List<NestedCall> {
+        val items = details.obj?.get("calls").arr ?: return emptyList()
+        return items.mapIndexedNotNull { index, element ->
+            val obj = element.obj ?: return@mapIndexedNotNull null
+            val name = obj["name"].str?.takeIf { it.isNotEmpty() } ?: return@mapIndexedNotNull null
+            NestedCall(
+                id = obj["id"].long?.toInt() ?: index,
+                name = name,
+                args = obj["args"].str.orEmpty(),
+                status = obj["status"].str ?: "ok",
+                durationMs = obj["durationMs"].long,
+                error = obj["error"].str?.takeIf { it.isNotEmpty() },
+            )
+        }
     }
 
     const val RENDER_UI = "render_ui"

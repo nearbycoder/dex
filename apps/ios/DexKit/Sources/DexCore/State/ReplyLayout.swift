@@ -131,13 +131,20 @@ public struct ReplyLayout: Sendable, Equatable {
         return ""
     }
 
-    static let summaryKeys = ["command", "path", "query", "url", "prompt", "name", "id", "operation"]
+    static let summaryKeys = ["command", "path", "uri", "query", "url", "prompt", "name", "id", "operation"]
 
-    /// A tool call's arguments in a line: its command, path, query, URL, or the JSON.
+    /// A tool call's arguments in a line: its command, path, query, URL, script line, or the JSON.
     public static func summarize(_ arguments: JSONValue) -> String {
         guard let object = arguments.object else { return "" }
         for key in summaryKeys {
             if let value = object[key]?.string, !value.isEmpty { return String(value.split(separator: "\n", omittingEmptySubsequences: false).first ?? "") }
+        }
+        if let code = object["code"]?.string, !code.isEmpty {
+            let first = code
+                .split(separator: "\n", omittingEmptySubsequences: false)
+                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                .first { !$0.isEmpty && !$0.hasPrefix("// @options:") }
+            return String((first ?? code.trimmingCharacters(in: .whitespacesAndNewlines)).prefix(120))
         }
         return String(arguments.jsonText.prefix(120))
     }
@@ -156,6 +163,7 @@ public struct ReplyLayout: Sendable, Equatable {
         "vm_exec": "Running on the VM", "vm_read_file": "Reading a file on the VM", "vm_write_file": "Writing a file on the VM",
         "vm_expose_port": "Opening a port", "vm_screenshot": "Looking at the VM's screen", "vm_computer": "Using the VM's desktop", "vm_browser": "Browsing on the VM",
         "vm_stop": "Stopping the VM", "vm_start": "Starting VMs", "vm_agents": "Starting helpers on the VMs", "vm_agent_send": "Messaging a VM helper", "vm_agent_stop": "Stopping VM helpers", "share_media": "Sharing a file from the VM", "app_operations": "Looking up app operations", "app_call": "Managing Dex",
+        "tool_search": "Loading tools", "batch_tools": "Running tools in parallel", "codemode": "Running a script",
         "load_ui_guide": "Reading the UI guide", "use_skill": "Reading a skill",
         "space_start_thread": "Starting a thread", "space_message_thread": "Messaging a thread", "space_list_threads": "Checking the threads",
         "space_read_thread": "Reading a thread", "space_stop_thread": "Stopping a thread"

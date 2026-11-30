@@ -35,10 +35,12 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.MenuBook
 import androidx.compose.material.icons.outlined.CameraAlt
+import androidx.compose.material.icons.outlined.Code
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.Language
+import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.outlined.Monitor
 import androidx.compose.material.icons.outlined.Schedule
 import androidx.compose.material.icons.outlined.Search
@@ -98,6 +100,7 @@ import dev.trydex.core.model.ThinkingBlock
 import dev.trydex.core.model.ToolCallBlock
 import dev.trydex.core.model.ToolResultMessage
 import dev.trydex.core.model.Tools
+import dev.trydex.core.model.str
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -119,6 +122,8 @@ fun toolIcon(name: String): ImageVector = when (Tools.icon(name)) {
     Tools.Icon.Camera -> Icons.Outlined.CameraAlt
     Tools.Icon.Book -> Icons.AutoMirrored.Outlined.MenuBook
     Tools.Icon.Plug -> Icons.Outlined.Extension
+    Tools.Icon.Layers -> Icons.Outlined.Layers
+    Tools.Icon.Code -> Icons.Outlined.Code
     Tools.Icon.Wrench -> Icons.Outlined.Build
 }
 
@@ -274,6 +279,11 @@ fun ToolCard(sessionId: String, call: ToolCallBlock, result: ToolResultMessage?,
     val output = result?.text ?: live?.output ?: ""
     val failed = result?.isError == true
     val onVm = call.name.startsWith("vm_")
+    val isCodeMode = call.name == "codemode"
+    val codeSource = if (isCodeMode) call.arguments["code"].str else null
+    val nestedCalls = remember(isCodeMode, result?.details, live?.details) {
+        if (isCodeMode) Tools.nestedCalls(result?.details ?: live?.details) else emptyList()
+    }
     val chevron by animateFloatAsState(if (open) 90f else 0f, label = "chevron")
     Surface(shape = RoundedCornerShape(12.dp), color = MaterialTheme.colorScheme.surfaceContainerHigh, modifier = Modifier.fillMaxWidth().testTag("tool-${call.name}")) {
         Column {
@@ -286,6 +296,16 @@ fun ToolCard(sessionId: String, call: ToolCallBlock, result: ToolResultMessage?,
                 Icon(toolIcon(call.name), contentDescription = null, modifier = Modifier.size(16.dp), tint = if (failed) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary)
                 Text(call.name, style = MaterialTheme.typography.labelLarge)
                 Text(Tools.summarize(call.arguments), style = Mono.copy(fontSize = 12.sp), color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                if (nestedCalls.isNotEmpty()) {
+                    Surface(shape = CircleShape, color = MaterialTheme.colorScheme.surfaceContainerHighest) {
+                        Text(
+                            Format.plural(nestedCalls.size, "call"),
+                            style = Mono.copy(fontSize = 10.sp),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                        )
+                    }
+                }
                 if (onVm) {
                     TextButton(
                         onClick = { if (app.panes >= 3) app.navigator.open(ChatMachine(sessionId)) else app.navigator.open(Machine(sessionId)) },
@@ -304,15 +324,91 @@ fun ToolCard(sessionId: String, call: ToolCallBlock, result: ToolResultMessage?,
             // A VM command's output streams in while it runs.
             if (onVm && pending && output.isNotEmpty() && !open) Output(output.takeLast(4_000), maxHeight = 192, error = false)
             AnimatedVisibility(open) {
-                val formattedArgs = remember(call.arguments) { pretty.encodeToString(JsonElement.serializer(), call.arguments) }
                 Column(Modifier.padding(start = 10.dp, end = 10.dp, bottom = 10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        formattedArgs,
-                        style = Mono.copy(fontSize = 12.sp),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.heightIn(max = 192.dp).verticalScroll(rememberScrollState()),
-                    )
+                    if (codeSource != null) {
+                        if (codeSource.isNotEmpty()) {
+                            SelectionContainer {
+                                Surface(
+                                    shape = RoundedCornerShape(10.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainer,
+                                    modifier = Modifier.fillMaxWidth(),
+                                ) {
+                                    Text(
+                                        codeSource,
+                                        style = Mono.copy(fontSize = 12.sp, lineHeight = 17.sp),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        softWrap = false,
+                                        modifier = Modifier.fillMaxWidth().heightIn(max = 220.dp)
+                                            .verticalScroll(rememberScrollState()).horizontalScroll(rememberScrollState())
+                                            .padding(10.dp),
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        val formattedArgs = remember(call.arguments) { pretty.encodeToString(JsonElement.serializer(), call.arguments) }
+                        Text(
+                            formattedArgs,
+                            style = Mono.copy(fontSize = 12.sp),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.heightIn(max = 192.dp).verticalScroll(rememberScrollState()),
+                        )
+                    }
+                    if (nestedCalls.isNotEmpty()) NestedCallsList(nestedCalls)
                     if (output.isNotEmpty()) Output(output, maxHeight = 384, error = failed)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun NestedCallsList(calls: List<Tools.NestedCall>) {
+    val colors = DexTheme.colors
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.surfaceContainer,
+        modifier = Modifier.fillMaxWidth().testTag("tool-codemode-calls"),
+    ) {
+        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            calls.forEach { nested ->
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        val (glyph, tint) = when (nested.status) {
+                            "error" -> "✗" to MaterialTheme.colorScheme.error
+                            "cancelled", "running" -> "◌" to colors.warning
+                            else -> "✓" to colors.success
+                        }
+                        Text(glyph, style = Mono.copy(fontSize = 11.sp), color = tint)
+                        Text(nested.name, style = Mono.copy(fontSize = 11.sp), color = MaterialTheme.colorScheme.onSurface, maxLines = 1, softWrap = false)
+                        if (nested.args.isNotEmpty()) {
+                            Text(
+                                nested.args,
+                                style = Mono.copy(fontSize = 11.sp),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                        } else {
+                            Box(Modifier.weight(1f))
+                        }
+                        nested.durationMs?.let { ms ->
+                            Text("${ms}ms", style = Mono.copy(fontSize = 10.sp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                    nested.error?.let { err ->
+                        Text(
+                            err,
+                            style = Mono.copy(fontSize = 11.sp),
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.padding(start = 16.dp),
+                        )
+                    }
                 }
             }
         }

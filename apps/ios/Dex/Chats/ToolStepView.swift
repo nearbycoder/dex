@@ -17,6 +17,7 @@ struct ToolStepView: View {
         let failed = result?.isError == true
         let output = result.map(ToolDisplay.resultText) ?? live?.output ?? ""
         let onVm = call.name.hasPrefix("vm_")
+        let nestedCalls = call.name == "codemode" ? ToolDisplay.nestedCalls(from: result?.details ?? live?.details) : []
         VStack(alignment: .leading, spacing: 0) {
             Button {
                 withAnimation(.snappy) { open.toggle() }
@@ -35,6 +36,15 @@ struct ToolStepView: View {
                         .font(.caption.monospaced())
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
+                    if !nestedCalls.isEmpty {
+                        Text("\(nestedCalls.count) \(nestedCalls.count == 1 ? "call" : "calls")")
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(.secondary)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color(.secondarySystemFill), in: .capsule)
+                            .fixedSize()
+                    }
                     Spacer(minLength: 4)
                     if pending {
                         ProgressView().controlSize(.mini).opacity(running || live == nil ? 1 : 0.5)
@@ -49,6 +59,9 @@ struct ToolStepView: View {
             .buttonStyle(.plain)
             .hoverEffect(.highlight)
             .contextMenu {
+                if call.name == "codemode", let code = call.arguments["code"]?.string, !code.isEmpty {
+                    Button { UIPasteboard.general.string = code } label: { Label("Copy Script", systemImage: "chevron.left.forwardslash.chevron.right") }
+                }
                 Button { UIPasteboard.general.string = call.arguments.prettyText } label: { Label("Copy Arguments", systemImage: "curlybraces") }
                 if !output.isEmpty { Button { UIPasteboard.general.string = output } label: { Label("Copy Output", systemImage: "doc.on.doc") } }
                 if onVm { Button { router.openMachine(feed.sessionId) } label: { Label("Watch the VM", systemImage: "desktopcomputer") } }
@@ -68,7 +81,7 @@ struct ToolStepView: View {
                     .padding(.bottom, 8)
             }
             if open {
-                ToolDetail(feed: feed, call: call, output: output, failed: failed, pending: pending)
+                ToolDetail(feed: feed, call: call, output: output, failed: failed, pending: pending, nestedCalls: nestedCalls)
                     .padding(.horizontal, 8)
                     .padding(.bottom, 8)
                     .transition(.opacity)
@@ -78,7 +91,7 @@ struct ToolStepView: View {
     }
 }
 
-/// What a tool did, readably: a terminal, search results, a file, a Dex operation, or arguments and output.
+/// What a tool did, readably: a terminal, search results, a file, a Dex operation, a script, or arguments and output.
 private struct ToolDetail: View {
     @Environment(Router.self) private var router
     @Environment(LinkOpener.self) private var links
@@ -87,6 +100,7 @@ private struct ToolDetail: View {
     let output: String
     let failed: Bool
     let pending: Bool
+    let nestedCalls: [ToolDisplay.NestedCall]
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -141,6 +155,10 @@ private struct ToolDetail: View {
                 Label(operation, systemImage: "slider.horizontal.3").font(.caption.monospaced().weight(.medium))
                 if let object = arguments.object, !object.isEmpty { OutputBlock(text: arguments.prettyText, failed: false, secondary: true) }
                 OutputBlock(text: output, failed: failed)
+            case .codeMode(let code):
+                if !code.isEmpty { OutputBlock(text: code, failed: false, secondary: true) }
+                if !nestedCalls.isEmpty { NestedCallsList(calls: nestedCalls) }
+                OutputBlock(text: output, failed: failed)
             case .generic:
                 if let object = call.arguments.object, !object.isEmpty { OutputBlock(text: call.arguments.prettyText, failed: false, secondary: true) }
                 OutputBlock(text: output, failed: failed)
@@ -148,6 +166,50 @@ private struct ToolDetail: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("chat.tool.detail")
+    }
+}
+
+/// Nested tool calls made inside a `codemode` script.
+private struct NestedCallsList: View {
+    let calls: [ToolDisplay.NestedCall]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            ForEach(Array(calls.enumerated()), id: \.offset) { _, nested in
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text(nested.status == "error" ? "✗" : nested.status == "cancelled" || nested.status == "running" ? "◌" : "✓")
+                            .foregroundStyle(nested.status == "error" ? Color.red : nested.status == "cancelled" || nested.status == "running" ? Color.orange : Color.green)
+                        Text(nested.name)
+                            .foregroundStyle(.primary)
+                            .fixedSize(horizontal: true, vertical: false)
+                        if !nested.args.isEmpty {
+                            Text(nested.args)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                        Spacer(minLength: 4)
+                        if let durationMs = nested.durationMs {
+                            Text("\(durationMs)ms")
+                                .foregroundStyle(.tertiary)
+                                .fixedSize()
+                        }
+                    }
+                    if let error = nested.error {
+                        Text(error)
+                            .foregroundStyle(.red)
+                            .padding(.leading, 16)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+        }
+        .font(.caption2.monospaced())
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(.systemBackground).opacity(0.5), in: .rect(cornerRadius: 10, style: .continuous))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("tool.codemode.calls")
     }
 }
 

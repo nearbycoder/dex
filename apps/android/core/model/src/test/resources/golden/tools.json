@@ -29,6 +29,18 @@
    "text": "Managing Dex"
   },
   {
+   "name": "tool_search",
+   "text": "Loading tools"
+  },
+  {
+   "name": "batch_tools",
+   "text": "Running tools in parallel"
+  },
+  {
+   "name": "codemode",
+   "text": "Running a script"
+  },
+  {
    "name": "use_skill",
    "text": "Reading a skill"
   },
@@ -64,6 +76,12 @@
   },
   {
    "args": {
+    "uri": "mcp://docs/intro"
+   },
+   "text": "mcp://docs/intro"
+  },
+  {
+   "args": {
     "query": "",
     "url": "https://example.com"
    },
@@ -87,6 +105,18 @@
     "operation": "app_list_sessions"
    },
    "text": "app_list_sessions"
+  },
+  {
+   "args": {
+    "code": "// @options: {\"timeoutMs\":5000}\n\n  const x = await tools.read_note({ key: \"a\" });\nreturn x;"
+   },
+   "text": "const x = await tools.read_note({ key: \"a\" });"
+  },
+  {
+   "args": {
+    "code": "// @options: {\"timeoutMs\":5000}\n   "
+   },
+   "text": "// @options: {\"timeoutMs\":5000}"
   },
   {
    "args": {

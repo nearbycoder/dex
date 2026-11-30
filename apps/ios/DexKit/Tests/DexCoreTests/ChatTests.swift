@@ -149,11 +149,36 @@ import Testing
         #expect(ToolDisplay(.init(id: "1", name: "vm_exec", arguments: ["command": "npm test"])) == .terminal(command: "npm test", onVm: true))
         #expect(ToolDisplay(.init(id: "1", name: "edit_file", arguments: ["path": "a.md", "old_string": "x", "new_string": "y"])) == .file(path: "a.md", action: .edit(old: "x", new: "y"), onVm: false))
         #expect(ToolDisplay(.init(id: "1", name: "app_call", arguments: ["operation": "app_delete_sessions"])) == .appCall(operation: "app_delete_sessions", arguments: .object([:])))
+        #expect(ToolDisplay(.init(id: "1", name: "codemode", arguments: ["code": "return 42;"])) == .codeMode(code: "return 42;"))
         #expect(ToolDisplay(.init(id: "1", name: "linear__list_issues")) == .generic)
         #expect(ToolDisplay.symbol("linear__list_issues") == "powerplug")
         #expect(ToolDisplay.symbol("use_skill") == "book")
+        #expect(ToolDisplay.symbol("codemode") == "chevron.left.forwardslash.chevron.right")
+        #expect(ToolDisplay.symbol("batch_tools") == "square.3.layers.3d")
+        #expect(ToolDisplay.symbol("tool_search") == "magnifyingglass")
+        #expect(ReplyLayout.activity("codemode") == "Running a script")
+        #expect(ReplyLayout.activity("batch_tools") == "Running tools in parallel")
+        #expect(ReplyLayout.activity("tool_search") == "Loading tools")
+        #expect(ReplyLayout.summarize(["code": "// @options: {\"timeoutMs\":5000}\n\n  const x = await tools.read_note({ key: \"a\" });\nreturn x;"]) == "const x = await tools.read_note({ key: \"a\" });")
         #expect(ToolDisplay.exitCode("FAIL\nexit code: 1\n") == 1)
         #expect(ToolDisplay.exitCode("all good") == nil)
+    }
+
+    @Test func codemodeNestedCalls() {
+        let details: JSONValue = [
+            "calls": [
+                ["id": 1, "name": "read_note", "args": "{\"key\":\"a\"}", "status": "ok", "durationMs": 12],
+                ["id": 2, "name": "linear__list_issues", "args": "{}", "status": "error", "durationMs": 45, "error": "rate limited"],
+                ["name": ""],
+                "ignored"
+            ]
+        ]
+        let calls = ToolDisplay.nestedCalls(from: details)
+        #expect(calls == [
+            ToolDisplay.NestedCall(id: 1, name: "read_note", args: "{\"key\":\"a\"}", status: "ok", durationMs: 12),
+            ToolDisplay.NestedCall(id: 2, name: "linear__list_issues", args: "{}", status: "error", durationMs: 45, error: "rate limited")
+        ])
+        #expect(ToolDisplay.nestedCalls(from: nil).isEmpty)
     }
 
     @Test func searchResults() {

@@ -118,10 +118,13 @@ fakeNow = NOW
 
 // ── Tools, skills, UI notes ──────────────────────────────────────────────────
 
-const toolNames = ["bash", "read_file", "web_search", "vm_exec", "vm_screenshot", "share_media", "app_call", "use_skill", "github__create_issue", "custom_tool", "render_ui"]
+const toolNames = ["bash", "read_file", "web_search", "vm_exec", "vm_screenshot", "share_media", "app_call", "tool_search", "batch_tools", "codemode", "use_skill", "github__create_issue", "custom_tool", "render_ui"]
 const argCases = [
-  {}, { command: "npm test\n--watch" }, { path: "/workspace/notes.md" }, { query: "" , url: "https://example.com" }, { prompt: "hi" },
-  { name: "deploy", id: "x" }, { operation: "app_list_sessions" }, { count: 3, deep: { a: [1, 2] } }, "not an object", null,
+  {}, { command: "npm test\n--watch" }, { path: "/workspace/notes.md" }, { uri: "mcp://docs/intro" }, { query: "" , url: "https://example.com" }, { prompt: "hi" },
+  { name: "deploy", id: "x" }, { operation: "app_list_sessions" },
+  { code: "// @options: {\"timeoutMs\":5000}\n\n  const x = await tools.read_note({ key: \"a\" });\nreturn x;" },
+  { code: "// @options: {\"timeoutMs\":5000}\n   " },
+  { count: 3, deep: { a: [1, 2] } }, "not an object", null,
   { long: "x".repeat(200) }
 ]
 write("tools.json", {
