@@ -3,11 +3,11 @@ import { googleGenerativeAIApi } from "@earendil-works/pi-ai/api/google-generati
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy"
 import { openAIResponsesApi } from "@earendil-works/pi-ai/api/openai-responses.lazy"
 import type { ProviderStreams } from "@earendil-works/pi-ai"
-import { createProvider } from "@earendil-works/pi-ai/models"
 import { Context, Effect, Layer, Option, Schema } from "effect"
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http"
 import { type DexModel, modelsOf } from "~/shared/models"
 import type { OpenCodeLimits } from "~/shared/usage"
+import { apiKeyProvider, type KeyResolver } from "./provider-utils"
 
 export const OPENCODE_GO_PROVIDER_ID = "opencode-go"
 export const OPENCODE_GO_BASE_URL = "https://opencode.ai/inference/go"
@@ -45,49 +45,25 @@ const withSession = (streams: ProviderStreams): ProviderStreams => {
   }
 }
 
-/**
- * OpenCode Go as a pi-ai provider. Each model is served on its own API style (see the catalog in shared/models.ts).
- * `resolveKey` runs before each model request, so a key connected or removed in the UI applies to the next request.
- */
-export const openCodeGoProvider = (
-  resolveKey: () => Promise<{ key: string; source: string } | undefined>,
-  models: ReadonlyArray<DexModel> = modelsOf("opencode-go")
-) =>
-  createProvider({
+/** OpenCode Go as a pi-ai provider. Each model is served on its own API style (see shared/models.ts). */
+export const openCodeGoProvider = (resolveKey: KeyResolver, models: ReadonlyArray<DexModel> = modelsOf("opencode-go")) =>
+  apiKeyProvider({
     id: OPENCODE_GO_PROVIDER_ID,
     name: "OpenCode Go",
+    keyName: "OpenCode Go API key",
     baseUrl: OPENCODE_GO_BASE_URL,
-    auth: {
-      apiKey: {
-        name: "OpenCode Go API key",
-        resolve: async () => {
-          const resolved = await resolveKey()
-          return resolved && { auth: { apiKey: resolved.key }, source: resolved.source }
-        }
-      }
-    },
-    models: models.map((model) => ({
-      id: model.apiId,
-      name: model.name,
-      api: model.api ?? "openai-completions",
-      provider: OPENCODE_GO_PROVIDER_ID,
-      baseUrl: isAllowedOpenCodeBaseUrl(model.baseUrl) ? model.baseUrl! : `${OPENCODE_GO_BASE_URL}/v1`,
-      reasoning: true,
-      input: [...model.input],
-      cost: model.cost,
-      contextWindow: model.contextWindow,
-      maxTokens: model.maxTokens,
-      headers: { "User-Agent": USER_AGENT },
-      ...(model.thinkingLevelMap && { thinkingLevelMap: model.thinkingLevelMap }),
-      ...(model.compat && { compat: model.compat })
-      // pi-ai types compat per API; the catalog carries pi-ai's own values for each model.
-    })) as never,
+    resolveKey,
+    models,
     api: {
       "anthropic-messages": withSession(anthropicMessagesApi()),
       "google-generative-ai": withSession(googleGenerativeAIApi()),
       "openai-completions": withSession(openAICompletionsApi()),
       "openai-responses": withSession(openAIResponsesApi())
-    }
+    },
+    mapModel: (model) => ({
+      baseUrl: isAllowedOpenCodeBaseUrl(model.baseUrl) ? model.baseUrl! : `${OPENCODE_GO_BASE_URL}/v1`,
+      headers: { "User-Agent": USER_AGENT }
+    })
   })
 
 export class OpenCodeGoError extends Schema.TaggedError<OpenCodeGoError>()("OpenCodeGoError", {

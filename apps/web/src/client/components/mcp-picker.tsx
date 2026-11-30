@@ -1,7 +1,8 @@
 import { Link } from "@tanstack/react-router"
 import { Check, LoaderCircle, Plug, RefreshCw, Settings2, ShieldAlert } from "lucide-react"
-import { useEffect, useRef, useState } from "react"
+import { useState } from "react"
 import { toast } from "sonner"
+import { usePopoverMenu } from "~/client/components/ui"
 import { useDexActions } from "~/client/lib/dex"
 import { MCP_STATUS_LABEL, type McpServerInfo, type McpStatus } from "~/shared/mcp"
 
@@ -21,6 +22,40 @@ export function McpStatusDot({ status, className = "" }: { status: McpStatus; cl
 
 export const mcpNeedsAttention = (server: McpServerInfo) => server.status === "authenticating" || server.status === "failed"
 
+/** Toggle chips for selecting MCP servers on agent and sidekick editors. */
+export function McpServerChips({
+  servers,
+  selected,
+  onChange
+}: {
+  servers: ReadonlyArray<McpServerInfo>
+  selected: ReadonlyArray<string> | undefined
+  onChange: (ids: string[]) => void
+}) {
+  return (
+    <div className="flex flex-wrap gap-2">
+      {servers.map((server) => {
+        const active = selected?.includes(server.id) ?? false
+        return (
+          <button
+            key={server.id}
+            type="button"
+            aria-pressed={active}
+            onClick={() => onChange(active ? (selected ?? []).filter((id) => id !== server.id) : [...(selected ?? []), server.id])}
+            className={`flex items-center gap-2 rounded-lg border px-3 py-1.5 text-sm ${
+              active ? "border-emerald-600/70 bg-emerald-950/40 text-emerald-200" : "border-zinc-800 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200"
+            }`}
+          >
+            {active ? <Check className="size-3.5" /> : <Plug className="size-3.5" />}
+            {server.name}
+            <McpStatusDot status={server.status} />
+          </button>
+        )
+      })}
+    </div>
+  )
+}
+
 /** Composer menu for the MCP servers whose tools a chat can use. */
 export function McpPicker(props: {
   servers: ReadonlyArray<McpServerInfo>
@@ -29,33 +64,9 @@ export function McpPicker(props: {
   disabled?: boolean
 }) {
   const { stub } = useDexActions()
-  const [open, setOpen] = useState(false)
-  const [upward, setUpward] = useState(true)
+  const { open, upward, root, toggle: toggleMenu } = usePopoverMenu()
   const [reconnecting, setReconnecting] = useState<string | null>(null)
-  const root = useRef<HTMLDivElement>(null)
   const attached = props.servers.filter((server) => props.selected.includes(server.id))
-
-  useEffect(() => {
-    if (!open) return
-    const close = (event: PointerEvent) => {
-      if (!root.current?.contains(event.target as Node)) setOpen(false)
-    }
-    const escape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setOpen(false)
-    }
-    document.addEventListener("pointerdown", close)
-    document.addEventListener("keydown", escape)
-    return () => {
-      document.removeEventListener("pointerdown", close)
-      document.removeEventListener("keydown", escape)
-    }
-  }, [open])
-
-  const toggleMenu = () => {
-    const rect = root.current?.getBoundingClientRect()
-    if (rect) setUpward(rect.top > window.innerHeight - rect.bottom)
-    setOpen((value) => !value)
-  }
 
   const toggle = (id: string) =>
     props.onChange(props.selected.includes(id) ? props.selected.filter((other) => other !== id) : [...props.selected, id])

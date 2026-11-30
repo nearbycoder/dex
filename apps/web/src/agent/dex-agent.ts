@@ -54,6 +54,7 @@ import type {
   WorkspaceFile
 } from "~/shared/protocol"
 import { chatOfVm, connectedProviders, MAX_VMS_PER_CHAT, MCP_VM, SHARED_VM, vmKeyFor, vmNumber } from "~/shared/protocol"
+import { jsonEqual } from "~/shared/json-equal"
 import { withUiNotes } from "~/shared/ui-notes"
 import { withoutUiAction } from "~/shared/ui-action"
 import { AUDIO_UNLOCK_SCRIPT } from "~/shared/web-audio"
@@ -984,35 +985,51 @@ export class DexAgent extends Agent<Env, DexState> {
     })
   }
 
+  private async encrypt(value: string): Promise<string> {
+    return this.runtime.runPromise(Keys.use((keys) => keys.encrypt(value)))
+  }
+
+  private async decrypt(sealed: string): Promise<string | undefined> {
+    const out = await this.runtime.runPromise(Keys.use((keys) => keys.decrypt(sealed)).pipe(Effect.option))
+    return Option.isSome(out) ? out.value : undefined
+  }
+
+  private envSecret(name: string): string | undefined {
+    return this.isOwner() ? (this.env as unknown as Record<string, string | undefined>)[name] : undefined
+  }
+
+  private async resolveProviderKey(prefix: string, connectedSource: string, envKey: string): Promise<{ key: string; source: string } | undefined> {
+    const stored = this.secret(`${prefix}_api_key`)
+    const decrypted = stored ? await this.decrypt(stored) : undefined
+    if (decrypted !== undefined) return { key: decrypted, source: connectedSource }
+    const shared = this.envSecret(envKey)
+    return shared ? { key: shared, source: envKey } : undefined
+  }
+
+  private refreshProviderStatus(field: "opencode" | "commandcode" | "openrouter", prefix: string, envKey: string) {
+    if (this.secret(`${prefix}_api_key`)) {
+      const verifiedAt = Number(this.secret(`${prefix}_verified_at`) ?? 0) || null
+      this.publish({ [field]: { connected: true, source: "user", keyHint: this.secret(`${prefix}_key_hint`) ?? null, verifiedAt } })
+      return
+    }
+    const shared = Boolean(this.envSecret(envKey))
+    this.publish({ [field]: { connected: shared, source: shared ? "server" : null, keyHint: null, verifiedAt: null } })
+  }
+
   private async resolveClineKey(): Promise<{ key: string; source: string } | undefined> {
     const stored = this.secret("cline_api_key")
-    if (stored) {
-      const key = await this.runtime.runPromise(Keys.use((keys) => keys.decrypt(stored)).pipe(Effect.option))
-      if (Option.isSome(key)) return { key: key.value, source: "ClinePass (connected)" }
-    }
+    const decrypted = stored ? await this.decrypt(stored) : undefined
+    if (decrypted !== undefined) return { key: decrypted, source: "ClinePass (connected)" }
     const shared = await this.runtime.runPromise(AppConfig.use((config) => Effect.succeed(config.clineApiKey)))
     return Option.isSome(shared) ? { key: Redacted.value(shared.value), source: "CLINE_API_KEY" } : undefined
   }
 
-  /** The user's own OpenCode Go key, else the deployment's OPENCODE_API_KEY for its owner only (like BOAT_API_KEY). */
-  private async resolveOpenCodeKey(): Promise<{ key: string; source: string } | undefined> {
-    const stored = this.secret("opencode_api_key")
-    if (stored) {
-      const key = await this.runtime.runPromise(Keys.use((keys) => keys.decrypt(stored)).pipe(Effect.option))
-      if (Option.isSome(key)) return { key: key.value, source: "OpenCode Go (connected)" }
-    }
-    const shared = this.isOwner() ? (this.env as unknown as Record<string, string | undefined>).OPENCODE_API_KEY : undefined
-    return shared ? { key: shared, source: "OPENCODE_API_KEY" } : undefined
+  private resolveOpenCodeKey() {
+    return this.resolveProviderKey("opencode", "OpenCode Go (connected)", "OPENCODE_API_KEY")
   }
 
   private refreshOpenCodeStatus() {
-    if (this.secret("opencode_api_key")) {
-      const verifiedAt = Number(this.secret("opencode_verified_at") ?? 0) || null
-      this.publish({ opencode: { connected: true, source: "user", keyHint: this.secret("opencode_key_hint") ?? null, verifiedAt } })
-      return
-    }
-    const shared = this.isOwner() && Boolean((this.env as unknown as Record<string, string | undefined>).OPENCODE_API_KEY)
-    this.publish({ opencode: { connected: shared, source: shared ? "server" : null, keyHint: null, verifiedAt: null } })
+    this.refreshProviderStatus("opencode", "opencode", "OPENCODE_API_KEY")
   }
 
   private chatGPTRefreshing?: Promise<ChatGPTCredential | undefined>
@@ -1034,9 +1051,8 @@ export class DexAgent extends Agent<Env, DexState> {
 
   private async chatGPTCredential(): Promise<ChatGPTCredential | undefined> {
     const stored = this.secret("chatgpt_credential")
-    if (!stored) return undefined
-    const json = await this.runtime.runPromise(Keys.use((keys) => keys.decrypt(stored)).pipe(Effect.option))
-    return Option.isSome(json) ? (JSON.parse(json.value) as ChatGPTCredential) : undefined
+    const json = stored ? await this.decrypt(stored) : undefined
+    return json ? (JSON.parse(json) as ChatGPTCredential) : undefined
   }
 
   private async refreshChatGPT(): Promise<ChatGPTCredential | undefined> {
@@ -1057,18 +1073,14 @@ export class DexAgent extends Agent<Env, DexState> {
     }
     // A refresh token that no longer works never will: say so in Settings instead of failing every request.
     if (result.error.reason === "expired") {
-      this.ctx.storage.sql.exec(`DELETE FROM dex_secrets WHERE name = 'chatgpt_credential'`)
+      this.deleteSecrets("chatgpt_credential")
       this.refreshChatGPTStatus()
     }
     throw new Error(result.error.message)
   }
 
   private async saveChatGPTCredential(credential: ChatGPTCredential) {
-    const sealed = await this.runtime.runPromise(Keys.use((keys) => keys.encrypt(JSON.stringify(credential))))
-    this.ctx.storage.sql.exec(
-      `INSERT INTO dex_secrets (name, value) VALUES ('chatgpt_credential', ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value`,
-      sealed
-    )
+    this.setSecret("chatgpt_credential", await this.encrypt(JSON.stringify(credential)))
   }
 
   private refreshChatGPTStatus() {
@@ -1082,6 +1094,42 @@ export class DexAgent extends Agent<Env, DexState> {
 
   private secret(name: string): string | undefined {
     return this.ctx.storage.sql.exec<{ value: string }>(`SELECT value FROM dex_secrets WHERE name = ?`, name).toArray()[0]?.value
+  }
+
+  private setSecret(name: string, value: string | null) {
+    if (value === null) {
+      this.deleteSecrets(name)
+      return
+    }
+    this.ctx.storage.sql.exec(`INSERT INTO dex_secrets (name, value) VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value`, name, value)
+  }
+
+  private setSecrets(entries: Record<string, string | null>) {
+    for (const [name, value] of Object.entries(entries)) this.setSecret(name, value)
+  }
+
+  private deleteSecrets(...names: string[]) {
+    if (names.length === 0) return
+    this.ctx.storage.sql.exec(`DELETE FROM dex_secrets WHERE name IN (${names.map(() => "?").join(", ")})`, ...names)
+  }
+
+  private validateProviderKey(apiKey: string, label: string): { ok: true; key: string } | { ok: false; error: string } {
+    const key = apiKey.trim()
+    if (!key) return { ok: false, error: `Paste your ${label} API key.` }
+    if (key.length > 512 || /\s/.test(key)) return { ok: false, error: `That doesn't look like a ${label} API key.` }
+    return { ok: true, key }
+  }
+
+  private async saveProviderKey(prefix: string, key: string, sealed?: string) {
+    this.setSecrets({
+      [`${prefix}_api_key`]: sealed ?? (await this.encrypt(key)),
+      [`${prefix}_key_hint`]: keyHint(key),
+      [`${prefix}_verified_at`]: String(Date.now())
+    })
+  }
+
+  private clearProviderKey(prefix: string) {
+    this.deleteSecrets(`${prefix}_api_key`, `${prefix}_key_hint`, `${prefix}_verified_at`)
   }
 
   private pendingPatch: Partial<DexState> | null = null
@@ -1105,7 +1153,7 @@ export class DexAgent extends Agent<Env, DexState> {
       return
     }
     const current = this.state as unknown as Record<string, unknown>
-    if (Object.entries(patch).every(([key, value]) => JSON.stringify(value) === JSON.stringify(current[key]))) return
+    if (Object.entries(patch).every(([key, value]) => jsonEqual(value, current[key]))) return
     this.setState({ ...this.state, ...patch })
   }
 
@@ -1323,10 +1371,7 @@ export class DexAgent extends Agent<Env, DexState> {
       const result = await refreshBoatGrant({ ...config, refreshToken: refreshToken.value })
       if (!result.ok) {
         if (result.rejected) {
-          const upsert = `INSERT INTO dex_secrets (name, value) VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value`
-          this.ctx.storage.sql.exec(upsert, "boat_expired", "1")
-          this.ctx.storage.sql.exec(upsert, "boat_expired_at", String(Date.now()))
-          this.ctx.storage.sql.exec(upsert, "boat_expired_reason", result.error.slice(0, 300))
+          this.setSecrets({ boat_expired: "1", boat_expired_at: String(Date.now()), boat_expired_reason: result.error.slice(0, 300) })
           this.boatKeyCache = null
           this.refreshBoatStatus()
         }
@@ -1335,15 +1380,14 @@ export class DexAgent extends Agent<Env, DexState> {
 
       // Persist the rotated refresh token immediately and drop the old one (boat revokes on reuse after 1 min).
       const { grant } = result
-      const sealedAccess = await this.runtime.runPromise(Keys.use((keys) => keys.encrypt(grant.accessToken)))
-      const sealedNextRefresh = grant.refreshToken
-        ? await this.runtime.runPromise(Keys.use((keys) => keys.encrypt(grant.refreshToken!)))
-        : sealedRefresh
-      const upsert = `INSERT INTO dex_secrets (name, value) VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value`
-      this.ctx.storage.sql.exec(upsert, "boat_api_key", sealedAccess)
-      this.ctx.storage.sql.exec(upsert, "boat_refresh_token", sealedNextRefresh)
-      if (grant.expiresAt !== null) this.ctx.storage.sql.exec(upsert, "boat_expires_at", String(grant.expiresAt))
-      this.ctx.storage.sql.exec(`DELETE FROM dex_secrets WHERE name IN ('boat_expired', 'boat_expired_at', 'boat_expired_reason')`)
+      const sealedAccess = await this.encrypt(grant.accessToken)
+      const sealedNextRefresh = grant.refreshToken ? await this.encrypt(grant.refreshToken) : sealedRefresh
+      this.setSecrets({
+        boat_api_key: sealedAccess,
+        boat_refresh_token: sealedNextRefresh,
+        ...(grant.expiresAt !== null && { boat_expires_at: String(grant.expiresAt) })
+      })
+      this.deleteSecrets("boat_expired", "boat_expired_at", "boat_expired_reason")
       this.boatKeyCache = { sealed: sealedAccess, key: grant.accessToken }
       this.refreshBoatStatus()
       return grant.accessToken
@@ -1411,21 +1455,17 @@ export class DexAgent extends Agent<Env, DexState> {
     if (blocked) return { ok: false, error: blocked }
 
     await this.revokeBoatOAuthToken(grant.refreshToken)
-    const sealedAccess = await this.runtime.runPromise(Keys.use((keys) => keys.encrypt(grant.accessToken)))
-    const sealedRefresh = grant.refreshToken
-      ? await this.runtime.runPromise(Keys.use((keys) => keys.encrypt(grant.refreshToken!)))
-      : null
-    const upsert = `INSERT INTO dex_secrets (name, value) VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value`
-    this.ctx.storage.sql.exec(upsert, "boat_api_key", sealedAccess)
-    this.ctx.storage.sql.exec(upsert, "boat_key_hint", account || keyHint(grant.accessToken))
-    this.ctx.storage.sql.exec(upsert, "boat_via", "oauth")
-    if (account) this.ctx.storage.sql.exec(upsert, "boat_account", account)
-    else this.ctx.storage.sql.exec(`DELETE FROM dex_secrets WHERE name = 'boat_account'`)
-    if (sealedRefresh) this.ctx.storage.sql.exec(upsert, "boat_refresh_token", sealedRefresh)
-    else this.ctx.storage.sql.exec(`DELETE FROM dex_secrets WHERE name = 'boat_refresh_token'`)
-    if (grant.expiresAt !== null) this.ctx.storage.sql.exec(upsert, "boat_expires_at", String(grant.expiresAt))
-    else this.ctx.storage.sql.exec(`DELETE FROM dex_secrets WHERE name = 'boat_expires_at'`)
-    this.ctx.storage.sql.exec(`DELETE FROM dex_secrets WHERE name IN ('boat_expired', 'boat_expired_at', 'boat_expired_reason')`)
+    const sealedAccess = await this.encrypt(grant.accessToken)
+    const sealedRefresh = grant.refreshToken ? await this.encrypt(grant.refreshToken) : null
+    this.setSecrets({
+      boat_api_key: sealedAccess,
+      boat_key_hint: account || keyHint(grant.accessToken),
+      boat_via: "oauth",
+      boat_account: account || null,
+      boat_refresh_token: sealedRefresh,
+      boat_expires_at: grant.expiresAt !== null ? String(grant.expiresAt) : null
+    })
+    this.deleteSecrets("boat_expired", "boat_expired_at", "boat_expired_reason")
     this.boatKeyCache = { sealed: sealedAccess, key: grant.accessToken }
     this.refreshBoatStatus()
     return { ok: true }
@@ -1440,12 +1480,9 @@ export class DexAgent extends Agent<Env, DexState> {
     const problem = await checkBoatKey(key)
     if (problem) return { ok: false, error: problem }
     await this.revokeBoatOAuthToken()
-    const sealed = await this.runtime.runPromise(Keys.use((keys) => keys.encrypt(key)))
-    const upsert = `INSERT INTO dex_secrets (name, value) VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value`
-    this.ctx.storage.sql.exec(upsert, "boat_api_key", sealed)
-    this.ctx.storage.sql.exec(upsert, "boat_key_hint", keyHint(key))
-    this.ctx.storage.sql.exec(upsert, "boat_via", "key")
-    this.ctx.storage.sql.exec(`DELETE FROM dex_secrets WHERE name IN ('boat_account', 'boat_refresh_token', 'boat_expires_at', 'boat_expired', 'boat_expired_at', 'boat_expired_reason')`)
+    const sealed = await this.encrypt(key)
+    this.setSecrets({ boat_api_key: sealed, boat_key_hint: keyHint(key), boat_via: "key" })
+    this.deleteSecrets("boat_account", "boat_refresh_token", "boat_expires_at", "boat_expired", "boat_expired_at", "boat_expired_reason")
     this.boatKeyCache = { sealed, key }
     this.refreshBoatStatus()
     return { ok: true }
@@ -1456,93 +1493,66 @@ export class DexAgent extends Agent<Env, DexState> {
     const blocked = this.vmsBlockingKeyChange()
     if (blocked) return { ok: false, error: blocked }
     await this.revokeBoatOAuthToken()
-    this.ctx.storage.sql.exec(
-      `DELETE FROM dex_secrets WHERE name IN ('boat_api_key', 'boat_key_hint', 'boat_via', 'boat_account', 'boat_refresh_token', 'boat_expires_at', 'boat_expired', 'boat_expired_at', 'boat_expired_reason')`
-    )
+    this.deleteSecrets("boat_api_key", "boat_key_hint", "boat_via", "boat_account", "boat_refresh_token", "boat_expires_at", "boat_expired", "boat_expired_at", "boat_expired_reason")
     this.boatKeyCache = null
     this.refreshBoatStatus()
     return { ok: true }
   }
 
-  // ── ClinePass connection ──────────────────────────────────────────────────
+  // ── ClinePass / OpenCode Go / Command Code / OpenRouter connections ───────
 
   @callable()
   async connectCline(apiKey: string): Promise<ConnectClineResult> {
-    const key = apiKey.trim()
-    if (key.length > 512 || /\s/.test(key)) return { ok: false, error: "That doesn't look like a Cline API key." }
-    if (!key) return { ok: false, error: "Paste your Cline API key." }
+    const check = this.validateProviderKey(apiKey, "Cline")
+    if (!check.ok) return check
     const result = await this.runtime.runPromise(
       Effect.gen(function*() {
-        const { note } = yield* (yield* ClinePassClient).verifyKey(key)
-        const sealed = yield* (yield* Keys).encrypt(key)
+        const { note } = yield* (yield* ClinePassClient).verifyKey(check.key)
+        const sealed = yield* (yield* Keys).encrypt(check.key)
         return { ok: true as const, sealed, note }
       }).pipe(Effect.catchTag("ClinePassError", (error) => Effect.succeed({ ok: false as const, error: error.message })))
     )
     if (!result.ok) return result
-    const upsert = `INSERT INTO dex_secrets (name, value) VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value`
-    this.ctx.storage.sql.exec(upsert, "cline_api_key", result.sealed)
-    this.ctx.storage.sql.exec(upsert, "cline_key_hint", keyHint(key))
-    this.ctx.storage.sql.exec(upsert, "cline_verified_at", String(Date.now()))
+    await this.saveProviderKey("cline", check.key, result.sealed)
     await this.refreshClineStatus()
     return result.note ? { ok: true, note: result.note } : { ok: true }
   }
 
   @callable()
   async disconnectCline() {
-    this.ctx.storage.sql.exec(`DELETE FROM dex_secrets WHERE name IN ('cline_api_key', 'cline_key_hint', 'cline_verified_at')`)
+    this.clearProviderKey("cline")
     await this.refreshClineStatus()
   }
 
-  // ── OpenCode Go connection ────────────────────────────────────────────────
-
   @callable()
   async connectOpenCode(apiKey: string): Promise<ConnectClineResult> {
-    const key = apiKey.trim()
-    if (key.length > 512 || /\s/.test(key)) return { ok: false, error: "That doesn't look like a OpenCode API key." }
-    if (!key) return { ok: false, error: "Paste your OpenCode API key." }
+    const check = this.validateProviderKey(apiKey, "OpenCode")
+    if (!check.ok) return check
     const result = await this.runtime.runPromise(
       Effect.gen(function*() {
-        const { note } = yield* (yield* OpenCodeGoClient).verifyKey(key)
-        const sealed = yield* (yield* Keys).encrypt(key)
+        const { note } = yield* (yield* OpenCodeGoClient).verifyKey(check.key)
+        const sealed = yield* (yield* Keys).encrypt(check.key)
         return { ok: true as const, sealed, note }
       }).pipe(Effect.catchTag("OpenCodeGoError", (error) => Effect.succeed({ ok: false as const, error: error.message })))
     )
     if (!result.ok) return result
-    const upsert = `INSERT INTO dex_secrets (name, value) VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value`
-    this.ctx.storage.sql.exec(upsert, "opencode_api_key", result.sealed)
-    this.ctx.storage.sql.exec(upsert, "opencode_key_hint", keyHint(key))
-    this.ctx.storage.sql.exec(upsert, "opencode_verified_at", String(Date.now()))
+    await this.saveProviderKey("opencode", check.key, result.sealed)
     this.refreshOpenCodeStatus()
     return result.note ? { ok: true, note: result.note } : { ok: true }
   }
 
   @callable()
   async disconnectOpenCode() {
-    this.ctx.storage.sql.exec(`DELETE FROM dex_secrets WHERE name IN ('opencode_api_key', 'opencode_key_hint', 'opencode_verified_at')`)
+    this.clearProviderKey("opencode")
     this.refreshOpenCodeStatus()
   }
 
-  // ── Command Code connection ───────────────────────────────────────────────
-
-  /** The user's own Command Code key, else the deployment's COMMANDCODE_API_KEY for its owner only (like OPENCODE_API_KEY). */
-  private async resolveCommandCodeKey(): Promise<{ key: string; source: string } | undefined> {
-    const stored = this.secret("commandcode_api_key")
-    if (stored) {
-      const key = await this.runtime.runPromise(Keys.use((keys) => keys.decrypt(stored)).pipe(Effect.option))
-      if (Option.isSome(key)) return { key: key.value, source: "Command Code (connected)" }
-    }
-    const shared = this.isOwner() ? (this.env as unknown as Record<string, string | undefined>).COMMANDCODE_API_KEY : undefined
-    return shared ? { key: shared, source: "COMMANDCODE_API_KEY" } : undefined
+  private resolveCommandCodeKey() {
+    return this.resolveProviderKey("commandcode", "Command Code (connected)", "COMMANDCODE_API_KEY")
   }
 
   private refreshCommandCodeStatus() {
-    if (this.secret("commandcode_api_key")) {
-      const verifiedAt = Number(this.secret("commandcode_verified_at") ?? 0) || null
-      this.publish({ commandcode: { connected: true, source: "user", keyHint: this.secret("commandcode_key_hint") ?? null, verifiedAt } })
-      return
-    }
-    const shared = this.isOwner() && Boolean((this.env as unknown as Record<string, string | undefined>).COMMANDCODE_API_KEY)
-    this.publish({ commandcode: { connected: shared, source: shared ? "server" : null, keyHint: null, verifiedAt: null } })
+    this.refreshProviderStatus("commandcode", "commandcode", "COMMANDCODE_API_KEY")
   }
 
   /**
@@ -1575,20 +1585,14 @@ export class DexAgent extends Agent<Env, DexState> {
 
   @callable()
   async connectCommandCode(apiKey: string): Promise<ConnectClineResult> {
-    const key = apiKey.trim()
-    if (!key) return { ok: false, error: "Paste your Command Code API key." }
-    if (key.length > 512 || /\s/.test(key)) return { ok: false, error: "That doesn't look like a Command Code API key." }
-    let listed: CommandCodeListed[]
+    const check = this.validateProviderKey(apiKey, "Command Code")
+    if (!check.ok) return check
     try {
-      listed = await listCommandCodeModels(key)
+      await listCommandCodeModels(check.key)
     } catch (error) {
       return { ok: false, error: error instanceof CommandCodeError ? error.message : String(error) }
     }
-    const sealed = await this.runtime.runPromise(Keys.use((keys) => keys.encrypt(key)))
-    const upsert = `INSERT INTO dex_secrets (name, value) VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value`
-    this.ctx.storage.sql.exec(upsert, "commandcode_api_key", sealed)
-    this.ctx.storage.sql.exec(upsert, "commandcode_key_hint", keyHint(key))
-    this.ctx.storage.sql.exec(upsert, "commandcode_verified_at", String(Date.now()))
+    await this.saveProviderKey("commandcode", check.key)
     this.refreshCommandCodeStatus()
     // Its models join the menu once the plan check is done (a few seconds).
     const added = await this.refreshModels({ force: true }).catch(() => ({ added: [], retired: [] }))
@@ -1598,51 +1602,31 @@ export class DexAgent extends Agent<Env, DexState> {
 
   @callable()
   async disconnectCommandCode() {
-    this.ctx.storage.sql.exec(`DELETE FROM dex_secrets WHERE name IN ('commandcode_api_key', 'commandcode_key_hint', 'commandcode_verified_at')`)
+    this.clearProviderKey("commandcode")
     this.ctx.storage.sql.exec(`DELETE FROM dex_meta WHERE key = 'commandcode_plan'`)
     this.refreshCommandCodeStatus()
     await this.refreshModels({ force: true }).catch(() => undefined)
   }
 
-  // ── OpenRouter connection ─────────────────────────────────────────────────
-
-  /** The user's own OpenRouter key, else the deployment's OPENROUTER_API_KEY for its owner only (like OPENCODE_API_KEY). */
-  private async resolveOpenRouterKey(): Promise<{ key: string; source: string } | undefined> {
-    const stored = this.secret("openrouter_api_key")
-    if (stored) {
-      const key = await this.runtime.runPromise(Keys.use((keys) => keys.decrypt(stored)).pipe(Effect.option))
-      if (Option.isSome(key)) return { key: key.value, source: "OpenRouter (connected)" }
-    }
-    const shared = this.isOwner() ? (this.env as unknown as Record<string, string | undefined>).OPENROUTER_API_KEY : undefined
-    return shared ? { key: shared, source: "OPENROUTER_API_KEY" } : undefined
+  private resolveOpenRouterKey() {
+    return this.resolveProviderKey("openrouter", "OpenRouter (connected)", "OPENROUTER_API_KEY")
   }
 
   private refreshOpenRouterStatus() {
-    if (this.secret("openrouter_api_key")) {
-      const verifiedAt = Number(this.secret("openrouter_verified_at") ?? 0) || null
-      this.publish({ openrouter: { connected: true, source: "user", keyHint: this.secret("openrouter_key_hint") ?? null, verifiedAt } })
-      return
-    }
-    const shared = this.isOwner() && Boolean((this.env as unknown as Record<string, string | undefined>).OPENROUTER_API_KEY)
-    this.publish({ openrouter: { connected: shared, source: shared ? "server" : null, keyHint: null, verifiedAt: null } })
+    this.refreshProviderStatus("openrouter", "openrouter", "OPENROUTER_API_KEY")
   }
 
   @callable()
   async connectOpenRouter(apiKey: string): Promise<ConnectClineResult> {
-    const key = apiKey.trim()
-    if (!key) return { ok: false, error: "Paste your OpenRouter API key." }
-    if (key.length > 512 || /\s/.test(key)) return { ok: false, error: "That doesn't look like an OpenRouter API key." }
+    const check = this.validateProviderKey(apiKey, "OpenRouter")
+    if (!check.ok) return check
     let note: string | undefined
     try {
-      note = (await checkOpenRouterKey(key)).note
+      note = (await checkOpenRouterKey(check.key)).note
     } catch (error) {
       return { ok: false, error: error instanceof OpenRouterError ? error.message : String(error) }
     }
-    const sealed = await this.runtime.runPromise(Keys.use((keys) => keys.encrypt(key)))
-    const upsert = `INSERT INTO dex_secrets (name, value) VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value`
-    this.ctx.storage.sql.exec(upsert, "openrouter_api_key", sealed)
-    this.ctx.storage.sql.exec(upsert, "openrouter_key_hint", keyHint(key))
-    this.ctx.storage.sql.exec(upsert, "openrouter_verified_at", String(Date.now()))
+    await this.saveProviderKey("openrouter", check.key)
     this.refreshOpenRouterStatus()
     const count = this.catalog.modelsOf("openrouter").length
     return { ok: true, note: note ?? (count ? `${count} free models are in the model menu.` : undefined) }
@@ -1650,7 +1634,7 @@ export class DexAgent extends Agent<Env, DexState> {
 
   @callable()
   async disconnectOpenRouter() {
-    this.ctx.storage.sql.exec(`DELETE FROM dex_secrets WHERE name IN ('openrouter_api_key', 'openrouter_key_hint', 'openrouter_verified_at')`)
+    this.clearProviderKey("openrouter")
     this.refreshOpenRouterStatus()
   }
 
@@ -1664,14 +1648,12 @@ export class DexAgent extends Agent<Env, DexState> {
   async startChatGPTSignIn(): Promise<ChatGPTSignInStart> {
     // OpenAI identifies each install by an opaque, stable id.
     let hostId = this.secret("chatgpt_host_id")
-    const upsert = `INSERT INTO dex_secrets (name, value) VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value`
     if (!hostId) {
       hostId = crypto.randomUUID()
-      this.ctx.storage.sql.exec(upsert, "chatgpt_host_id", hostId)
+      this.setSecret("chatgpt_host_id", hostId)
     }
     const { url, pending } = await startChatGPTSignIn(hostId)
-    const sealed = await this.runtime.runPromise(Keys.use((keys) => keys.encrypt(JSON.stringify(pending))))
-    this.ctx.storage.sql.exec(upsert, "chatgpt_pending", sealed)
+    this.setSecret("chatgpt_pending", await this.encrypt(JSON.stringify(pending)))
     return { url, redirectUri: CHATGPT_REDIRECT_URI }
   }
 
@@ -1681,8 +1663,8 @@ export class DexAgent extends Agent<Env, DexState> {
     if (typeof callbackUrl !== "string" || !callbackUrl.trim()) return { ok: false, error: "Paste the address the browser landed on." }
     if (callbackUrl.length > 8_192) return { ok: false, error: "That doesn't look like the sign-in address." }
     const sealed = this.secret("chatgpt_pending")
-    const json = sealed ? await this.runtime.runPromise(Keys.use((keys) => keys.decrypt(sealed)).pipe(Effect.option)) : Option.none()
-    const pending = Option.isSome(json) ? (JSON.parse(json.value) as ChatGPTPending) : undefined
+    const json = sealed ? await this.decrypt(sealed) : undefined
+    const pending = json ? (JSON.parse(json) as ChatGPTPending) : undefined
     if (!pending || Date.now() - pending.startedAt > 30 * 60_000) {
       return { ok: false, error: "This sign-in has expired. Start again with Sign in with ChatGPT." }
     }
@@ -1695,12 +1677,10 @@ export class DexAgent extends Agent<Env, DexState> {
       )
     )
     // A code works once, so the pending sign-in is done either way.
-    this.ctx.storage.sql.exec(`DELETE FROM dex_secrets WHERE name = 'chatgpt_pending'`)
+    this.deleteSecrets("chatgpt_pending")
     if (!result.ok) return { ok: false, error: `${result.error} Start again with Sign in with ChatGPT.` }
     await this.saveChatGPTCredential(result.credential)
-    const upsert = `INSERT INTO dex_secrets (name, value) VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value`
-    this.ctx.storage.sql.exec(upsert, "chatgpt_account", result.credential.email ?? "ChatGPT account")
-    this.ctx.storage.sql.exec(upsert, "chatgpt_verified_at", String(Date.now()))
+    this.setSecrets({ chatgpt_account: result.credential.email ?? "ChatGPT account", chatgpt_verified_at: String(Date.now()) })
     this.refreshChatGPTStatus()
     // The plan's own model list replaces the built-in guess.
     this.ctx.waitUntil(this.refreshModels({ force: true }).catch(() => undefined))
@@ -1710,9 +1690,7 @@ export class DexAgent extends Agent<Env, DexState> {
   /** Signs out of ChatGPT here: Dex forgets the tokens (the access token lapses within the hour). */
   @callable()
   async disconnectChatGPT() {
-    this.ctx.storage.sql.exec(
-      `DELETE FROM dex_secrets WHERE name IN ('chatgpt_credential', 'chatgpt_pending', 'chatgpt_account', 'chatgpt_verified_at')`
-    )
+    this.deleteSecrets("chatgpt_credential", "chatgpt_pending", "chatgpt_account", "chatgpt_verified_at")
     this.refreshChatGPTStatus()
   }
 
@@ -4340,10 +4318,7 @@ export class DexAgent extends Agent<Env, DexState> {
   private markGitHubExpired(reason: string) {
     if (this.secret("github_expired") === "1" || !this.secret("github_token")) return
     console.warn(`GitHub connection needs a reconnect: ${reason}`)
-    const upsert = `INSERT INTO dex_secrets (name, value) VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value`
-    this.ctx.storage.sql.exec(upsert, "github_expired", "1")
-    this.ctx.storage.sql.exec(upsert, "github_expired_at", String(Date.now()))
-    this.ctx.storage.sql.exec(upsert, "github_expired_reason", reason)
+    this.setSecrets({ github_expired: "1", github_expired_at: String(Date.now()), github_expired_reason: reason })
     this.refreshGitHubStatus()
   }
 
@@ -4372,7 +4347,7 @@ export class DexAgent extends Agent<Env, DexState> {
     void response?.body?.cancel()
     if (response?.status === 401) await this.githubRejected(credentials.token, "checking it")
     else if (response?.ok && this.secret("github_expired") === "1") {
-      this.ctx.storage.sql.exec(`DELETE FROM dex_secrets WHERE name IN ('github_expired', 'github_expired_at', 'github_expired_reason')`)
+      this.deleteSecrets("github_expired", "github_expired_at", "github_expired_reason")
       this.refreshGitHubStatus()
     }
   }
@@ -4446,15 +4421,12 @@ export class DexAgent extends Agent<Env, DexState> {
     const [sealed, sealedRefresh] = await this.runtime.runPromise(
       Keys.use((keys) => Effect.all([keys.encrypt(grant.accessToken), renews ? keys.encrypt(grant.refreshToken!) : Effect.succeed(null)]))
     )
-    const upsert = `INSERT INTO dex_secrets (name, value) VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value`
-    this.ctx.storage.sql.exec(upsert, "github_token", sealed)
-    if (sealedRefresh) {
-      this.ctx.storage.sql.exec(upsert, "github_refresh", sealedRefresh)
-      this.ctx.storage.sql.exec(upsert, "github_expires_at", String(grant.expiresAt))
-    } else {
-      this.ctx.storage.sql.exec(`DELETE FROM dex_secrets WHERE name IN ('github_refresh', 'github_expires_at')`)
-    }
-    this.ctx.storage.sql.exec(`DELETE FROM dex_secrets WHERE name IN ('github_expired', 'github_expired_at', 'github_expired_reason')`)
+    this.setSecrets({
+      github_token: sealed,
+      github_refresh: sealedRefresh,
+      github_expires_at: sealedRefresh ? String(grant.expiresAt) : null
+    })
+    this.deleteSecrets("github_expired", "github_expired_at", "github_expired_reason")
     this.bumpGitHubVersion()
     if (renews) await this.scheduleGitHubRenewal(grant.expiresAt! - GITHUB_RENEW_EARLY_MS)
     else await this.cancelGitHubRenewal()
@@ -4490,9 +4462,7 @@ export class DexAgent extends Agent<Env, DexState> {
     // Reconnecting replaces the old OAuth token: revoke it so it doesn't count toward GitHub's ten tokens per user.
     // Running VMs still have it, so they sign in again below.
     await this.revokeOAuthToken(value)
-    const upsert = `INSERT INTO dex_secrets (name, value) VALUES (?, ?) ON CONFLICT(name) DO UPDATE SET value = excluded.value`
-    this.ctx.storage.sql.exec(upsert, "github_identity", JSON.stringify(result.identity))
-    this.ctx.storage.sql.exec(upsert, "github_via", via)
+    this.setSecrets({ github_identity: JSON.stringify(result.identity), github_via: via })
     await this.storeGitHubGrant(via === "oauth" ? { ...grant, accessToken: value } : { accessToken: value, refreshToken: null, expiresAt: null, refreshExpiresAt: null })
     this.refreshGitHubStatus()
     this.ctx.waitUntil(this.syncRunningVmsGitHub())
@@ -4520,9 +4490,7 @@ export class DexAgent extends Agent<Env, DexState> {
   async disconnectGitHub() {
     // An OAuth token is revoked at GitHub too, so it stops working everywhere (VMs included), not just in Dex.
     await this.revokeOAuthToken()
-    this.ctx.storage.sql.exec(
-      `DELETE FROM dex_secrets WHERE name IN ('github_token', 'github_identity', 'github_via', 'github_refresh', 'github_expires_at', 'github_expired', 'github_expired_at', 'github_expired_reason')`
-    )
+    this.deleteSecrets("github_token", "github_identity", "github_via", "github_refresh", "github_expires_at", "github_expired", "github_expired_at", "github_expired_reason")
     await this.cancelGitHubRenewal()
     this.bumpGitHubVersion()
     this.refreshGitHubStatus()

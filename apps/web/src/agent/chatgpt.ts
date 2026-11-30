@@ -1,8 +1,8 @@
 import { openAIResponsesApi } from "@earendil-works/pi-ai/api/openai-responses.lazy"
-import { createProvider } from "@earendil-works/pi-ai/models"
 import { Context, Effect, Layer, Schema } from "effect"
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http"
 import { type DexModel, modelsOf } from "~/shared/models"
+import { apiKeyProvider, type KeyResolver } from "./provider-utils"
 
 /**
  * ChatGPT plan usage through Sign in with ChatGPT (https://developers.openai.com/siwc/token-sharing-open-source):
@@ -47,44 +47,17 @@ export interface ChatGPTPending {
   readonly startedAt: number
 }
 
-/**
- * ChatGPT as a pi-ai provider: OpenAI's Responses API with the signed-in plan's access token. `resolveToken` runs
- * before each model request (refreshing the token when it's near expiry), so a sign-in or sign-out in the UI
- * applies to the next request.
- */
-export const chatGPTProvider = (
-  resolveToken: () => Promise<{ key: string; source: string } | undefined>,
-  models: ReadonlyArray<DexModel> = modelsOf("chatgpt")
-) =>
-  createProvider({
+/** ChatGPT as a pi-ai provider: OpenAI's Responses API with the signed-in plan's access token. */
+export const chatGPTProvider = (resolveToken: KeyResolver, models: ReadonlyArray<DexModel> = modelsOf("chatgpt")) =>
+  apiKeyProvider({
     id: CHATGPT_PI_PROVIDER_ID,
     name: "ChatGPT",
+    keyName: "ChatGPT sign-in",
     baseUrl: CHATGPT_BASE_URL,
-    auth: {
-      apiKey: {
-        name: "ChatGPT sign-in",
-        resolve: async () => {
-          const resolved = await resolveToken()
-          return resolved && { auth: { apiKey: resolved.key }, source: resolved.source }
-        }
-      }
-    },
-    models: models.map((model) => ({
-      id: model.apiId,
-      name: model.name,
-      api: "openai-responses" as const,
-      provider: CHATGPT_PI_PROVIDER_ID,
-      baseUrl: CHATGPT_BASE_URL,
-      reasoning: true,
-      input: [...model.input],
-      cost: model.cost,
-      contextWindow: model.contextWindow,
-      maxTokens: model.maxTokens,
-      ...(model.thinkingLevelMap && { thinkingLevelMap: model.thinkingLevelMap }),
-      ...(model.compat && { compat: model.compat })
-      // pi-ai types compat per API; the catalog carries pi-ai's own values for each model.
-    })) as never,
-    api: openAIResponsesApi()
+    resolveKey: resolveToken,
+    models,
+    api: openAIResponsesApi(),
+    mapModel: () => ({ api: "openai-responses" })
   })
 
 export class ChatGPTError extends Schema.TaggedError<ChatGPTError>()("ChatGPTError", {

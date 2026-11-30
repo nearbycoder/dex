@@ -38,7 +38,21 @@ export interface VmFile {
 }
 export type VmFilesResult<T> = { running: false; status: string } | { running: true; data: T }
 
-const quote = (value: string) => `'${value.replace(/'/g, `'\\''`)}'`
+export const shellQuote = (value: string) => `'${value.replace(/'/g, `'\\''`)}'`
+
+/** Shared Python credential-path blocklist embedded in VM read-only inspectors (`vm-files.ts` and `vm-peek.ts`). */
+export const VM_SENSITIVE_PY = String.raw`def sensitive(p):
+    real = os.path.realpath(p)
+    parts = real.split(os.sep)
+    names = {os.path.basename(p), os.path.basename(real)}
+    secret_names = {'.netrc', '.npmrc', '.pypirc', '.git-credentials', 'credentials', 'credentials.json', 'application_default_credentials.json', 'id_rsa', 'id_ed25519', 'id_ecdsa', 'id_dsa', '.dex-gh-token'}
+    if any(x in ('.ssh', '.gnupg', '.aws', '.azure', '.kube') or x == '.env' or x.startswith('.env.') or x.startswith('.dex-env-') for x in parts): return True
+    if '.config' in parts and any(x in ('gh', 'gcloud', 'dex') for x in parts): return True
+    if names & secret_names: return True
+    if '.git' in parts and (names & {'config', 'credentials'}): return True
+    if real.startswith('/home/user/mcp/') or real == '/home/user/mcp' or real.startswith('/var/lib/dex-mcp/') or real == '/var/lib/dex-mcp': return True
+    if real.startswith('/tmp/.dex-') or (real.startswith('/tmp/dex-browse-') and real.endswith('.js')): return True
+    return False`
 
 // Keep response sizes below the RPC limit, even for binary data, huge repos, unusual filenames and long lines.
 // O_NONBLOCK and a regular-file check prevent FIFOs/devices from hanging a read. Never execute file contents.
@@ -72,19 +86,7 @@ def git(folder, *args):
 def root(folder):
     out = git(folder, 'rev-parse', '--show-toplevel')
     return os.fsdecode(out.rstrip(b'\n')) if out else None
-def sensitive(p):
-    real = os.path.realpath(p)
-    parts = real.split(os.sep)
-    names = {os.path.basename(p), os.path.basename(real)}
-    secret_names = {'.netrc', '.npmrc', '.pypirc', '.git-credentials', 'credentials', 'credentials.json', 'application_default_credentials.json', 'id_rsa', 'id_ed25519', 'id_ecdsa', 'id_dsa', '.dex-gh-token'}
-    if any(x in ('.ssh', '.gnupg', '.aws', '.azure', '.kube') or x == '.env' or x.startswith('.env.') or x.startswith('.dex-env-') for x in parts): return True
-    if '.config' in parts and any(x in ('gh', 'gcloud', 'dex') for x in parts): return True
-    if names & secret_names: return True
-    if '.git' in parts and (names & {'config', 'credentials'}): return True
-    if real.startswith('/home/user/mcp/') or real == '/home/user/mcp' or real.startswith('/var/lib/dex-mcp/') or real == '/var/lib/dex-mcp': return True
-    if real.startswith('/tmp/.dex-') or (real.startswith('/tmp/dex-browse-') and real.endswith('.js')): return True
-    return False
-def text(data):
+` + VM_SENSITIVE_PY + "\n" + String.raw`def text(data):
     if b'\0' in data: return None
     try: return codecs.getincrementaldecoder('utf-8')().decode(data, final=False)
     except UnicodeDecodeError: return None
@@ -182,7 +184,7 @@ export function vmFilesCommand(view: VmFilesView, path: string, offset = 0) {
   if (!["directory", "file", "changes"].includes(view)) throw new Error("Unknown filesystem view")
   if (!path || path.length > 4096 || path.includes("\0")) throw new Error("Invalid file path")
   if (!Number.isSafeInteger(offset) || offset < 0 || offset > 1_000_000) throw new Error("Invalid directory offset")
-  return `python3 -c ${quote(INSPECT)} ${quote(view)} ${quote(path)} ${offset}`
+  return `python3 -c ${shellQuote(INSPECT)} ${shellQuote(view)} ${shellQuote(path)} ${offset}`
 }
 
 /** Mask after decoding JSON as well: a credential containing quotes/newlines was escaped on the VM. */

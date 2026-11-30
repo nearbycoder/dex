@@ -1,5 +1,6 @@
 import type { AssistantMessage } from "@earendil-works/pi-ai"
 import type { ConversationView, EntryRecord, InboxState, LiveState, ToolSlot } from "@earendil-works/pi-durable"
+import { jsonEqual } from "../shared/json-equal.ts"
 import type { AgentEvent, MessageChange, SnapshotEvent, SnapshotToolSlot, ToolOutputUpdate } from "../shared/protocol.ts"
 
 const mapToolStatus = (status: ToolSlot["status"]): SnapshotToolSlot["status"] =>
@@ -47,8 +48,6 @@ const startChangeFor = (
   return { type: "block", contentIndex: index, block }
 }
 
-const sameJson = (a: unknown, b: unknown): boolean => a === b || JSON.stringify(a) === JSON.stringify(b)
-
 /** Computes minimal `MessageChange` deltas between two streamed assistant snapshots. */
 function diffAssistantMessage(prev: AssistantMessage, next: AssistantMessage): MessageChange[] {
   if (prev === next) return []
@@ -84,7 +83,7 @@ function diffAssistantMessage(prev: AssistantMessage, next: AssistantMessage): M
       }
       continue
     }
-    if (!sameJson(prevBlock, nextBlock)) {
+    if (!jsonEqual(prevBlock, nextBlock)) {
       changes.push({ type: "block", contentIndex: i, block: nextBlock })
     }
   }
@@ -102,18 +101,42 @@ const diffToolOutput = (prevOutput: string | undefined, nextOutput: string | und
   return { set: next }
 }
 
+const EMPTY_ENTRIES: readonly EntryRecord[] = []
+
 /**
  * Diffs two consecutive `ConversationView` snapshots from `pi-durable`'s `Conversation.watch()`
  * into Dex's backward-compatible `AgentEvent[]` wire stream (preserving Web, iOS, and Android clients).
  */
 export function diffConversationView(prev: ConversationView, next: ConversationView): AgentEvent[] {
-  // Window splice/reset/overflow (entries shrunk or previous newest entry left the window): emit a fresh snapshot.
-  const prevLast = prev.entries[prev.entries.length - 1]
-  if (prevLast && !next.entries.some((entry) => entry.id === prevLast.id)) {
+  const prevEntries = prev.entries
+  const nextEntries = next.entries
+  const prevLen = prevEntries.length
+  const nextLen = nextEntries.length
+  if (nextLen < prevLen) {
     return [viewToSnapshot(next)]
   }
-  if (next.entries.length < prev.entries.length) {
-    return [viewToSnapshot(next)]
+  const prevLast = prevLen > 0 ? prevEntries[prevLen - 1] : undefined
+  // Fast paths: during streaming (99% of ticks), `prevLast` sits at index `prevLen - 1` of `nextEntries`.
+  let newEntries: readonly EntryRecord[]
+  if (prevLast === undefined) {
+    newEntries = nextLen > 0 ? nextEntries : EMPTY_ENTRIES
+  } else if (nextEntries[prevLen - 1]?.id === prevLast.id) {
+    if (nextLen === prevLen) {
+      newEntries = EMPTY_ENTRIES
+    } else {
+      let ascending = true
+      for (let i = prevLen; i < nextLen; i++) {
+        if (nextEntries[i]!.id <= prevLast.id) { ascending = false; break }
+      }
+      newEntries = ascending ? nextEntries.slice(prevLen) : nextEntries.filter((entry) => entry.id > prevLast.id)
+    }
+  } else {
+    let found = false
+    for (let i = nextLen - 1; i >= 0; i--) {
+      if (nextEntries[i]!.id === prevLast.id) { found = true; break }
+    }
+    if (!found) return [viewToSnapshot(next)]
+    newEntries = nextEntries.filter((entry) => entry.id > prevLast.id)
   }
 
   const events: AgentEvent[] = []
@@ -121,11 +144,6 @@ export function diffConversationView(prev: ConversationView, next: ConversationV
   const nextLive = next.docs["pi.live"] as LiveState | undefined
   const prevInbox = (prev.docs["pi.inbox"] as InboxState | undefined)?.items ?? []
   const nextInbox = (next.docs["pi.inbox"] as InboxState | undefined)?.items ?? []
-
-  const lastPrevId = prevLast?.id
-  const newEntries: EntryRecord[] =
-    lastPrevId === undefined ? [...next.entries] : next.entries.filter((entry) => entry.id > lastPrevId)
-  const newEntryById = new Map<EntryRecord["id"], EntryRecord>(newEntries.map((entry) => [entry.id, entry]))
 
   // 1. Run start
   if (prevLive?.run === undefined && nextLive?.run !== undefined) {
@@ -135,25 +153,41 @@ export function diffConversationView(prev: ConversationView, next: ConversationV
   // 2. Entries appended (distinguishing message_end and tool_execution_end entries)
   const nextTools = nextLive?.tools ?? []
   const prevTools = prevLive?.tools ?? []
-  const prevToolById = new Map<string, ToolSlot>(prevTools.map((slot) => [slot.callId, slot]))
-  const toolEndEntryIds = new Set<EntryRecord["id"]>()
-  for (const slot of nextTools) {
-    const prevSlot = prevToolById.get(slot.callId)
-    if (slot.status === "done" && prevSlot?.status !== "done" && slot.entry !== undefined && newEntryById.has(slot.entry)) {
-      toolEndEntryIds.add(slot.entry)
+  let prevToolById: Map<string, ToolSlot> | undefined
+  const getPrevTool = (callId: string, index: number): ToolSlot | undefined => {
+    if (prevTools.length === 0) return undefined
+    if (index < prevTools.length && prevTools[index]!.callId === callId) return prevTools[index]
+    if (!prevToolById) {
+      prevToolById = new Map<string, ToolSlot>()
+      for (let i = 0; i < prevTools.length; i++) prevToolById.set(prevTools[i]!.callId, prevTools[i]!)
     }
+    return prevToolById.get(callId)
   }
 
+  let newEntryById: Map<EntryRecord["id"], EntryRecord> | undefined
   let emittedMessageEnd = false
-  const hadStreaming = prevLive?.generation?.message !== undefined
-  for (const entry of newEntries) {
-    if (toolEndEntryIds.has(entry.id)) continue
-    const isAssistant = entry.kind === "pi.assistant" || (entry.model?.some((message) => message.role === "assistant") ?? false)
-    if (hadStreaming && isAssistant && !emittedMessageEnd) {
-      events.push({ type: "message_end", entry })
-      emittedMessageEnd = true
-    } else {
-      events.push({ type: "entry_appended", entry })
+  if (newEntries.length > 0) {
+    newEntryById = new Map<EntryRecord["id"], EntryRecord>()
+    for (let i = 0; i < newEntries.length; i++) newEntryById.set(newEntries[i]!.id, newEntries[i]!)
+    let toolEndEntryIds: Set<EntryRecord["id"]> | undefined
+    for (let i = 0; i < nextTools.length; i++) {
+      const slot = nextTools[i]!
+      const prevSlot = getPrevTool(slot.callId, i)
+      if (slot.status === "done" && prevSlot?.status !== "done" && slot.entry !== undefined && newEntryById.has(slot.entry)) {
+        (toolEndEntryIds ??= new Set()).add(slot.entry)
+      }
+    }
+    const hadStreaming = prevLive?.generation?.message !== undefined
+    for (let i = 0; i < newEntries.length; i++) {
+      const entry = newEntries[i]!
+      if (toolEndEntryIds?.has(entry.id)) continue
+      const isAssistant = entry.kind === "pi.assistant" || (entry.model?.some((message) => message.role === "assistant") ?? false)
+      if (hadStreaming && isAssistant && !emittedMessageEnd) {
+        events.push({ type: "message_end", entry })
+        emittedMessageEnd = true
+      } else {
+        events.push({ type: "entry_appended", entry })
+      }
     }
   }
 
@@ -179,8 +213,9 @@ export function diffConversationView(prev: ConversationView, next: ConversationV
   }
 
   // 5. Tool slots transitions
-  for (const slot of nextTools) {
-    const prevSlot = prevToolById.get(slot.callId)
+  for (let i = 0; i < nextTools.length; i++) {
+    const slot = nextTools[i]!
+    const prevSlot = getPrevTool(slot.callId, i)
     if (!prevSlot) {
       events.push({ type: "tool_execution_start", toolCallId: slot.callId, toolName: slot.name })
       if ((slot.output !== undefined && slot.output.length > 0) || slot.details !== undefined) {
@@ -193,7 +228,7 @@ export function diffConversationView(prev: ConversationView, next: ConversationV
         })
       }
       if (slot.status === "done") {
-        const entry = slot.entry !== undefined ? newEntryById.get(slot.entry) : undefined
+        const entry = slot.entry !== undefined ? newEntryById?.get(slot.entry) : undefined
         events.push({
           type: "tool_execution_end",
           toolCallId: slot.callId,
@@ -204,7 +239,7 @@ export function diffConversationView(prev: ConversationView, next: ConversationV
       continue
     }
     const outputDelta = diffToolOutput(prevSlot.output, slot.output)
-    const detailsChanged = !sameJson(prevSlot.details, slot.details)
+    const detailsChanged = !jsonEqual(prevSlot.details, slot.details)
     if (outputDelta || detailsChanged) {
       events.push({
         type: "tool_execution_update",
@@ -215,7 +250,7 @@ export function diffConversationView(prev: ConversationView, next: ConversationV
       })
     }
     if (prevSlot.status !== "done" && slot.status === "done") {
-      const entry = slot.entry !== undefined ? newEntryById.get(slot.entry) : undefined
+      const entry = slot.entry !== undefined ? newEntryById?.get(slot.entry) : undefined
       events.push({
         type: "tool_execution_end",
         toolCallId: slot.callId,

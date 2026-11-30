@@ -35,12 +35,6 @@ export const mediaTypeOf = (path: string) => {
   return extension ? MEDIA_TYPES[extension] : undefined
 }
 
-/** `/api/media/…` URLs (relative, or on this origin) as their key; anything else is null. */
-export const ownMediaKey = (url: string, origin?: string): string | null => {
-  const path = origin && url.startsWith(origin) ? url.slice(origin.length) : url
-  return path.startsWith(MEDIA_PREFIX) ? path.slice(MEDIA_PREFIX.length).split(/[?#]/)[0] ?? null : null
-}
-
 /** A file a chat put in front of you, stored in Dex (`source` is the VM link it was saved from, if any). */
 export interface ChatArtifact {
   readonly key: string

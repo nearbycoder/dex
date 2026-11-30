@@ -1,7 +1,7 @@
 import { anthropicMessagesApi } from "@earendil-works/pi-ai/api/anthropic-messages.lazy"
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy"
-import { createProvider } from "@earendil-works/pi-ai/models"
 import { type DexModel, modelsOf } from "~/shared/models"
+import { apiKeyProvider, type KeyResolver } from "./provider-utils"
 
 /**
  * Command Code (https://commandcode.ai/docs/provider): a plan's models over one OpenAI-compatible API, with Claude on
@@ -14,47 +14,17 @@ export const COMMANDCODE_BASE_URL = "https://api.commandcode.ai/provider"
 const API = `${COMMANDCODE_BASE_URL}/v1`
 const TIMEOUT_MS = 20_000
 
-/**
- * Command Code as a pi-ai provider, with the models listed now (see model-catalog.ts). `resolveKey` runs before each
- * model request, so a key connected or removed in the UI applies to the next request.
- */
-export const commandCodeProvider = (
-  resolveKey: () => Promise<{ key: string; source: string } | undefined>,
-  models: ReadonlyArray<DexModel> = modelsOf("commandcode")
-) =>
-  createProvider({
+/** Command Code as a pi-ai provider, with the models listed now (see model-catalog.ts). */
+export const commandCodeProvider = (resolveKey: KeyResolver, models: ReadonlyArray<DexModel> = modelsOf("commandcode")) =>
+  apiKeyProvider({
     id: COMMANDCODE_PROVIDER_ID,
     name: "Command Code",
+    keyName: "Command Code API key",
     baseUrl: API,
-    auth: {
-      apiKey: {
-        name: "Command Code API key",
-        resolve: async () => {
-          const resolved = await resolveKey()
-          return resolved && { auth: { apiKey: resolved.key }, source: resolved.source }
-        }
-      }
-    },
-    models: models.map((model) => ({
-      id: model.apiId,
-      name: model.name,
-      api: model.api ?? "openai-completions",
-      provider: COMMANDCODE_PROVIDER_ID,
-      baseUrl: model.baseUrl ?? API,
-      reasoning: true,
-      input: [...model.input],
-      cost: model.cost,
-      contextWindow: model.contextWindow,
-      maxTokens: model.maxTokens,
-      headers: { "User-Agent": "dex/1.0" },
-      ...(model.thinkingLevelMap && { thinkingLevelMap: model.thinkingLevelMap }),
-      ...(model.compat && { compat: model.compat })
-      // pi-ai types compat per API; the catalog carries values for each model's API.
-    })) as never,
-    api: {
-      "anthropic-messages": anthropicMessagesApi(),
-      "openai-completions": openAICompletionsApi()
-    }
+    resolveKey,
+    models,
+    api: { "anthropic-messages": anthropicMessagesApi(), "openai-completions": openAICompletionsApi() },
+    mapModel: (model) => ({ baseUrl: model.baseUrl ?? API, headers: { "User-Agent": "dex/1.0" } })
   })
 
 /** One model Command Code lists (GET /provider/v1/models). */

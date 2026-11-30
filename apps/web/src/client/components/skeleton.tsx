@@ -796,53 +796,22 @@ export function SettingsSkeleton() {
             <RowBones index={1} />
           </div>
         </SectionBones>
-        <SectionBones title={70}>
-          <div className="flex h-6 items-center gap-2">
-            <Bone className="size-4 rounded-full" />
-            <Bone className="h-3.5 w-24" />
-            <Bone className="ml-auto h-3.5 w-28" />
-          </div>
-        </SectionBones>
-        {/* OpenCode Go: connected, like ClinePass. */}
-        <SectionBones title={88}>
-          <div className="flex h-6 items-center gap-2">
-            <Bone className="size-4 rounded-full" />
-            <Bone className="h-3.5 w-24" />
-            <Bone className="ml-auto h-3.5 w-28" />
-          </div>
-        </SectionBones>
-        {/* ChatGPT: signed in, with an email. */}
-        <SectionBones title={62}>
-          <div className="flex h-6 items-center gap-2">
-            <Bone className="size-4 rounded-full" />
-            <Bone className="h-3.5 w-40" />
-            <Bone className="ml-auto h-3.5 w-36" />
-          </div>
-        </SectionBones>
-        {/* Command Code: connected, like ClinePass. */}
-        <SectionBones title={104}>
-          <div className="flex h-6 items-center gap-2">
-            <Bone className="size-4 rounded-full" />
-            <Bone className="h-3.5 w-24" />
-            <Bone className="ml-auto h-3.5 w-28" />
-          </div>
-        </SectionBones>
-        {/* OpenRouter: connected, like ClinePass. */}
-        <SectionBones title={84}>
-          <div className="flex h-6 items-center gap-2">
-            <Bone className="size-4 rounded-full" />
-            <Bone className="h-3.5 w-24" />
-            <Bone className="ml-auto h-3.5 w-28" />
-          </div>
-        </SectionBones>
-        {/* Cloud VMs: connected, like ClinePass. */}
-        <SectionBones title={76}>
-          <div className="flex h-6 items-center gap-2">
-            <Bone className="size-4 rounded-full" />
-            <Bone className="h-3.5 w-40" />
-            <Bone className="ml-auto h-3.5 w-14" />
-          </div>
-        </SectionBones>
+        {[
+          [70, "w-24", "w-28"],
+          [88, "w-24", "w-28"],
+          [62, "w-40", "w-36"],
+          [104, "w-24", "w-28"],
+          [84, "w-24", "w-28"],
+          [76, "w-40", "w-14"]
+        ].map(([title, left, right], i) => (
+          <SectionBones key={i} title={title as number}>
+            <div className="flex h-6 items-center gap-2">
+              <Bone className="size-4 rounded-full" />
+              <Bone className={`h-3.5 ${left}`} />
+              <Bone className={`ml-auto h-3.5 ${right}`} />
+            </div>
+          </SectionBones>
+        ))}
         <SectionBones title={56}>
           <LineBone size="sm" width="95%" />
           <LineBone size="sm" width="60%" />

@@ -90,16 +90,21 @@ export class Pattern {
     return (this._sticky ??= new RegExp(this.source, this.flags + "y"))
   }
 
+  private stepZero(rx: RegExp, text: string): boolean {
+    if (rx.lastIndex >= text.length) return false
+    const cp = text.codePointAt(rx.lastIndex)
+    rx.lastIndex += cp !== undefined && cp > 0xffff ? 2 : 1
+    return true
+  }
+
   *finditer(text: string): Generator<Match> {
-    const [rx, owned] = this.acquireAll()
+    const owned = !this._allInUse
+    const rx = owned ? (this._all ??= new RegExp(this.source, this.flags + "g")) : new RegExp(this.source, this.flags + "g")
+    if (owned) { this._allInUse = true; rx.lastIndex = 0 }
     try {
       let m: RegExpExecArray | null
       while ((m = rx.exec(text)) !== null) {
-        if (m[0].length === 0) {
-          if (rx.lastIndex >= text.length) break
-          const cp = text.codePointAt(rx.lastIndex)
-          rx.lastIndex += cp !== undefined && cp > 0xffff ? 2 : 1
-        }
+        if (m[0].length === 0 && !this.stepZero(rx, text)) break
         yield new Match(m, text)
       }
     } finally {
@@ -109,29 +114,23 @@ export class Pattern {
 
   sub(text: string, repl: string | ((m: Match) => string)): string {
     if (typeof repl === "string") {
-      // Literal replacement (Python's plain string sub has no JS `$` expansion).
+      // Literal replacement cannot re-enter JS; reuse _all directly without lock/tuple overhead.
       const safe = repl.includes("$") ? repl.replaceAll("$", "$$$$") : repl
-      const [rx, owned] = this.acquireAll()
-      try {
-        return text.replace(rx, safe)
-      } finally {
-        if (owned) this._allInUse = false
-      }
+      const rx = !this._allInUse ? (this._all ??= new RegExp(this.source, this.flags + "g")) : new RegExp(this.source, this.flags + "g")
+      rx.lastIndex = 0
+      return text.replace(rx, safe)
     }
-    const [rx, owned] = this.acquireAll()
+    const owned = !this._allInUse
+    const rx = owned ? (this._all ??= new RegExp(this.source, this.flags + "g")) : new RegExp(this.source, this.flags + "g")
+    if (owned) { this._allInUse = true; rx.lastIndex = 0 }
     try {
       let m = rx.exec(text)
       if (m === null) return text
-      let out = ""
-      let last = 0
+      let out = "", last = 0
       do {
         out += text.slice(last, m.index) + repl(new Match(m, text))
         last = m.index + m[0].length
-        if (m[0].length === 0) {
-          if (rx.lastIndex >= text.length) break
-          const cp = text.codePointAt(rx.lastIndex)
-          rx.lastIndex += cp !== undefined && cp > 0xffff ? 2 : 1
-        }
+        if (m[0].length === 0 && !this.stepZero(rx, text)) break
         m = rx.exec(text)
       } while (m !== null)
       return out + text.slice(last)
@@ -177,11 +176,7 @@ export class Pattern {
       let m: RegExpExecArray | null
       while ((m = rx.exec(text)) !== null) {
         out.push(m.length === 2 ? (m[1] ?? "") : m[0])
-        if (m[0].length === 0) {
-          if (rx.lastIndex >= text.length) break
-          const cp = text.codePointAt(rx.lastIndex)
-          rx.lastIndex += cp !== undefined && cp > 0xffff ? 2 : 1
-        }
+        if (m[0].length === 0 && !this.stepZero(rx, text)) break
       }
       return out
     } finally {
@@ -196,11 +191,7 @@ export class Pattern {
       let m: RegExpExecArray | null
       while ((m = rx.exec(text)) !== null) {
         out.push(m.slice(1))
-        if (m[0].length === 0) {
-          if (rx.lastIndex >= text.length) break
-          const cp = text.codePointAt(rx.lastIndex)
-          rx.lastIndex += cp !== undefined && cp > 0xffff ? 2 : 1
-        }
+        if (m[0].length === 0 && !this.stepZero(rx, text)) break
       }
       return out
     } finally {
@@ -218,11 +209,7 @@ export class Pattern {
         out.push(text.slice(last, m.index))
         for (let k = 1; k < m.length; k++) out.push(m[k] ?? "")
         last = m.index + m[0].length
-        if (m[0].length === 0) {
-          if (rx.lastIndex >= text.length) break
-          const cp = text.codePointAt(rx.lastIndex)
-          rx.lastIndex += cp !== undefined && cp > 0xffff ? 2 : 1
-        }
+        if (m[0].length === 0 && !this.stepZero(rx, text)) break
       }
       out.push(text.slice(last))
       return out

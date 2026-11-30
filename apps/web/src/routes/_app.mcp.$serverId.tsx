@@ -1,9 +1,10 @@
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router"
 import { ArrowLeft, LoaderCircle, Plus, Trash2, X } from "lucide-react"
-import { type ReactNode, useEffect, useState } from "react"
+import { useEffect, useState } from "react"
 import { McpStatusDot } from "~/client/components/mcp-picker"
 import { EditorSkeleton } from "~/client/components/skeleton"
 import { InfoTip } from "~/client/components/info-tip"
+import { EditorMissing, Field, inputClass } from "~/client/components/ui"
 import { useDex } from "~/client/lib/dex"
 import { AUTH_ICON, AUTH_LABEL, followConnect } from "~/client/lib/mcp"
 import { MCP_APPROVAL_LABEL, MCP_STATUS_LABEL, type McpApproval, type McpAuth, type McpServerDraft, type McpTransport } from "~/shared/mcp"
@@ -31,9 +32,7 @@ type HeaderRow = { name: string; value: string; saved: boolean }
 /** `local`: a command Dex runs on the MCP VM, with environment variables, instead of a URL. */
 type Draft = Omit<McpServerDraft, "headers" | "local"> & { headers: HeaderRow[]; kind: "remote" | "local"; command: string; env: HeaderRow[] }
 
-const fieldBase =
-  "rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-base text-zinc-100 placeholder:text-zinc-600 focus:border-emerald-600 focus:outline-none md:text-sm"
-const field = `w-full ${fieldBase}`
+const fieldBase = inputClass.replace(/^w-full /, "")
 
 const AUTH_HINT: Record<McpAuth, string> = {
   none: "For public servers that need no credentials.",
@@ -41,15 +40,56 @@ const AUTH_HINT: Record<McpAuth, string> = {
   oauth: "After saving you sign in on the provider's page; Dex registers itself and keeps the token fresh."
 }
 
-function Field({ label, hint, children }: { label: string; hint?: string; children: ReactNode }) {
+function SecretRows({
+  rows,
+  onChange,
+  namePlaceholder,
+  valuePlaceholder,
+  autoCapitalize,
+  removeLabel,
+  addLabel
+}: {
+  rows: HeaderRow[]
+  onChange: (next: HeaderRow[]) => void
+  namePlaceholder: string
+  valuePlaceholder: string
+  autoCapitalize: string
+  removeLabel: string
+  addLabel: string
+}) {
   return (
-    <div>
-      <span className="flex items-center gap-1 text-sm font-medium text-zinc-200">
-        {label}
-        {hint && <InfoTip>{hint}</InfoTip>}
-      </span>
-
-      <div className="mt-2">{children}</div>
+    <div className="space-y-2">
+      {rows.map((row, index) => (
+        <div key={index} className="flex gap-2">
+          <input
+            value={row.name}
+            onChange={(event) => onChange(rows.map((each, i) => (i === index ? { ...each, name: event.target.value, saved: false } : each)))}
+            placeholder={namePlaceholder}
+            autoCapitalize={autoCapitalize}
+            spellCheck={false}
+            className={`${fieldBase} w-2/5 min-w-0 font-mono`}
+          />
+          <input
+            value={row.value}
+            onChange={(event) => onChange(rows.map((each, i) => (i === index ? { ...each, value: event.target.value } : each)))}
+            placeholder={row.saved ? "•••••••• saved" : valuePlaceholder}
+            type="password"
+            autoComplete="off"
+            className={`${fieldBase} min-w-0 flex-1 font-mono`}
+          />
+          <button
+            type="button"
+            title={removeLabel}
+            onClick={() => onChange(rows.filter((_, i) => i !== index))}
+            className="shrink-0 rounded-lg px-2 text-zinc-500 hover:text-red-400"
+          >
+            <X className="size-4" />
+          </button>
+        </div>
+      ))}
+      <button type="button" onClick={() => onChange([...rows, { name: "", value: "", saved: false }])} className="flex items-center gap-1.5 text-sm text-zinc-400 hover:text-zinc-100">
+        <Plus className="size-4" /> {addLabel}
+      </button>
     </div>
   )
 }
@@ -109,21 +149,10 @@ function McpEditor() {
   }, [state, existing, isNew, draft, templateId])
 
   if (!state) return <EditorSkeleton kind="mcp" />
-  if (!isNew && !existing) {
-    return (
-      <div className="p-8 text-sm text-zinc-500">
-        This server no longer exists.{" "}
-        <Link to="/mcp" className="text-emerald-400 hover:underline">
-          Back to MCP servers
-        </Link>
-      </div>
-    )
-  }
+  if (!isNew && !existing) return <EditorMissing what="server" to="/mcp" back="MCP servers" />
   if (!draft) return null
 
   const update = (patch: Partial<Draft>) => setDraft({ ...draft, ...patch })
-  const setHeader = (index: number, patch: Partial<HeaderRow>) =>
-    update({ headers: draft.headers.map((header, i) => (i === index ? { ...header, ...patch } : header)) })
 
   const save = async () => {
     setSaving(true)
@@ -209,7 +238,7 @@ function McpEditor() {
                 placeholder="GitHub"
                 maxLength={60}
                 required
-                className={`${field} mt-2`}
+                className={`${inputClass} mt-2`}
               />
             </label>
             {draft.kind === "remote" && (
@@ -225,7 +254,7 @@ function McpEditor() {
                   autoCorrect="off"
                   spellCheck={false}
                   required
-                  className={`${field} mt-2 font-mono`}
+                  className={`${inputClass} mt-2 font-mono`}
                 />
               </label>
             )}
@@ -239,8 +268,9 @@ function McpEditor() {
                 </p>
               )}
               <Field
+                as="div"
                 label="Command"
-                hint="Starts a stdio MCP server, e.g. npx -y <package>, uvx <package>, or docker run -i <image>. Dex runs it on its MCP VM behind a bridge to HTTP and connects to it; the VM stops when idle and starts again when a chat needs it."
+                info="Starts a stdio MCP server, e.g. npx -y <package>, uvx <package>, or docker run -i <image>. Dex runs it on its MCP VM behind a bridge to HTTP and connects to it; the VM stops when idle and starts again when a chat needs it."
               >
                 {!state.vmConfigured && <p className="mb-2 text-xs text-amber-300">Needs a boat.dev account: connect one in Settings → Cloud VMs.</p>}
                 <input
@@ -251,61 +281,30 @@ function McpEditor() {
                   autoCorrect="off"
                   spellCheck={false}
                   required
-                  className={`${field} font-mono`}
+                  className={`${inputClass} font-mono`}
                 />
               </Field>
               <Field
+                as="div"
                 label="Environment"
-                hint="Only the variables listed here reach the server. Values are encrypted and never shown again; leave one empty to keep its saved value, or to use the saved secret of the same name (Settings → Secrets)."
+                info="Only the variables listed here reach the server. Values are encrypted and never shown again; leave one empty to keep its saved value, or to use the saved secret of the same name (Settings → Secrets)."
               >
-                <div className="space-y-2">
-                  {draft.env.map((variable, index) => (
-                    <div key={index} className="flex gap-2">
-                      <input
-                        value={variable.name}
-                        onChange={(event) =>
-                          update({ env: draft.env.map((each, i) => (i === index ? { ...each, name: event.target.value, saved: false } : each)) })
-                        }
-                        placeholder="API_KEY"
-                        autoCapitalize="characters"
-                        spellCheck={false}
-                        className={`${fieldBase} w-2/5 min-w-0 font-mono`}
-                      />
-                      <input
-                        value={variable.value}
-                        onChange={(event) =>
-                          update({ env: draft.env.map((each, i) => (i === index ? { ...each, value: event.target.value } : each)) })
-                        }
-                        placeholder={variable.saved ? "•••••••• saved" : "Value"}
-                        type="password"
-                        autoComplete="off"
-                        className={`${fieldBase} min-w-0 flex-1 font-mono`}
-                      />
-                      <button
-                        type="button"
-                        title="Remove variable"
-                        onClick={() => update({ env: draft.env.filter((_, i) => i !== index) })}
-                        className="shrink-0 rounded-lg px-2 text-zinc-500 hover:text-red-400"
-                      >
-                        <X className="size-4" />
-                      </button>
-                    </div>
-                  ))}
-                  <button
-                    type="button"
-                    onClick={() => update({ env: [...draft.env, { name: "", value: "", saved: false }] })}
-                    className="flex items-center gap-1.5 text-sm text-zinc-400 hover:text-zinc-100"
-                  >
-                    <Plus className="size-4" /> Add variable
-                  </button>
-                </div>
+                <SecretRows
+                  rows={draft.env}
+                  onChange={(env) => update({ env })}
+                  namePlaceholder="API_KEY"
+                  valuePlaceholder="Value"
+                  autoCapitalize="characters"
+                  removeLabel="Remove variable"
+                  addLabel="Add variable"
+                />
               </Field>
             </>
           )}
 
           {draft.kind === "remote" && (
             <>
-              <Field label="Authentication" hint={AUTH_HINT[draft.auth]}>
+              <Field as="div" label="Authentication" info={AUTH_HINT[draft.auth]}>
                 <div className="grid grid-cols-3 gap-1 rounded-lg border border-zinc-800 bg-zinc-950 p-1">
                   {(["none", "headers", "oauth"] as const).map((auth) => {
                     const Icon = AUTH_ICON[auth]
@@ -328,44 +327,16 @@ function McpEditor() {
               </Field>
 
               {draft.auth === "headers" && (
-                <Field label="Headers" hint="Values are encrypted and never shown again; leave a saved value empty to keep it.">
-                  <div className="space-y-2">
-                    {draft.headers.map((header, index) => (
-                      <div key={index} className="flex gap-2">
-                        <input
-                          value={header.name}
-                          onChange={(event) => setHeader(index, { name: event.target.value, saved: false })}
-                          placeholder="Authorization"
-                          autoCapitalize="off"
-                          spellCheck={false}
-                          className={`${fieldBase} w-2/5 min-w-0 font-mono`}
-                        />
-                        <input
-                          value={header.value}
-                          onChange={(event) => setHeader(index, { value: event.target.value })}
-                          placeholder={header.saved ? "•••••••• saved" : placeholder}
-                          type="password"
-                          autoComplete="off"
-                          className={`${fieldBase} min-w-0 flex-1 font-mono`}
-                        />
-                        <button
-                          type="button"
-                          title="Remove header"
-                          onClick={() => update({ headers: draft.headers.filter((_, i) => i !== index) })}
-                          className="shrink-0 rounded-lg px-2 text-zinc-500 hover:text-red-400"
-                        >
-                          <X className="size-4" />
-                        </button>
-                      </div>
-                    ))}
-                    <button
-                      type="button"
-                      onClick={() => update({ headers: [...draft.headers, { name: "", value: "", saved: false }] })}
-                      className="flex items-center gap-1.5 text-sm text-zinc-400 hover:text-zinc-100"
-                    >
-                      <Plus className="size-4" /> Add header
-                    </button>
-                  </div>
+                <Field as="div" label="Headers" info="Values are encrypted and never shown again; leave a saved value empty to keep it.">
+                  <SecretRows
+                    rows={draft.headers}
+                    onChange={(headers) => update({ headers })}
+                    namePlaceholder="Authorization"
+                    valuePlaceholder={placeholder}
+                    autoCapitalize="off"
+                    removeLabel="Remove header"
+                    addLabel="Add header"
+                  />
                 </Field>
               )}
             </>
@@ -375,8 +346,8 @@ function McpEditor() {
             <details className="group">
               <summary className="cursor-pointer text-sm text-zinc-400 hover:text-zinc-200">Advanced</summary>
               <div className="mt-3">
-                <Field label="Transport" hint="Auto tries Streamable HTTP, then falls back to SSE.">
-                  <select value={draft.transport} onChange={(event) => update({ transport: event.target.value as McpTransport })} className={field}>
+                <Field as="div" label="Transport" info="Auto tries Streamable HTTP, then falls back to SSE.">
+                  <select value={draft.transport} onChange={(event) => update({ transport: event.target.value as McpTransport })} className={inputClass}>
                     <option value="auto">Auto</option>
                     <option value="streamable-http">Streamable HTTP</option>
                     <option value="sse">SSE (legacy)</option>
@@ -387,8 +358,9 @@ function McpEditor() {
           )}
 
           <Field
+            as="div"
             label="Tool approval"
-            hint="Auto-allow runs tools immediately. Ask before writes pauses for your confirmation on tools that modify state. Always ask confirms every call."
+            info="Auto-allow runs tools immediately. Ask before writes pauses for your confirmation on tools that modify state. Always ask confirms every call."
           >
             <div className="grid grid-cols-3 gap-1 rounded-lg border border-zinc-800 bg-zinc-950 p-1">
               {(["auto", "writes", "always"] as const satisfies readonly McpApproval[]).map((policy) => (

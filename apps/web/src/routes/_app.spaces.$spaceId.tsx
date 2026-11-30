@@ -4,7 +4,7 @@ import { useEffect, useState } from "react"
 import { ask } from "~/client/components/confirm-dialog"
 import { EditorSkeleton } from "~/client/components/skeleton"
 import { SpaceGlyph } from "~/client/components/space-panel"
-import { Field, inputClass } from "~/client/components/ui"
+import { EditorMissing, Field, FormBar, inputClass } from "~/client/components/ui"
 import { useDex } from "~/client/lib/dex"
 import { MAX_SPACE_GOAL, MAX_SPACE_NAME, type SpaceDraft, spaceThreads } from "~/shared/spaces"
 
@@ -34,16 +34,7 @@ function SpaceEditor() {
   }, [state, existing, isNew, draft])
 
   if (!state) return <EditorSkeleton kind="space" />
-  if (!isNew && !existing) {
-    return (
-      <div className="p-8 text-sm text-zinc-500">
-        This space no longer exists.{" "}
-        <Link to="/chat" className="text-emerald-400 hover:underline">
-          Back to chats
-        </Link>
-      </div>
-    )
-  }
+  if (!isNew && !existing) return <EditorMissing what="space" to="/chat" back="chats" />
   if (!draft) return null
 
   const update = (patch: Partial<SpaceDraft>) => {
@@ -129,7 +120,7 @@ function SpaceEditor() {
 
           {error && <p className="text-sm text-red-400">{error}</p>}
 
-          <div className="sticky bottom-0 z-10 -mx-4 flex flex-wrap items-center gap-2 border-t border-zinc-900 bg-zinc-950/90 px-4 py-3 backdrop-blur">
+          <FormBar>
             <button
               type="submit"
               disabled={saving || !draft.name.trim()}
@@ -161,7 +152,7 @@ function SpaceEditor() {
                 </button>
               </>
             )}
-          </div>
+          </FormBar>
         </form>
       </div>
     </div>

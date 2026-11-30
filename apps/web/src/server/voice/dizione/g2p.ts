@@ -26,8 +26,13 @@ async function inflateRaw(data: Uint8Array): Promise<Uint8Array> {
   return new Uint8Array(buffer)
 }
 
-/** The arrays of an .npz file (a zip of .npy files, stored or deflated). */
-export async function readNpz(bytes: Uint8Array): Promise<Map<string, Tensor>> {
+interface NpzEntry {
+  readonly name: string
+  readonly method: number
+  readonly file: Uint8Array
+}
+
+function parseNpzEntries(bytes: Uint8Array): NpzEntry[] {
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
   let directory = -1
   for (let k = bytes.length - 22; k >= Math.max(0, bytes.length - 65_557); k--) {
@@ -39,7 +44,7 @@ export async function readNpz(bytes: Uint8Array): Promise<Map<string, Tensor>> {
   if (directory < 0) throw new Error("g2p.npz is not a zip file")
   const count = view.getUint16(directory + 10, true)
   let offset = view.getUint32(directory + 16, true)
-  const entries: { name: string; method: number; file: Uint8Array }[] = []
+  const entries: NpzEntry[] = []
   for (let n = 0; n < count; n++) {
     const method = view.getUint16(offset + 10, true)
     let size = view.getUint32(offset + 20, true)
@@ -72,6 +77,28 @@ export async function readNpz(bytes: Uint8Array): Promise<Map<string, Tensor>> {
     if (method !== 0 && method !== 8) throw new Error(`g2p.npz: unsupported compression ${method}`)
     entries.push({ name, method, file: bytes.subarray(start, start + size) })
   }
+  return entries
+}
+
+/** True when `bytes` is a stored-only `.npz` archive (all entries `method === 0`, readable synchronously). */
+export function isStoredNpz(bytes: Uint8Array): boolean {
+  return parseNpzEntries(bytes).every((entry) => entry.method === 0)
+}
+
+/** Synchronously reads a stored-only `.npz` archive (throws if any entry is deflated). */
+export function readNpzSync(bytes: Uint8Array): Map<string, Tensor> {
+  const entries = parseNpzEntries(bytes)
+  const out = new Map<string, Tensor>()
+  for (const { name, method, file } of entries) {
+    if (method !== 0) throw new Error(`g2p.npz: entry ${name} is deflated; use readNpz()`)
+    out.set(name.replace(/\.npy$/, ""), readNpy(file, name))
+  }
+  return out
+}
+
+/** The arrays of an .npz file (a zip of .npy files, stored or deflated). */
+export async function readNpz(bytes: Uint8Array): Promise<Map<string, Tensor>> {
+  const entries = parseNpzEntries(bytes)
   const tensors = await Promise.all(
     entries.map(async ({ name, method, file }) => {
       const inflated = method === 8 ? await inflateRaw(file) : file

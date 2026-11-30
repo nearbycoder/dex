@@ -3,34 +3,10 @@ import { Check, Copy, KeyRound, LoaderCircle, Pause, Play, RefreshCw, Send, Tras
 import { useEffect, useState } from "react"
 import { toast } from "sonner"
 import { ask } from "~/client/components/confirm-dialog"
-import { Section } from "~/client/components/ui"
+import { CopyField, Section } from "~/client/components/ui"
 import { useDex } from "~/client/lib/dex"
 import { timeAgo } from "~/client/lib/format"
 import type { CreatedWebhook, WebhookInfo, WebhookTarget } from "~/shared/webhooks"
-
-function CopyLine({ label, value, secret = false }: { label: string; value: string; secret?: boolean }) {
-  const [copied, setCopied] = useState(false)
-  return (
-    <div className="min-w-0">
-      <div className="mb-1 text-xs text-zinc-500">{label}</div>
-      <div className="flex min-w-0 items-center gap-2 rounded-lg border border-zinc-800 bg-zinc-950 py-1.5 pr-1.5 pl-3">
-        <code className={`min-w-0 flex-1 truncate font-mono text-xs ${secret ? "text-amber-200" : "text-zinc-200"}`}>{value}</code>
-        <button
-          type="button"
-          onClick={() => {
-            void navigator.clipboard.writeText(value).then(() => {
-              setCopied(true)
-              setTimeout(() => setCopied(false), 1_500)
-            })
-          }}
-          className="flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-xs text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
-        >
-          {copied ? <Check className="size-3.5 text-emerald-400" /> : <Copy className="size-3.5" />} {copied ? "Copied" : "Copy"}
-        </button>
-      </div>
-    </div>
-  )
-}
 
 export function WebhooksSection({ origin }: { origin: string }) {
   const { state, stub } = useDex()
@@ -127,9 +103,9 @@ export function WebhooksSection({ origin }: { origin: string }) {
             <p className="flex items-center gap-2 text-sm text-amber-200">
               <KeyRound className="size-4" /> Copy this signing secret now. It won't be shown again.
             </p>
-            <CopyLine label={`${created.webhook.name} · Endpoint URL`} value={createdUrl} />
-            <CopyLine label="Signing secret (HMAC-SHA256 or Bearer)" value={created.secret} secret />
-            <CopyLine label="Quick test (curl)" value={curlExample} secret />
+            <CopyField label={`${created.webhook.name} · Endpoint URL`} value={createdUrl} />
+            <CopyField label="Signing secret (HMAC-SHA256 or Bearer)" value={created.secret} secret />
+            <CopyField label="Quick test (curl)" value={curlExample} secret />
             <button type="button" onClick={() => setCreated(null)} className="text-xs text-zinc-400 hover:text-zinc-100">
               Done
             </button>

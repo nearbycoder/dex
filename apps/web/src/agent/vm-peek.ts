@@ -1,3 +1,5 @@
+import { shellQuote, VM_SENSITIVE_PY } from "./vm-files.ts"
+
 /**
  * Read-only views of a chat's VM for live UIs (and the app_vm_peek operation): a folder, the end of a file, listening
  * ports, the busiest processes, and a repo's git status. Each is one fixed command whose output is parsed here, so
@@ -10,14 +12,12 @@ export const VM_PEEK_VIEWS: ReadonlyArray<VmPeekView> = ["files", "file", "ports
 
 const MAX_FILE_CHARS = 64_000
 
-const quote = (text: string) => `'${text.replace(/'/g, `'\\''`)}'`
-
 /** A path for the shell: `~/…` stays relative to the home folder, everything else is single-quoted. */
 const shellPath = (path: string) => {
   if (!path || path.length > 4096 || path.includes("\0")) throw new Error("Invalid path")
   if (path === "~") return `"$HOME"`
-  if (path.startsWith("~/")) return `"$HOME"/${quote(path.slice(2))}`
-  return quote(path)
+  if (path.startsWith("~/")) return `"$HOME"/${shellQuote(path.slice(2))}`
+  return shellQuote(path)
 }
 
 /**
@@ -28,19 +28,7 @@ const PEEK_PY = String.raw`
 import os, sys, stat, collections
 view, raw, lines = sys.argv[1], sys.argv[2], max(1, min(int(sys.argv[3]), 2000))
 path = os.path.abspath(os.path.expanduser(raw))
-def sensitive(p):
-    real = os.path.realpath(p)
-    parts = real.split(os.sep)
-    names = {os.path.basename(p), os.path.basename(real)}
-    secret_names = {'.netrc', '.npmrc', '.pypirc', '.git-credentials', 'credentials', 'credentials.json', 'application_default_credentials.json', 'id_rsa', 'id_ed25519', 'id_ecdsa', 'id_dsa', '.dex-gh-token'}
-    if any(x in ('.ssh', '.gnupg', '.aws', '.azure', '.kube') or x == '.env' or x.startswith('.env.') or x.startswith('.dex-env-') for x in parts): return True
-    if '.config' in parts and any(x in ('gh', 'gcloud', 'dex') for x in parts): return True
-    if names & secret_names: return True
-    if '.git' in parts and (names & {'config', 'credentials'}): return True
-    if real.startswith('/home/user/mcp/') or real == '/home/user/mcp' or real.startswith('/var/lib/dex-mcp/') or real == '/var/lib/dex-mcp': return True
-    if real.startswith('/tmp/.dex-') or (real.startswith('/tmp/dex-browse-') and real.endswith('.js')): return True
-    return False
-if view == 'files':
+` + VM_SENSITIVE_PY + "\n" + String.raw`if view == 'files':
     try:
         with os.scandir(path) as it:
             names = sorted((e.name for e in it))[:500]
@@ -82,7 +70,7 @@ export const peekCommand = (view: VmPeekView, path: string, lines: number) => {
   switch (view) {
     case "files":
     case "file":
-      return `python3 -c ${quote(PEEK_PY)} ${quote(view)} ${quote(path)} ${clampedLines}`
+      return `python3 -c ${shellQuote(PEEK_PY)} ${shellQuote(view)} ${shellQuote(path)} ${clampedLines}`
     case "ports":
       return `ss -ltnpH 2>/dev/null`
     case "processes":

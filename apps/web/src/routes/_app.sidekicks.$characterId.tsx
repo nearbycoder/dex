@@ -1,14 +1,15 @@
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router"
-import { ArrowLeft, Check, LoaderCircle, MessageCircle, Plug, RotateCcw, Square, Trash2, Volume2 } from "lucide-react"
-import { type ReactNode, useEffect, useRef, useState } from "react"
+import { ArrowLeft, Check, LoaderCircle, MessageCircle, RotateCcw, Square, Trash2, Volume2 } from "lucide-react"
+import { useEffect, useRef, useState } from "react"
 import { CharacterAvatar } from "~/client/components/agent-avatar"
 import { materialImageDataUrl } from "~/client/components/sidekick-face"
 import { SidekickLookPicker } from "~/client/components/sidekick-look-picker"
 import { lookMaterial, randomLook } from "~/shared/sidekick-look"
 import { InfoTip } from "~/client/components/info-tip"
-import { McpStatusDot } from "~/client/components/mcp-picker"
+import { McpServerChips } from "~/client/components/mcp-picker"
 import { ModelPicker } from "~/client/components/model-picker"
 import { EditorSkeleton } from "~/client/components/skeleton"
+import { EditorMissing, Field, FormBar, inputClass, useDraftEditor } from "~/client/components/ui"
 import { useDex } from "~/client/lib/dex"
 import { timeAgo } from "~/client/lib/format"
 import { CHARACTER_TEMPLATES, type CharacterDraft, characterMemoryPath, NOTIFY_LABELS, NOTIFY_LEVELS } from "~/shared/characters"
@@ -33,22 +34,6 @@ const blank = (model: string, thinking: CharacterDraft["thinking"]): CharacterDr
   thinking,
   mcpServers: []
 })
-
-
-const field = "w-full rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-base text-zinc-100 placeholder:text-zinc-600 focus:border-emerald-600 focus:outline-none md:text-sm"
-
-function Field({ label, hint, children, as = "label" }: { label: string; hint?: string; children: ReactNode; as?: "label" | "div" }) {
-  const Tag = as
-  return (
-    <Tag className="block">
-      <span className="flex items-center gap-1 text-sm font-medium text-zinc-200">
-        {label}
-        {hint && <InfoTip>{hint}</InfoTip>}
-      </span>
-      <div className="mt-2">{children}</div>
-    </Tag>
-  )
-}
 
 /** A picture as a small square data: URL (center-cropped), under the 48 KB a character's picture may be. */
 async function avatarDataUrl(file: File): Promise<string> {
@@ -81,56 +66,28 @@ function CharacterEditor() {
   const navigate = useNavigate()
   const isNew = characterId === "new"
   const existing = state?.characters.find((character) => character.id === characterId)
-  const [draft, setDraft] = useState<CharacterDraft | null>(null)
   const [template, setTemplate] = useState<string | null>(null)
-  const [saving, setSaving] = useState(false)
-  const [saved, setSaved] = useState(false)
-  const [error, setError] = useState<string | null>(null)
   const pictureInput = useRef<HTMLInputElement>(null)
-
-  useEffect(() => {
-    if (draft || !state) return
-    if (isNew) setDraft(blank(state.settings.defaultModel ?? DEFAULT_MODEL_ID, state.settings.defaultThinking ?? DEFAULT_THINKING))
-    else if (existing) setDraft({ ...existing })
-  }, [state, existing, isNew, draft])
-
-  if (!state) return <EditorSkeleton kind="character" />
-  if (!isNew && !existing) {
-    return (
-      <div className="p-8 text-sm text-zinc-500">
-        This sidekick no longer exists.{" "}
-        <Link to="/sidekicks" className="text-emerald-400 hover:underline">
-          Back to sidekicks
-        </Link>
-      </div>
-    )
-  }
-  if (!draft) return null
-
-  const update = (patch: Partial<CharacterDraft>) => {
-    setDraft({ ...draft, ...patch })
-    setSaved(false)
-  }
-
-  const save = async () => {
-    setSaving(true)
-    setError(null)
-    try {
+  const { draft, setDraft, update, save, saving, saved, error, setError } = useDraftEditor<CharacterDraft>({
+    ready: Boolean(state),
+    isNew,
+    existing,
+    createBlank: () => blank(state!.settings.defaultModel ?? DEFAULT_MODEL_ID, state!.settings.defaultThinking ?? DEFAULT_THINKING),
+    onSave: async (next) => {
       // A flat look's picture is drawn by the agent; fluffy and glass are rendered here (WebGL2) so notifications, widgets, and older apps show them too.
-      const image = draft.look ? (lookMaterial(draft.look) !== "flat" ? await materialImageDataUrl(draft.look) : null) : draft.image
+      const image = next.look ? (lookMaterial(next.look) !== "flat" ? await materialImageDataUrl(next.look) : null) : next.image
       // A new one keeps the voice shown here (with none chosen, it would otherwise come from the id they're given).
-      const voice = isNew && !draft.voice ? voiceOf({ id: draft.name, voice: null }) : draft.voice
-      const result = await stub.saveCharacter({ ...draft, image, voice })
-      setDraft({ ...result })
-      setSaved(true)
+      const voice = isNew && !next.voice ? voiceOf({ id: next.name, voice: null }) : next.voice
+      const result = await stub.saveCharacter({ ...next, image, voice })
       // A new character: straight to saying hi.
       if (isNew) await navigate({ to: "/chat/$sessionId", params: { sessionId: result.sessionId } })
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause))
-    } finally {
-      setSaving(false)
+      return result
     }
-  }
+  })
+
+  if (!state) return <EditorSkeleton kind="character" />
+  if (!isNew && !existing) return <EditorMissing what="sidekick" to="/sidekicks" back="sidekicks" />
+  if (!draft) return null
 
   const pickPicture = async (file: File | undefined) => {
     if (!file) return
@@ -167,7 +124,7 @@ function CharacterEditor() {
           }}
         >
           {isNew && (
-            <Field as="div" label="Start from" hint="Fills in everything below; change any of it.">
+            <Field as="div" label="Start from" info="Fills in everything below; change any of it.">
               <div className="flex flex-wrap gap-2">
                 {CHARACTER_TEMPLATES.map(({ key, ...preset }) => (
                   <button
@@ -205,20 +162,20 @@ function CharacterEditor() {
 
           <div className="grid gap-4 sm:grid-cols-2">
             <Field label="Name">
-              <input value={draft.name} onChange={(event) => update({ name: event.target.value })} placeholder="Muse" maxLength={40} className={field} required />
+              <input value={draft.name} onChange={(event) => update({ name: event.target.value })} placeholder="Muse" maxLength={40} className={inputClass} required />
             </Field>
-            <Field label="Tagline" hint="One line under their name in the sidebar.">
+            <Field label="Tagline" info="One line under their name in the sidebar.">
               <input
                 value={draft.tagline}
                 onChange={(event) => update({ tagline: event.target.value })}
                 placeholder="Your creative sparring partner"
                 maxLength={120}
-                className={field}
+                className={inputClass}
               />
             </Field>
           </div>
 
-          <Field as="div" label="Look" hint="Pick a ready-made sidekick or make your own; Shuffle rolls a new one.">
+          <Field as="div" label="Look" info="Pick a ready-made sidekick or make your own; Shuffle rolls a new one.">
             <input ref={pictureInput} type="file" accept="image/*" className="hidden" onChange={(event) => void pickPicture(event.target.files?.[0])} />
             <SidekickLookPicker
               look={draft.look ?? null}
@@ -229,38 +186,38 @@ function CharacterEditor() {
             />
           </Field>
 
-          <Field label="Character profile" hint="Who they are: personality, voice, backstory, how they talk to you. They become this instead of Dex.">
+          <Field label="Character profile" info="Who they are: personality, voice, backstory, how they talk to you. They become this instead of Dex.">
             <textarea
               value={draft.persona}
               onChange={(event) => update({ persona: event.target.value })}
               rows={6}
               placeholder="Playful and curious, an artist friend who gets excited about half-formed ideas…"
-              className={`${field} leading-relaxed`}
+              className={`${inputClass} leading-relaxed`}
             />
           </Field>
 
-          <Field label="Prompt" hint="What they do for you, and any rules. Edits apply to the conversation right away.">
+          <Field label="Prompt" info="What they do for you, and any rules. Edits apply to the conversation right away.">
             <textarea
               value={draft.instructions}
               onChange={(event) => update({ instructions: event.target.value })}
               rows={7}
               placeholder="Help me brainstorm and make small prototypes. Remember the projects we've worked on…"
-              className={`${field} leading-relaxed`}
+              className={`${inputClass} leading-relaxed`}
             />
           </Field>
 
-          <Field label="Greeting" hint="Their first words, at the top of the conversation.">
+          <Field label="Greeting" info="Their first words, at the top of the conversation.">
             <textarea
               value={draft.greeting}
               onChange={(event) => update({ greeting: event.target.value })}
               rows={2}
               placeholder="Hey you. What are we making today?"
               maxLength={2_000}
-              className={field}
+              className={inputClass}
             />
           </Field>
 
-          <Field as="div" label="Voice" hint="How they sound on calls. Tap a voice to hear their greeting in it.">
+          <Field as="div" label="Voice" info="How they sound on calls. Tap a voice to hear their greeting in it.">
             <VoicePicker
               voice={voiceOf({ id: existing?.id ?? draft.name, voice: draft.voice })}
               line={draft.greeting || `Hi, I'm ${draft.name || "your sidekick"}.`}
@@ -268,7 +225,7 @@ function CharacterEditor() {
             />
           </Field>
 
-          <Field as="div" label="Notifications" hint="Which of their messages notify you on the devices you turned notifications on for.">
+          <Field as="div" label="Notifications" info="Which of their messages notify you on the devices you turned notifications on for.">
             <div className="grid gap-2 sm:grid-cols-3">
               {NOTIFY_LEVELS.map((level) => {
                 const selected = (draft.notify ?? "all") === level
@@ -299,40 +256,19 @@ function CharacterEditor() {
             )}
           </Field>
 
-          <Field as="div" label="Model and thinking" hint="Changing them moves the conversation to the new model.">
+          <Field as="div" label="Model and thinking" info="Changing them moves the conversation to the new model.">
             <ModelPicker model={draft.model} thinking={draft.thinking} onChange={(value) => update(value)} />
           </Field>
 
           {state.mcp.length > 0 && (
-            <Field as="div" label="MCP servers" hint="Tools from these servers are always on in their conversation.">
-              <div className="flex flex-wrap gap-2">
-                {state.mcp.map((server) => {
-                  const selected = draft.mcpServers?.includes(server.id) ?? false
-                  return (
-                    <button
-                      key={server.id}
-                      type="button"
-                      aria-pressed={selected}
-                      onClick={() =>
-                        update({ mcpServers: selected ? (draft.mcpServers ?? []).filter((id) => id !== server.id) : [...(draft.mcpServers ?? []), server.id] })
-                      }
-                      className={`flex items-center gap-2 rounded-lg border px-3 py-1.5 text-sm ${
-                        selected ? "border-emerald-600/70 bg-emerald-950/40 text-emerald-200" : "border-zinc-800 text-zinc-400 hover:border-zinc-700 hover:text-zinc-200"
-                      }`}
-                    >
-                      {selected ? <Check className="size-3.5" /> : <Plug className="size-3.5" />}
-                      {server.name}
-                      <McpStatusDot status={server.status} />
-                    </button>
-                  )
-                })}
-              </div>
+            <Field as="div" label="MCP servers" info="Tools from these servers are always on in their conversation.">
+              <McpServerChips servers={state.mcp} selected={draft.mcpServers} onChange={(mcpServers) => update({ mcpServers })} />
             </Field>
           )}
 
           {error && <p className="text-sm text-red-400">{error}</p>}
 
-          <div className="sticky bottom-0 z-10 -mx-4 flex flex-wrap items-center gap-2 border-t border-zinc-900 bg-zinc-950/90 px-4 py-3 backdrop-blur">
+          <FormBar>
             <button
               type="submit"
               disabled={saving || !draft.name.trim()}
@@ -363,7 +299,7 @@ function CharacterEditor() {
                 </button>
               </>
             )}
-          </div>
+          </FormBar>
         </form>
 
         {existing && <CharacterMemory key={existing.id} id={existing.id} name={existing.name} />}
@@ -506,7 +442,7 @@ function CharacterMemory({ id, name }: { id: string; name: string }) {
             onChange={(event) => setText(event.target.value)}
             rows={Math.min(16, Math.max(5, text.split("\n").length + 1))}
             placeholder={`Empty so far. ${name} writes here as they get to know you.`}
-            className={`${field} mt-2 font-mono text-[13px] leading-relaxed md:text-xs`}
+            className={`${inputClass} mt-2 font-mono text-[13px] leading-relaxed md:text-xs`}
           />
           <div className="mt-2 flex items-center gap-2">
             <button

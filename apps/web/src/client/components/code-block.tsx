@@ -1,6 +1,7 @@
 import { Check, Copy, Download } from "lucide-react"
-import { lazy, memo, Suspense, useMemo, useState } from "react"
+import { lazy, memo, Suspense, useMemo } from "react"
 import { toast } from "sonner"
+import { downloadText, useCopied } from "./ui"
 
 const MermaidBlock = lazy(() =>
   import.meta.env.SSR
@@ -130,30 +131,14 @@ function tokenize(code: string, lang: string): Token[] {
  * Synchronous tokenization keeps streaming replies flicker-free and strict-CSP compliant.
  */
 export const CodeBlock = memo(function CodeBlock({ code, language }: { code: string; language?: string }) {
-  const [copied, setCopied] = useState(false)
+  const [copied, copyText] = useCopied(1_800)
   const lang = (language ?? "").trim().toLowerCase()
   const tokens = useMemo(() => (code.length <= 24_000 ? tokenize(code, lang) : [{ kind: "plain" as const, text: code }]), [code, lang])
-
-  const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(code)
-      setCopied(true)
-      setTimeout(() => setCopied(false), 1800)
-    } catch {}
-  }
 
   const download = () => {
     const ext = LANG_EXT[lang] ?? "txt"
     const name = ext === "Dockerfile" ? "Dockerfile" : `snippet.${ext}`
-    const blob = new Blob([code], { type: "text/plain;charset=utf-8" })
-    const href = URL.createObjectURL(blob)
-    const link = document.createElement("a")
-    link.href = href
-    link.download = name
-    document.body.appendChild(link)
-    link.click()
-    link.remove()
-    setTimeout(() => URL.revokeObjectURL(href), 1000)
+    downloadText(code, name)
     toast.success(`Downloaded ${name}`)
   }
 
@@ -164,7 +149,7 @@ export const CodeBlock = memo(function CodeBlock({ code, language }: { code: str
         <div className="flex items-center gap-1">
           <button
             type="button"
-            onClick={() => void copy()}
+            onClick={() => void copyText(code)}
             title="Copy code"
             className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
           >

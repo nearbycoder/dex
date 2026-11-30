@@ -10,31 +10,50 @@ import { EYE_INK, lookDefinition, SKINS, type SidekickLook } from "../shared/sid
  */
 
 type Point = [number, number]
-/** A filled outline: its subpaths, as points, and whether it fills even-odd rather than nonzero. */
-type Outline = { readonly polygons: Point[][]; readonly evenOdd: boolean }
+/** A filled outline: its subpaths, flat packed `(x0, y0, y1, slope, winding)` edges in 0..100 coordinates, and fill rule. */
+type Outline = { readonly polygons: Point[][]; readonly evenOdd: boolean; readonly flat: Float64Array }
+
+function packOutline(polygons: Point[][], evenOdd: boolean): Outline {
+  let count = 0
+  for (const poly of polygons) for (let k = 0, n = poly.length; k < n; k++) if (poly[k]![1] !== poly[(k + 1) % n]![1]) count++
+  const flat = new Float64Array(count * 5)
+  let at = 0
+  for (const poly of polygons) {
+    for (let k = 0, n = poly.length; k < n; k++) {
+      const [ax, ay] = poly[k]!
+      const [bx, by] = poly[(k + 1) % n]!
+      if (ay === by) continue
+      const down = ay < by
+      const x0 = down ? ax : bx, y0 = down ? ay : by, x1 = down ? bx : ax, y1 = down ? by : ay
+      flat[at++] = x0; flat[at++] = y0; flat[at++] = y1; flat[at++] = (x1 - x0) / (y1 - y0); flat[at++] = down ? 1 : -1
+    }
+  }
+  return { polygons, evenOdd, flat }
+}
+
+const NUM_RE = /[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?/y
 
 /** SVG path data (every command, absolute and relative) flattened to polygons, `steps(length)` points per curve. */
 export function flattenPath(d: string, steps: (length: number) => number = (length) => Math.min(48, Math.max(4, Math.ceil(length / 2)))): Point[][] {
   const polygons: Point[][] = []
   let current: Point[] = []
-  let i = 0
-  let x = 0
-  let y = 0
-  let startX = 0
-  let startY = 0
-  // The previous curve's second control point, for S and T.
+  const len = d.length
+  let i = 0, x = 0, y = 0, startX = 0, startY = 0
   let control: Point | null = null
-  let command = ""
-  // The command before this one: S and T reflect its control point only after a curve of their kind.
-  let lastCommand = ""
+  let command = "", lastCommand = ""
   const space = () => {
-    while (i < d.length && /[\s,]/.test(d[i]!)) i++
+    while (i < len) {
+      const c = d.charCodeAt(i)
+      if (c === 32 || c === 44 || (c >= 9 && c <= 13)) i++
+      else break
+    }
   }
-  const number = () => {
+  const num = () => {
     space()
-    const match = /^[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?/.exec(d.slice(i, i + 40))
+    NUM_RE.lastIndex = i
+    const match = NUM_RE.exec(d)
     if (!match) throw new Error(`Bad path data near "${d.slice(i, i + 12)}"`)
-    i += match[0].length
+    i = NUM_RE.lastIndex
     return Number(match[0])
   }
   const flag = () => {
@@ -50,55 +69,35 @@ export function flattenPath(d: string, steps: (length: number) => number = (leng
   const lineTo = (nx: number, ny: number) => {
     if (!current.length) current.push([x, y])
     current.push([nx, ny])
-    x = nx
-    y = ny
+    x = nx; y = ny
   }
   const cubic = (x1: number, y1: number, x2: number, y2: number, nx: number, ny: number) => {
     const n = steps(Math.hypot(x1 - x, y1 - y) + Math.hypot(x2 - x1, y2 - y1) + Math.hypot(nx - x2, ny - y2))
-    const [ox, oy] = [x, y]
-    if (!current.length) current.push([x, y])
+    const ox = x, oy = y
+    if (!current.length) current.push([ox, oy])
     for (let k = 1; k <= n; k++) {
-      const t = k / n
-      const u = 1 - t
-      current.push([
-        u * u * u * ox + 3 * u * u * t * x1 + 3 * u * t * t * x2 + t * t * t * nx,
-        u * u * u * oy + 3 * u * u * t * y1 + 3 * u * t * t * y2 + t * t * t * ny
-      ])
+      const t = k / n, u = 1 - t, u2 = u * u, t2 = t * t
+      current.push([u2 * u * ox + 3 * u2 * t * x1 + 3 * u * t2 * x2 + t2 * t * nx, u2 * u * oy + 3 * u2 * t * y1 + 3 * u * t2 * y2 + t2 * t * ny])
     }
-    x = nx
-    y = ny
-    control = [x2, y2]
+    x = nx; y = ny; control = [x2, y2]
   }
   const quadratic = (x1: number, y1: number, nx: number, ny: number) => {
-    const [ox, oy] = [x, y]
-    cubic(ox + (2 / 3) * (x1 - ox), oy + (2 / 3) * (y1 - oy), nx + (2 / 3) * (x1 - nx), ny + (2 / 3) * (y1 - ny), nx, ny)
+    cubic(x + (2 / 3) * (x1 - x), y + (2 / 3) * (y1 - y), nx + (2 / 3) * (x1 - nx), ny + (2 / 3) * (y1 - ny), nx, ny)
     control = [x1, y1]
   }
   // SVG's elliptical arc, from its endpoint form (SVG 1.1 implementation notes, F.6.5).
   const arc = (rx: number, ry: number, rotation: number, large: boolean, sweep: boolean, nx: number, ny: number) => {
-    rx = Math.abs(rx)
-    ry = Math.abs(ry)
+    rx = Math.abs(rx); ry = Math.abs(ry)
     if (!rx || !ry || (nx === x && ny === y)) return lineTo(nx, ny)
-    const phi = (rotation * Math.PI) / 180
-    const cos = Math.cos(phi)
-    const sin = Math.sin(phi)
-    const dx = (x - nx) / 2
-    const dy = (y - ny) / 2
-    const x1 = cos * dx + sin * dy
-    const y1 = -sin * dx + cos * dy
+    const phi = (rotation * Math.PI) / 180, cos = Math.cos(phi), sin = Math.sin(phi)
+    const dx = (x - nx) / 2, dy = (y - ny) / 2
+    const x1 = cos * dx + sin * dy, y1 = -sin * dx + cos * dy
     const scale = (x1 * x1) / (rx * rx) + (y1 * y1) / (ry * ry)
-    if (scale > 1) {
-      rx *= Math.sqrt(scale)
-      ry *= Math.sqrt(scale)
-    }
-    const sign = large === sweep ? -1 : 1
+    if (scale > 1) { const root = Math.sqrt(scale); rx *= root; ry *= root }
     const denom = rx * rx * y1 * y1 + ry * ry * x1 * x1
-    const numerator = rx * rx * ry * ry - denom
-    const factor = denom > 0 ? sign * Math.sqrt(Math.max(0, numerator / denom)) : 0
-    const cx1 = (factor * rx * y1) / ry
-    const cy1 = (-factor * ry * x1) / rx
-    const cx = cos * cx1 - sin * cy1 + (x + nx) / 2
-    const cy = sin * cx1 + cos * cy1 + (y + ny) / 2
+    const factor = denom > 0 ? (large === sweep ? -1 : 1) * Math.sqrt(Math.max(0, (rx * rx * ry * ry - denom) / denom)) : 0
+    const cx1 = (factor * rx * y1) / ry, cy1 = (-factor * ry * x1) / rx
+    const cx = cos * cx1 - sin * cy1 + (x + nx) / 2, cy = sin * cx1 + cos * cy1 + (y + ny) / 2
     const angle = (ux: number, uy: number, vx: number, vy: number) => Math.atan2(ux * vy - uy * vx, ux * vx + uy * vy)
     const start = angle(1, 0, (x1 - cx1) / rx, (y1 - cy1) / ry)
     let delta = angle((x1 - cx1) / rx, (y1 - cy1) / ry, (-x1 - cx1) / rx, (-y1 - cy1) / ry)
@@ -107,89 +106,45 @@ export function flattenPath(d: string, steps: (length: number) => number = (leng
     const n = steps(Math.abs(delta) * Math.max(rx, ry))
     if (!current.length) current.push([x, y])
     for (let k = 1; k <= n; k++) {
-      const theta = start + (delta * k) / n
-      const ex = rx * Math.cos(theta)
-      const ey = ry * Math.sin(theta)
+      const theta = start + (delta * k) / n, ex = rx * Math.cos(theta), ey = ry * Math.sin(theta)
       current.push(k === n ? [nx, ny] : [cos * ex - sin * ey + cx, sin * ex + cos * ey + cy])
     }
-    x = nx
-    y = ny
+    x = nx; y = ny
   }
 
   for (;;) {
     space()
-    if (i >= d.length) break
-    if (/[a-zA-Z]/.test(d[i]!)) command = d[i++]!
+    if (i >= len) break
+    const code = d.charCodeAt(i)
+    if ((code >= 65 && code <= 90) || (code >= 97 && code <= 122)) command = d[i++]!
     else if (!command) throw new Error("Path data must start with a command")
-    const relative = command === command.toLowerCase()
-    const ox = relative ? x : 0
-    const oy = relative ? y : 0
-    const previous = control
+    const cmdCode = command.charCodeAt(0)
+    const rel = cmdCode >= 97
+    const ox = rel ? x : 0, oy = rel ? y : 0
+    const prev = control
     control = null
-    switch (command.toUpperCase()) {
-      case "M": {
-        finish()
-        const nx = ox + number()
-        const ny = oy + number()
-        x = startX = nx
-        y = startY = ny
-        current = [[x, y]]
-        // Further pairs after a move are lines.
-        command = relative ? "l" : "L"
+    switch (rel ? cmdCode - 32 : cmdCode) {
+      case 77: // M
+        finish(); x = startX = ox + num(); y = startY = oy + num(); current = [[x, y]]; command = rel ? "l" : "L"; break
+      case 76: lineTo(ox + num(), oy + num()); break // L
+      case 72: lineTo(ox + num(), y); break // H
+      case 86: lineTo(x, oy + num()); break // V
+      case 67: cubic(ox + num(), oy + num(), ox + num(), oy + num(), ox + num(), oy + num()); break // C
+      case 83: { // S
+        const x2 = ox + num(), y2 = oy + num(), nx = ox + num(), ny = oy + num()
+        const reflect = prev && "CcSs".includes(lastCommand)
+        cubic(reflect ? 2 * x - prev[0] : x, reflect ? 2 * y - prev[1] : y, x2, y2, nx, ny)
         break
       }
-      case "L": {
-        const nx = ox + number()
-        lineTo(nx, oy + number())
+      case 81: quadratic(ox + num(), oy + num(), ox + num(), oy + num()); break // Q
+      case 84: { // T
+        const reflect = prev && "QqTt".includes(lastCommand)
+        quadratic(reflect ? 2 * x - prev[0] : x, reflect ? 2 * y - prev[1] : y, ox + num(), oy + num())
         break
       }
-      case "H":
-        lineTo(ox + number(), y)
-        break
-      case "V":
-        lineTo(x, oy + number())
-        break
-      case "C": {
-        const values = [number(), number(), number(), number(), number(), number()]
-        cubic(ox + values[0]!, oy + values[1]!, ox + values[2]!, oy + values[3]!, ox + values[4]!, oy + values[5]!)
-        break
-      }
-      case "S": {
-        const values = [number(), number(), number(), number()]
-        const [rx, ry] = previous && /[CS]/i.test(lastCommand) ? [2 * x - previous[0], 2 * y - previous[1]] : [x, y]
-        cubic(rx, ry, ox + values[0]!, oy + values[1]!, ox + values[2]!, oy + values[3]!)
-        break
-      }
-      case "Q": {
-        const values = [number(), number(), number(), number()]
-        quadratic(ox + values[0]!, oy + values[1]!, ox + values[2]!, oy + values[3]!)
-        break
-      }
-      case "T": {
-        const [qx, qy] = previous && /[QT]/i.test(lastCommand) ? [2 * x - previous[0], 2 * y - previous[1]] : [x, y]
-        const nx = ox + number()
-        quadratic(qx, qy, nx, oy + number())
-        break
-      }
-      case "A": {
-        const rx = number()
-        const ry = number()
-        const rotation = number()
-        const large = flag()
-        const sweep = flag()
-        const nx = ox + number()
-        arc(rx, ry, rotation, large, sweep, nx, oy + number())
-        break
-      }
-      case "Z":
-        finish()
-        x = startX
-        y = startY
-        // Close-path takes no trailing coordinates; clear command so trailing junk throws instead of looping forever.
-        command = ""
-        break
-      default:
-        throw new Error(`Unknown path command "${command}"`)
+      case 65: arc(num(), num(), num(), flag(), flag(), ox + num(), oy + num()); break // A
+      case 90: finish(); x = startX; y = startY; command = ""; break // Z
+      default: throw new Error(`Unknown path command "${command}"`)
     }
     lastCommand = command
   }
@@ -198,13 +153,10 @@ export function flattenPath(d: string, steps: (length: number) => number = (leng
 }
 
 /** `inner` then `outer`, as nested SVG transforms apply them. */
-const compose = (outer: Matrix, inner: Matrix): Matrix => [
-  outer[0] * inner[0] + outer[2] * inner[1],
-  outer[1] * inner[0] + outer[3] * inner[1],
-  outer[0] * inner[2] + outer[2] * inner[3],
-  outer[1] * inner[2] + outer[3] * inner[3],
-  outer[0] * inner[4] + outer[2] * inner[5] + outer[4],
-  outer[1] * inner[4] + outer[3] * inner[5] + outer[5]
+const compose = (o: Matrix, i: Matrix): Matrix => [
+  o[0] * i[0] + o[2] * i[1], o[1] * i[0] + o[3] * i[1],
+  o[0] * i[2] + o[2] * i[3], o[1] * i[2] + o[3] * i[3],
+  o[0] * i[4] + o[2] * i[5] + o[4], o[1] * i[4] + o[3] * i[5] + o[5]
 ]
 const apply = (m: Matrix, [x, y]: Point): Point => [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]]
 
@@ -213,17 +165,16 @@ const pill = (x: number, y: number, width: number, height: number, radius: numbe
   const r = Math.min(radius, width / 2, height / 2)
   const points: Point[] = []
   const corners: Array<[number, number, number]> = [
-    [x + width - r, y + r, -Math.PI / 2],
-    [x + width - r, y + height - r, 0],
-    [x + r, y + height - r, Math.PI / 2],
-    [x + r, y + r, Math.PI]
+    [x + width - r, y + r, -Math.PI / 2], [x + width - r, y + height - r, 0],
+    [x + r, y + height - r, Math.PI / 2], [x + r, y + r, Math.PI]
   ]
   for (const [cx, cy, from] of corners) for (let k = 0; k <= 8; k++) points.push([cx + r * Math.cos(from + (k * Math.PI) / 16), cy + r * Math.sin(from + (k * Math.PI) / 16)])
   return points
 }
 
-/** The face at rest as outlines in its 0 0 100 100 box: the body's, then the eyes'. */
-export function faceOutlines(look: Pick<SidekickLook, "shape" | "custom">): { body: Outline[]; eyes: Outline[] } {
+const BUILTIN_OUTLINES = new Map<string, { readonly body: Outline[]; readonly eyes: Outline[] }>()
+
+function computeFaceOutlines(look: Pick<SidekickLook, "shape" | "custom">): { body: Outline[]; eyes: Outline[] } {
   const frame = avatarFrame(lookDefinition(look), { reducedMotion: true })
   const paths = new Map(frame.paths.map((path) => [path.id, { polygons: flattenPath(path.d), evenOdd: path.evenOdd }]))
   const body: Outline[] = []
@@ -232,56 +183,142 @@ export function faceOutlines(look: Pick<SidekickLook, "shape" | "custom">): { bo
     const matrix = compose(frame.root, shape.matrix)
     if (shape.kind === "slice") {
       const path = paths.get(shape.path)
-      if (path) body.push({ polygons: path.polygons.map((polygon) => polygon.map((point) => apply(matrix, point))), evenOdd: path.evenOdd })
+      if (path) body.push(packOutline(path.polygons.map((polygon) => polygon.map((point) => apply(matrix, point))), path.evenOdd))
     } else if (shape.kind === "eye") {
       const mark = shape.mark
       const polygons = mark.shape === "pill" ? [pill(mark.x, mark.y, mark.width, mark.height, mark.radius)] : mark.shape === "path" ? flattenPath(mark.d) : []
-      eyes.push({ polygons: polygons.map((polygon) => polygon.map((point) => apply(matrix, point))), evenOdd: false })
+      eyes.push(packOutline(polygons.map((polygon) => polygon.map((point) => apply(matrix, point))), false))
     }
   }
   return { body, eyes }
 }
 
-const SAMPLES = 4
+/** The face at rest as outlines in its 0 0 100 100 box: the body's, then the eyes'. */
+export function faceOutlines(look: Pick<SidekickLook, "shape" | "custom">): { body: Outline[]; eyes: Outline[] } {
+  if (look.shape === "custom") return computeFaceOutlines(look)
+  let cached = BUILTIN_OUTLINES.get(look.shape)
+  if (!cached) BUILTIN_OUTLINES.set(look.shape, (cached = computeFaceOutlines(look)))
+  return cached
+}
 
-/** Marks the samples `outline` covers in `mask` (a side × side grid of samples over the 0 0 100 100 box). */
-function fill(mask: Uint8Array, side: number, outline: Outline) {
-  const scale = side / 100
-  const edges: Array<[number, number, number, number, number]> = []
-  let top = Infinity
-  let bottom = -Infinity
-  for (const polygon of outline.polygons) {
-    for (let k = 0; k < polygon.length; k++) {
-      const [ax, ay] = polygon[k]!
-      const [bx, by] = polygon[(k + 1) % polygon.length]!
-      if (ay === by) continue
-      const [x0, y0, x1, y1, winding] = ay < by ? [ax, ay, bx, by, 1] : [bx, by, ax, ay, -1]
-      edges.push([x0 * scale, y0 * scale, x1 * scale, y1 * scale, winding])
-      top = Math.min(top, y0 * scale)
-      bottom = Math.max(bottom, y1 * scale)
-    }
-  }
-  const crossings: Array<[number, number]> = []
-  for (let row = Math.max(0, Math.floor(top)); row < Math.min(side, Math.ceil(bottom)); row++) {
-    const y = row + 0.5
-    crossings.length = 0
-    for (const [x0, y0, x1, y1, winding] of edges) {
-      if (y < y0 || y >= y1) continue
-      crossings.push([x0 + ((y - y0) / (y1 - y0)) * (x1 - x0), winding])
-    }
-    crossings.sort((a, b) => a[0] - b[0])
-    let inside = 0
-    for (let k = 0; k < crossings.length - 1; k++) {
-      inside = outline.evenOdd ? inside ^ 1 : inside + crossings[k]![1]
-      if (!inside) continue
-      const from = Math.max(0, Math.ceil(crossings[k]![0] - 0.5))
-      const to = Math.min(side, Math.ceil(crossings[k + 1]![0] - 0.5))
-      mask.fill(1, row * side + from, row * side + to)
-    }
+const SAMPLES = 4
+const POP4 = new Uint8Array([0, 1, 1, 2, 1, 2, 2, 3, 1, 2, 2, 3, 2, 3, 3, 4])
+const ALPHA16 = new Uint8Array(Array.from({ length: 17 }, (_, total) => Math.round((255 * total) / 16)))
+const LITTLE_ENDIAN = new Uint8Array(new Uint32Array([1]).buffer)[0] === 1
+const rgb = (hex: string) => [1, 3, 5].map((at) => parseInt(hex.slice(at, at + 2), 16)) as [number, number, number]
+const EYE_RGB = rgb(EYE_INK)
+
+// Reusable scratch buffers for bucketed Active Edge Table (AET) rasterization (synchronous, non-reentrant).
+let bucketHead = new Int32Array(0)
+let edgeCurX = new Float64Array(0), edgeSlope = new Float64Array(0)
+let edgeEnd = new Int32Array(0), edgeNext = new Int32Array(0), edgeWind = new Int8Array(0)
+let activeEdges = new Int32Array(64), crossX = new Float64Array(64), crossW = new Int8Array(64)
+let scratchBodyBits = new Uint32Array(0), scratchEyeBits = new Uint32Array(0)
+
+function setSpan(bits: Uint32Array, rowOff: number, from: number, to: number) {
+  const w0 = from >>> 5, w1 = (to - 1) >>> 5
+  const m0 = (~0 << (from & 31)) >>> 0, m1 = (~0 >>> (31 - ((to - 1) & 31))) >>> 0
+  if (w0 === w1) {
+    bits[rowOff + w0] = (bits[rowOff + w0]! | (m0 & m1)) >>> 0
+  } else {
+    bits[rowOff + w0] = (bits[rowOff + w0]! | m0) >>> 0
+    for (let w = w0 + 1; w < w1; w++) bits[rowOff + w] = 0xffffffff
+    bits[rowOff + w1] = (bits[rowOff + w1]! | m1) >>> 0
   }
 }
 
-const rgb = (hex: string) => [1, 3, 5].map((at) => parseInt(hex.slice(at, at + 2), 16)) as [number, number, number]
+/** Marks the samples `outline` covers in 1-bit packed `bits` (`side` × `side` samples, `rowWords` Uint32 per row). */
+function fillBits(bits: Uint32Array, side: number, rowWords: number, outline: Outline) {
+  const flat = outline.flat
+  if (flat.length === 0) return
+  const scale = side / 100
+  const totalEdges = flat.length / 5
+  if (edgeCurX.length < totalEdges) {
+    let cap = Math.max(256, edgeCurX.length)
+    while (cap < totalEdges) cap <<= 1
+    edgeCurX = new Float64Array(cap); edgeSlope = new Float64Array(cap)
+    edgeEnd = new Int32Array(cap); edgeWind = new Int8Array(cap); edgeNext = new Int32Array(cap)
+  }
+  if (bucketHead.length < side) bucketHead = new Int32Array(side)
+
+  let edgeCount = 0, minRow = side, maxRow = 0
+  for (let p = 0; p < flat.length; p += 5) {
+    const y0 = flat[p + 1]! * scale, y1 = flat[p + 2]! * scale
+    const rStart = Math.max(0, Math.ceil(y0 - 0.5))
+    const rEnd = Math.min(side, Math.ceil(y1 - 0.5))
+    if (rStart >= rEnd) continue
+    if (rStart < minRow) minRow = rStart
+    if (rEnd > maxRow) maxRow = rEnd
+    const slope = flat[p + 3]!, id = edgeCount++
+    edgeCurX[id] = flat[p]! * scale + (rStart + 0.5 - y0) * slope
+    edgeSlope[id] = slope; edgeEnd[id] = rEnd; edgeWind[id] = flat[p + 4]!; edgeNext[id] = rStart
+  }
+  if (edgeCount === 0) return
+
+  bucketHead.fill(-1, minRow, maxRow)
+  for (let id = 0; id < edgeCount; id++) {
+    const rStart = edgeNext[id]!
+    edgeNext[id] = bucketHead[rStart]!
+    bucketHead[rStart] = id
+  }
+
+  const evenOdd = outline.evenOdd
+  let activeCount = 0
+  for (let row = minRow; row < maxRow; row++) {
+    let write = 0
+    for (let i = 0; i < activeCount; i++) {
+      const id = activeEdges[i]!
+      if (edgeEnd[id]! > row) { edgeCurX[id] = edgeCurX[id]! + edgeSlope[id]!; activeEdges[write++] = id }
+    }
+    activeCount = write
+    for (let id = bucketHead[row]!; id !== -1; id = edgeNext[id]!) {
+      if (activeCount >= activeEdges.length) {
+        const cap = activeEdges.length << 1
+        const nextActive = new Int32Array(cap)
+        nextActive.set(activeEdges)
+        activeEdges = nextActive; crossX = new Float64Array(cap); crossW = new Int8Array(cap)
+      }
+      activeEdges[activeCount++] = id
+    }
+    if (activeCount < 2) continue
+
+    if (activeCount === 2) {
+      const e0 = activeEdges[0]!, e1 = activeEdges[1]!
+      let x0 = edgeCurX[e0]!, x1 = edgeCurX[e1]!
+      const s0 = edgeSlope[e0]!, s1 = edgeSlope[e1]!
+      const limit = Math.min(edgeEnd[e0]!, edgeEnd[e1]!, maxRow)
+      for (;;) {
+        const lo = x0 <= x1 ? x0 : x1, hi = x0 <= x1 ? x1 : x0
+        const from = Math.max(0, Math.ceil(lo - 0.5))
+        const to = Math.min(side, Math.ceil(hi - 0.5))
+        if (from < to) setSpan(bits, row * rowWords, from, to)
+        if (row + 1 >= limit || bucketHead[row + 1] !== -1) break
+        row++
+        x0 += s0
+        x1 += s1
+      }
+      edgeCurX[e0] = x0
+      edgeCurX[e1] = x1
+      continue
+    }
+
+    for (let i = 0; i < activeCount; i++) {
+      const id = activeEdges[i]!, x = edgeCurX[id]!, w = edgeWind[id]!
+      let j = i
+      while (j > 0 && crossX[j - 1]! > x) { crossX[j] = crossX[j - 1]!; crossW[j] = crossW[j - 1]!; j-- }
+      crossX[j] = x; crossW[j] = w
+    }
+    let inside = 0
+    const rowOff = row * rowWords
+    for (let k = 0; k < activeCount - 1; k++) {
+      inside = evenOdd ? inside ^ 1 : inside + crossW[k]!
+      if (!inside) continue
+      const from = Math.max(0, Math.ceil(crossX[k]! - 0.5))
+      const to = Math.min(side, Math.ceil(crossX[k + 1]! - 0.5))
+      if (from < to) setSpan(bits, rowOff, from, to)
+    }
+  }
+}
 
 /**
  * The face at rest as RGBA pixels, `size` on a side, on a clear background. `layer` draws one part alone, for the apps'
@@ -290,42 +327,93 @@ const rgb = (hex: string) => [1, 3, 5].map((at) => parseInt(hex.slice(at, at + 2
 export function faceRgba(look: Pick<SidekickLook, "shape" | "custom" | "skin">, size: number, layer?: "body" | "eyes"): Uint8Array {
   const { body, eyes } = faceOutlines(look)
   const side = size * SAMPLES
-  const bodyMask = new Uint8Array(side * side)
-  const eyeMask = new Uint8Array(side * side)
-  if (layer !== "eyes") for (const outline of body) fill(bodyMask, side, outline)
-  if (layer !== "body") for (const outline of eyes) fill(eyeMask, side, outline)
-  const color = layer === "body" ? ([255, 255, 255] as const) : rgb(SKINS[look.skin] ?? SKINS.peach)
-  const ink = rgb(EYE_INK)
+  const rowWords = (side + 31) >>> 5
+  const maskWords = side * rowWords
+  if (scratchBodyBits.length < maskWords) {
+    scratchBodyBits = new Uint32Array(maskWords)
+    scratchEyeBits = new Uint32Array(maskWords)
+  } else {
+    scratchBodyBits.fill(0, 0, maskWords)
+    scratchEyeBits.fill(0, 0, maskWords)
+  }
+  const bodyBits = scratchBodyBits, eyeBits = scratchEyeBits
+  if (layer !== "eyes") for (let i = 0; i < body.length; i++) fillBits(bodyBits, side, rowWords, body[i]!)
+  if (layer !== "body") for (let i = 0; i < eyes.length; i++) fillBits(eyeBits, side, rowWords, eyes[i]!)
+  const [cr, cg, cb] = layer === "body" ? ([255, 255, 255] as const) : rgb(SKINS[look.skin] ?? SKINS.peach)
+  const [ir, ig, ib] = EYE_RGB
   const pixels = new Uint8Array(size * size * 4)
+  const pixels32 = LITTLE_ENDIAN ? new Uint32Array(pixels.buffer) : null
+  const bodyRgb32 = ((cb << 16) | (cg << 8) | cr) >>> 0
+  const solidBody32 = (0xff000000 | bodyRgb32) >>> 0
+
   for (let py = 0; py < size; py++) {
-    for (let px = 0; px < size; px++) {
-      let bodyCount = 0
-      let eyeCount = 0
-      for (let sy = 0; sy < SAMPLES; sy++) {
-        const at = (py * SAMPLES + sy) * side + px * SAMPLES
-        for (let sx = 0; sx < SAMPLES; sx++) {
-          if (eyeMask[at + sx]) eyeCount++
-          else if (bodyMask[at + sx]) bodyCount++
+    const r0 = py * SAMPLES * rowWords, r1 = r0 + rowWords, r2 = r1 + rowWords, r3 = r2 + rowWords
+    const rowPix = py * size
+    for (let w = 0; w < rowWords; w++) {
+      const e0 = eyeBits[r0 + w]!, e1 = eyeBits[r1 + w]!, e2 = eyeBits[r2 + w]!, e3 = eyeBits[r3 + w]!
+      let b0 = bodyBits[r0 + w]!, b1 = bodyBits[r1 + w]!, b2 = bodyBits[r2 + w]!, b3 = bodyBits[r3 + w]!
+      const anyEye = e0 | e1 | e2 | e3
+      if ((anyEye | b0 | b1 | b2 | b3) === 0) continue
+      const basePx = w << 3
+      const lim = Math.min(8, size - basePx)
+      if (anyEye === 0) {
+        if ((b0 & b1 & b2 & b3) === -1) {
+          if (pixels32) {
+            const p = rowPix + basePx
+            for (let k = 0; k < lim; k++) pixels32[p + k] = solidBody32
+          } else {
+            for (let k = 0, o = (rowPix + basePx) << 2; k < lim; k++, o += 4) {
+              pixels[o] = cr; pixels[o + 1] = cg; pixels[o + 2] = cb; pixels[o + 3] = 255
+            }
+          }
+          continue
         }
+        for (let k = 0; k < lim; k++) {
+          const shift = k << 2
+          const total = POP4[(b0 >>> shift) & 15]! + POP4[(b1 >>> shift) & 15]! + POP4[(b2 >>> shift) & 15]! + POP4[(b3 >>> shift) & 15]!
+          if (!total) continue
+          if (pixels32) {
+            pixels32[rowPix + basePx + k] = ((ALPHA16[total]! << 24) | bodyRgb32) >>> 0
+          } else {
+            const o = (rowPix + basePx + k) << 2
+            pixels[o] = cr; pixels[o + 1] = cg; pixels[o + 2] = cb; pixels[o + 3] = ALPHA16[total]!
+          }
+        }
+        continue
       }
-      const total = bodyCount + eyeCount
-      if (!total) continue
-      const o = (py * size + px) * 4
-      for (let c = 0; c < 3; c++) pixels[o + c] = Math.round((color[c]! * bodyCount + ink[c]! * eyeCount) / total)
-      pixels[o + 3] = Math.round((255 * total) / (SAMPLES * SAMPLES))
+      b0 &= ~e0; b1 &= ~e1; b2 &= ~e2; b3 &= ~e3
+      for (let k = 0; k < lim; k++) {
+        const shift = k << 2
+        const eyeCount = POP4[(e0 >>> shift) & 15]! + POP4[(e1 >>> shift) & 15]! + POP4[(e2 >>> shift) & 15]! + POP4[(e3 >>> shift) & 15]!
+        const bodyCount = POP4[(b0 >>> shift) & 15]! + POP4[(b1 >>> shift) & 15]! + POP4[(b2 >>> shift) & 15]! + POP4[(b3 >>> shift) & 15]!
+        const total = bodyCount + eyeCount
+        if (!total) continue
+        const o = (rowPix + basePx + k) << 2
+        if (eyeCount === 0) {
+          pixels[o] = cr; pixels[o + 1] = cg; pixels[o + 2] = cb
+        } else if (bodyCount === 0) {
+          pixels[o] = ir; pixels[o + 1] = ig; pixels[o + 2] = ib
+        } else {
+          pixels[o] = Math.round((cr * bodyCount + ir * eyeCount) / total)
+          pixels[o + 1] = Math.round((cg * bodyCount + ig * eyeCount) / total)
+          pixels[o + 2] = Math.round((cb * bodyCount + ib * eyeCount) / total)
+        }
+        pixels[o + 3] = ALPHA16[total]!
+      }
     }
   }
   return pixels
 }
 
-const CRC_TABLE = Array.from({ length: 256 }, (_, n) => {
+const CRC_TABLE = new Uint32Array(256)
+for (let n = 0; n < 256; n++) {
   let c = n
   for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1
-  return c >>> 0
-})
+  CRC_TABLE[n] = c >>> 0
+}
 const crc32 = (bytes: Uint8Array) => {
   let c = 0xffffffff
-  for (const byte of bytes) c = CRC_TABLE[(c ^ byte) & 0xff]! ^ (c >>> 8)
+  for (let i = 0; i < bytes.length; i++) c = CRC_TABLE[(c ^ bytes[i]!) & 0xff]! ^ (c >>> 8)
   return (c ^ 0xffffffff) >>> 0
 }
 
@@ -336,13 +424,14 @@ async function deflate(bytes: Uint8Array): Promise<Uint8Array> {
 
 /** RGBA pixels as a PNG file. */
 export async function encodePng(pixels: Uint8Array, width: number, height: number): Promise<Uint8Array> {
-  const raw = new Uint8Array(height * (width * 4 + 1))
-  for (let row = 0; row < height; row++) raw.set(pixels.subarray(row * width * 4, (row + 1) * width * 4), row * (width * 4 + 1) + 1)
+  const stride = width * 4
+  const raw = new Uint8Array(height * (stride + 1))
+  for (let row = 0; row < height; row++) raw.set(pixels.subarray(row * stride, (row + 1) * stride), row * (stride + 1) + 1)
   const chunk = (type: string, data: Uint8Array) => {
     const out = new Uint8Array(12 + data.length)
     const view = new DataView(out.buffer)
     view.setUint32(0, data.length)
-    out.set(new TextEncoder().encode(type), 4)
+    for (let k = 0; k < 4; k++) out[4 + k] = type.charCodeAt(k)
     out.set(data, 8)
     view.setUint32(8 + data.length, crc32(out.subarray(4, 8 + data.length)))
     return out
@@ -355,10 +444,7 @@ export async function encodePng(pixels: Uint8Array, width: number, height: numbe
   const parts = [new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]), chunk("IHDR", header), chunk("IDAT", await deflate(raw)), chunk("IEND", new Uint8Array())]
   const png = new Uint8Array(parts.reduce((total, part) => total + part.length, 0))
   let at = 0
-  for (const part of parts) {
-    png.set(part, at)
-    at += part.length
-  }
+  for (const part of parts) { png.set(part, at); at += part.length }
   return png
 }
 

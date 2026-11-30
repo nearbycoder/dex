@@ -5,7 +5,7 @@
 
 import { DIZIONE_COMMIT, TABLES } from "./data.ts"
 import { Phonemizer } from "./engine.ts"
-import { Model, readNpz } from "./g2p.ts"
+import { isStoredNpz, Model, readNpz, readNpzSync } from "./g2p.ts"
 import { Homographs, readRules } from "./homographs.ts"
 import { asPythonSees, strip, ValueError } from "./py.ts"
 import { tokenize, tokensText, type Piece } from "./symbols.ts"
@@ -36,18 +36,14 @@ const UTF8_KEEP_BOM = new TextDecoder("utf-8", { ignoreBOM: true })
 /** The phonemizer over the built files ``read`` returns by name (from `DIZIONE_FILES`). Load it once and keep it. */
 export async function loadDizione(read: (name: string) => Promise<Uint8Array>): Promise<Dizione> {
   const [lexicon, align, settings, weights, homographs] = await Promise.all(DIZIONE_FILES.map(read))
-  // Inflate the g2p zip while parsing the text/JSON tables so decompression overlaps with JS work.
-  const weightsPromise = readNpz(weights!)
   const text = (bytes: Uint8Array) => UTF8_KEEP_BOM.decode(bytes)
-  const lexiconText = text(lexicon!)
-  const alignData = JSON.parse(text(align!))
-  const settingsData = JSON.parse(text(settings!))
-  const homographsData = JSON.parse(text(homographs!))
+  // Stored-only .npz archives (the shipped tiny-voca g2p.npz) read synchronously on first OOV word; deflated archives inflate eagerly.
+  const preInflated = isStoredNpz(weights!) ? null : await readNpz(weights!)
   const phonemizer = new Phonemizer({
-    lexicon: lexiconText,
-    align: alignData,
-    model: new Model(settingsData, await weightsPromise),
-    homographs: new Homographs(homographsData, readRules(TABLES["homograph_rules.txt"]))
+    lexicon: lexicon!,
+    align: () => JSON.parse(text(align!)),
+    model: () => new Model(JSON.parse(text(settings!)), preInflated ?? readNpzSync(weights!)),
+    homographs: () => new Homographs(JSON.parse(text(homographs!)), readRules(TABLES["homograph_rules.txt"]))
   })
   return {
     phonemize(original) {

@@ -1,12 +1,11 @@
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router"
 import { ArrowLeft, Ban, Check, LoaderCircle, MessageSquarePlus, Plus, Search, Trash2 } from "lucide-react"
-import { type ReactNode, useEffect, useState } from "react"
-import { AGENT_ICON_COMPONENTS, AgentAvatar } from "~/client/components/agent-avatar"
+import { useEffect, useState } from "react"
+import { AgentAvatar } from "~/client/components/agent-avatar"
 import { RepoCard, RepoSheet } from "~/client/components/repo-picker"
 import { EditorSkeleton } from "~/client/components/skeleton"
-import { InfoTip } from "~/client/components/info-tip"
+import { ColorPicker, EditorMissing, Field, FormBar, IconPicker, inputClass, useDraftEditor } from "~/client/components/ui"
 import { useDex } from "~/client/lib/dex"
-import { AGENT_COLORS, AGENT_ICONS, type AgentColor } from "~/shared/agents"
 import { githubFullName, normalizeRepoUrl, type ProjectDraft, type ProjectImageCandidate, type ProjectRepo, repoLabel } from "~/shared/projects"
 import { VM_SIZES, type VmSize } from "~/shared/protocol"
 import { ask } from "~/client/components/confirm-dialog"
@@ -23,23 +22,6 @@ const blank: ProjectDraft = {
   instructions: "",
   starter: "",
   vmSize: null
-}
-
-const fieldBase =
-  "rounded-lg border border-zinc-800 bg-zinc-950 px-3 py-2 text-base text-zinc-100 placeholder:text-zinc-600 focus:border-emerald-600 focus:outline-none md:text-sm"
-const field = `w-full ${fieldBase}`
-
-function Field({ label, hint, children }: { label: string; hint?: ReactNode; children: ReactNode }) {
-  return (
-    <div>
-      <span className="flex items-center gap-1 text-sm font-medium text-zinc-200">
-        {label}
-        {hint && <InfoTip>{hint}</InfoTip>}
-      </span>
-      
-      <div className="mt-2">{children}</div>
-    </div>
-  )
 }
 
 /** Under the repo list: why private repos might be missing, and the fix. */
@@ -168,51 +150,23 @@ function ProjectEditor() {
   const navigate = useNavigate()
   const isNew = projectId === "new"
   const existing = state?.projects.find((project) => project.id === projectId)
-  const [draft, setDraft] = useState<ProjectDraft | null>(null)
-  const [saving, setSaving] = useState(false)
-  const [saved, setSaved] = useState(false)
   // The repo sheet: adding one (index null) or editing the repo at index.
   const [sheet, setSheet] = useState<{ index: number | null } | null>(null)
-  const [error, setError] = useState<string | null>(null)
-
-  useEffect(() => {
-    if (draft || !state) return
-    if (isNew) setDraft(blank)
-    else if (existing) setDraft({ ...existing })
-  }, [state, existing, isNew, draft])
+  const { draft, update, save, saving, saved, error } = useDraftEditor<ProjectDraft>({
+    ready: Boolean(state),
+    isNew,
+    existing,
+    createBlank: () => blank,
+    onSave: async (next) => {
+      const result = await stub.saveProject(next)
+      if (isNew) await navigate({ to: "/projects/$projectId", params: { projectId: result.id }, replace: true })
+      return result
+    }
+  })
 
   if (!state) return <EditorSkeleton kind="project" />
-  if (!isNew && !existing) {
-    return (
-      <div className="p-8 text-sm text-zinc-500">
-        This project no longer exists.{" "}
-        <Link to="/projects" className="text-emerald-400 hover:underline">
-          Back to projects
-        </Link>
-      </div>
-    )
-  }
+  if (!isNew && !existing) return <EditorMissing what="project" to="/projects" back="projects" />
   if (!draft) return null
-
-  const update = (patch: Partial<ProjectDraft>) => {
-    setDraft({ ...draft, ...patch })
-    setSaved(false)
-  }
-
-  const save = async () => {
-    setSaving(true)
-    setError(null)
-    try {
-      const result = await stub.saveProject(draft)
-      setDraft({ ...result })
-      setSaved(true)
-      if (isNew) await navigate({ to: "/projects/$projectId", params: { projectId: result.id }, replace: true })
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause))
-    } finally {
-      setSaving(false)
-    }
-  }
 
   return (
     <div className="scrollbar-thin flex-1 overflow-y-auto">
@@ -239,7 +193,7 @@ function ProjectEditor() {
           <div className="grid gap-4 sm:grid-cols-2">
             <label className="block">
               <span className="text-sm font-medium text-zinc-200">Name</span>
-              <input value={draft.name} onChange={(event) => update({ name: event.target.value })} placeholder="Dex" maxLength={60} required className={`${field} mt-2`} />
+              <input value={draft.name} onChange={(event) => update({ name: event.target.value })} placeholder="Dex" maxLength={60} required className={`${inputClass} mt-2`} />
             </label>
             <label className="block">
               <span className="text-sm font-medium text-zinc-200">Description</span>
@@ -248,12 +202,12 @@ function ProjectEditor() {
                 onChange={(event) => update({ description: event.target.value })}
                 placeholder="Agent harness on Cloudflare"
                 maxLength={200}
-                className={`${field} mt-2`}
+                className={`${inputClass} mt-2`}
               />
             </label>
           </div>
 
-          <Field label="Repositories" hint="Cloned into ~/work/<folder> on each chat's VM. Add your GitHub repos (private and org ones included), any public repo, or a git URL.">
+          <Field as="div" label="Repositories" info="Cloned into ~/work/<folder> on each chat's VM. Add your GitHub repos (private and org ones included), any public repo, or a git URL.">
             <div className="space-y-2">
               {draft.repos
                 .map((repo, index) => ({ repo, index }))
@@ -289,8 +243,9 @@ function ProjectEditor() {
           )}
 
           <Field
+            as="div"
             label="Setup script"
-            hint={
+            info={
               <>
                 Bash, run once in ~/work after cloning each new VM, with <code>set -e</code>. It can run for up to 30 minutes; its log is
                 ~/work/.dex/setup.log. Changes apply to new VMs; on an existing one, use “Re-run setup” on its Machine page.
@@ -303,29 +258,29 @@ function ProjectEditor() {
               rows={6}
               spellCheck={false}
               placeholder={"cd my-app\nnpm ci\ncp .env.example .env"}
-              className={`${field} font-mono text-[13px] leading-relaxed md:text-xs`}
+              className={`${inputClass} font-mono text-[13px] leading-relaxed md:text-xs`}
             />
           </Field>
 
-          <Field label="Notes for Dex" hint="Architecture, conventions, how to run and test. Added to the system prompt of this project's chats.">
+          <Field as="div" label="Notes for Dex" info="Architecture, conventions, how to run and test. Added to the system prompt of this project's chats.">
             <textarea
               value={draft.instructions}
               onChange={(event) => update({ instructions: event.target.value })}
               rows={5}
               placeholder={"TypeScript monorepo. Run `npm test` before committing.\nPRs go against main."}
-              className={`${field} text-[13px] leading-relaxed md:text-sm`}
+              className={`${inputClass} text-[13px] leading-relaxed md:text-sm`}
             />
           </Field>
 
           <div className="grid gap-4 sm:grid-cols-2">
-            <Field label="Starter prompt" hint="Prefilled when you pick the project.">
-              <input value={draft.starter} onChange={(event) => update({ starter: event.target.value })} placeholder="In my-app, " className={field} />
+            <Field as="div" label="Starter prompt" info="Prefilled when you pick the project.">
+              <input value={draft.starter} onChange={(event) => update({ starter: event.target.value })} placeholder="In my-app, " className={inputClass} />
             </Field>
-            <Field label="VM size" hint="For this project's chats.">
+            <Field as="div" label="VM size" info="For this project's chats.">
               <select
                 value={draft.vmSize ?? ""}
                 onChange={(event) => update({ vmSize: (event.target.value || null) as VmSize | null })}
-                className={field}
+                className={inputClass}
               >
                 <option value="">Default ({state.settings.vmSize})</option>
                 {VM_SIZES.map((size) => (
@@ -337,58 +292,21 @@ function ProjectEditor() {
             </Field>
           </div>
 
-          <Field label="Picture" hint="A favicon or logo from the project's repo, shown instead of the icon.">
+          <Field as="div" label="Picture" info="A favicon or logo from the project's repo, shown instead of the icon.">
             <ProjectPicture draft={draft} onChange={(image) => update({ image })} />
           </Field>
 
-          <Field label="Icon">
-            <div className="flex flex-wrap gap-1.5">
-              {AGENT_ICONS.map((icon) => {
-                const Icon = AGENT_ICON_COMPONENTS[icon]
-                const selected = icon === draft.icon
-                return (
-                  <button
-                    key={icon}
-                    type="button"
-                    title={icon}
-                    aria-pressed={selected}
-                    onClick={() => update({ icon })}
-                    className={`flex size-9 items-center justify-center rounded-lg border ${
-                      selected ? "border-emerald-500 bg-emerald-950/40 text-emerald-300" : "border-zinc-800 text-zinc-400 hover:border-zinc-700 hover:text-zinc-100"
-                    }`}
-                  >
-                    <Icon className="size-4.5" />
-                  </button>
-                )
-              })}
-            </div>
+          <Field as="div" label="Icon">
+            <IconPicker value={draft.icon} onChange={(icon) => update({ icon })} />
           </Field>
 
-          <Field label="Color">
-            <div className="flex flex-wrap gap-2">
-              {(Object.keys(AGENT_COLORS) as AgentColor[]).map((color) => {
-                const [background, foreground] = AGENT_COLORS[color]
-                const selected = color === draft.color
-                return (
-                  <button
-                    key={color}
-                    type="button"
-                    title={color}
-                    aria-pressed={selected}
-                    onClick={() => update({ color })}
-                    className={`flex size-9 items-center justify-center rounded-full ring-offset-2 ring-offset-zinc-950 ${selected ? "ring-2 ring-zinc-200" : ""}`}
-                    style={{ background }}
-                  >
-                    <span className="size-3.5 rounded-full" style={{ background: foreground }} />
-                  </button>
-                )
-              })}
-            </div>
+          <Field as="div" label="Color">
+            <ColorPicker value={draft.color} onChange={(color) => update({ color })} />
           </Field>
 
           {error && <p className="text-sm break-words text-red-400">{error}</p>}
 
-          <div className="sticky bottom-0 z-10 -mx-4 flex flex-wrap items-center gap-2 border-t border-zinc-900 bg-zinc-950/90 px-4 py-3 backdrop-blur">
+          <FormBar>
             <button
               type="submit"
               disabled={saving || !draft.name.trim()}
@@ -419,7 +337,7 @@ function ProjectEditor() {
                 </button>
               </>
             )}
-          </div>
+          </FormBar>
         </form>
       </div>
     </div>

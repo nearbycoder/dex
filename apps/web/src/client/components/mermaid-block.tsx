@@ -1,6 +1,7 @@
 import { Check, Code2, Copy, Download, Eye } from "lucide-react"
 import { memo, useEffect, useId, useState } from "react"
 import { toast } from "sonner"
+import { downloadText, useCopied } from "./ui"
 
 let mermaidInit: Promise<typeof import("mermaid")["default"]> | null = null
 
@@ -27,7 +28,7 @@ export default memo(function MermaidBlock({ code }: { code: string }) {
   const [svg, setSvg] = useState<string | null>(null)
   const [failed, setFailed] = useState(false)
   const [showSource, setShowSource] = useState(false)
-  const [copied, setCopied] = useState(false)
+  const [copied, copyText] = useCopied(1_800)
 
   useEffect(() => {
     let cancelled = false
@@ -50,25 +51,9 @@ export default memo(function MermaidBlock({ code }: { code: string }) {
     }
   }, [code, reactId])
 
-  const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(code)
-      setCopied(true)
-      setTimeout(() => setCopied(false), 1800)
-    } catch {}
-  }
-
   const downloadSvg = () => {
     if (!svg) return
-    const blob = new Blob([svg], { type: "image/svg+xml;charset=utf-8" })
-    const href = URL.createObjectURL(blob)
-    const link = document.createElement("a")
-    link.href = href
-    link.download = "diagram.svg"
-    document.body.appendChild(link)
-    link.click()
-    link.remove()
-    setTimeout(() => URL.revokeObjectURL(href), 1000)
+    downloadText(svg, "diagram.svg", "image/svg+xml;charset=utf-8")
     toast.success("Downloaded diagram.svg")
   }
 
@@ -89,7 +74,7 @@ export default memo(function MermaidBlock({ code }: { code: string }) {
           )}
           <button
             type="button"
-            onClick={() => void copy()}
+            onClick={() => void copyText(code)}
             className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
           >
             {copied ? <Check className="size-3 text-emerald-400" /> : <Copy className="size-3" />}

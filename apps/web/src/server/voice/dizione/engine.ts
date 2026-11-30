@@ -19,57 +19,113 @@ import { type Entry, entryPhones, functionWords, mapping, names, phrases, pronun
 const LEIGH = re(`(?<=[a-z]{2})leigh(?=s?${end})`)
 const VIRUS = ["viruses", "virus"]
 // Bound the per-word cache so a long-lived Worker isolate cannot grow without limit.
-const WORD_CACHE_LIMIT = 10_000
+const WORD_CACHE_HALF = 5_000
+const UTF8 = new TextDecoder()
 
-/** The built files, already read. */
-export interface Built {
-  readonly lexicon: string
-  readonly align: Readonly<Record<string, Readonly<Record<string, number>>>>
-  readonly model: Model | null
-  readonly homographs: Homographs | null
+interface LexiconLookup {
+  get(word: string): string | undefined
+  has(word: string): boolean
 }
 
+/** Zero-parse binary search over a strictly sorted UTF-8 `word\tphones\n` TSV buffer (0 ms startup, ~0 B heap). */
+class BinaryLexicon implements LexiconLookup {
+  private readonly bytes: Uint8Array
+  constructor(bytes: Uint8Array) {
+    this.bytes = bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf ? bytes.subarray(3) : bytes
+  }
+  private findTab(word: string): number {
+    const n = word.length, bytes = this.bytes
+    if (n === 0) return -1
+    for (let i = 0; i < n; i++) if (word.charCodeAt(i) >= 128) return -1
+    let lo = 0, hi = bytes.length
+    while (lo < hi) {
+      let lineStart = (lo + hi) >>> 1
+      while (lineStart > lo && bytes[lineStart - 1] !== 10) lineStart--
+      let p = lineStart, i = 0, cmp = 0
+      while (i < n) {
+        const b = bytes[p]
+        if (b === 9 || b === 10 || b === 13 || b === undefined) { cmp = -1; break }
+        const c = word.charCodeAt(i)
+        if (b !== c) { cmp = b - c; break }
+        p++; i++
+      }
+      if (cmp === 0) { if (bytes[p] === 9) return p; cmp = 1 }
+      if (cmp < 0) { let next = p; while (next < hi && bytes[next] !== 10) next++; lo = next + 1 }
+      else hi = lineStart
+    }
+    return -1
+  }
+  has(word: string) { return this.findTab(word) >= 0 }
+  get(word: string) {
+    const tab = this.findTab(word)
+    if (tab < 0) return undefined
+    let end = tab + 1
+    while (end < this.bytes.length && this.bytes[end] !== 10 && this.bytes[end] !== 13) end++
+    return UTF8.decode(this.bytes.subarray(tab + 1, end))
+  }
+}
+
+/** The built files, already read (lazy factories avoid startup cost for unused components). */
+export interface Built {
+  readonly lexicon: string | Uint8Array
+  readonly align: Readonly<Record<string, Readonly<Record<string, number>>>> | (() => Readonly<Record<string, Readonly<Record<string, number>>>>)
+  readonly model: Model | (() => Model | null) | null
+  readonly homographs: Homographs | (() => Homographs | null) | null
+}
+
+type MultiTable<V> = { readonly map: Map<string, V>; readonly starts: Set<string>; readonly maxLen: number }
+const indexMulti = <V>(map: Map<string, V>): MultiTable<V> => ({
+  map,
+  starts: new Set(Array.from(map.keys(), (k) => k.split(" ")[0]!)),
+  maxLen: Math.max(1, ...Array.from(map.keys(), (k) => k.split(" ").length))
+})
+
 export class Phonemizer {
-  private readonly lexicon = new Map<string, string>()
-  private readonly aligner: Aligner
-  private readonly model: Model | null
-  private readonly homographs: Homographs | null
-  private readonly functions = functionWords(TABLES["function_words.txt"])
-  private readonly phrases = phrases(TABLES["phrases.txt"])
-  private readonly phraseStarts: Set<string>
-  private readonly phraseLength: number
-  private readonly exceptions = pronunciations(TABLES["exceptions.txt"])
-  private readonly names = names(TABLES["exceptions.txt"])
-  private readonly nameStarts: Set<string>
-  private readonly nameLength: number
-  private readonly letterNames = new Map(Array.from(mapping(TABLES["letters.txt"]), ([key, value]) => [key, fromText(value)]))
-  private readonly normalizer: Normalizer
-  private readonly cache = new Map<string, readonly [Phones, string]>()
+  private readonly built: Built
+  private readonly lexicon: LexiconLookup
+  private _aligner?: Aligner
+  private _model?: Model | null
+  private _homographs?: Homographs | null
+  private _functions?: ReturnType<typeof functionWords>
+  private _phrases?: MultiTable<ReturnType<typeof phrases> extends Map<string, infer V> ? V : never>
+  private _exceptions?: ReturnType<typeof pronunciations>
+  private _names?: MultiTable<ReturnType<typeof names> extends Map<string, infer V> ? V : never>
+  private _letterNames?: Map<string, Phones>
+  private _normalizer?: Normalizer
+  // Two-generation bounded word cache: O(1) hits with zero Map mutations on read.
+  private cache = new Map<string, readonly [Phones, string]>()
+  private prevCache = new Map<string, readonly [Phones, string]>()
 
   constructor(built: Built) {
-    // Scan lines directly rather than allocating a 100k+ element array via splitlines().
-    const lexicon = built.lexicon
-    let start = 0
-    while (start < lexicon.length) {
-      let nl = lexicon.indexOf("\n", start)
-      if (nl < 0) nl = lexicon.length
-      const lineEnd = nl > start && lexicon.charCodeAt(nl - 1) === 13 ? nl - 1 : nl
-      if (lineEnd > start) {
-        const tab = lexicon.indexOf("\t", start)
-        if (tab < 0 || tab >= lineEnd) throw new Error("lexicon.tsv: a line without a tab")
-        this.lexicon.set(lexicon.slice(start, tab), lexicon.slice(tab + 1, lineEnd))
+    this.built = built
+    if (built.lexicon instanceof Uint8Array) {
+      this.lexicon = new BinaryLexicon(built.lexicon)
+    } else {
+      const map = new Map<string, string>()
+      for (const line of built.lexicon.split("\n")) {
+        const clean = line.endsWith("\r") ? line.slice(0, -1) : line
+        if (!clean) continue
+        const tab = clean.indexOf("\t")
+        if (tab < 0) throw new Error("lexicon.tsv: a line without a tab")
+        map.set(clean.slice(0, tab), clean.slice(tab + 1))
       }
-      start = nl + 1
+      this.lexicon = map
     }
-    this.aligner = new Aligner(built.align)
-    this.model = built.model
-    this.homographs = built.homographs
-    this.phraseStarts = new Set(Array.from(this.phrases.keys(), (key) => key.split(" ")[0]!))
-    this.phraseLength = Math.max(1, ...Array.from(this.phrases.keys(), (key) => key.split(" ").length))
-    this.nameStarts = new Set(Array.from(this.names.keys(), (key) => key.split(" ")[0]!))
-    this.nameLength = Math.max(1, ...Array.from(this.names.keys(), (key) => key.split(" ").length))
-    this.normalizer = new Normalizer({ abbreviations: TABLES["abbreviations.txt"], units: TABLES["units.txt"], chat: TABLES["chat.txt"],
-      endings: TABLES["endings.txt"] }, (word) => this.isWord(word))
+  }
+
+  private get aligner() { return (this._aligner ??= new Aligner(typeof this.built.align === "function" ? this.built.align() : this.built.align)) }
+  private get model() { return this._model === undefined ? (this._model = typeof this.built.model === "function" ? this.built.model() : this.built.model) : this._model }
+  private get homographs() { return this._homographs === undefined ? (this._homographs = typeof this.built.homographs === "function" ? this.built.homographs() : this.built.homographs) : this._homographs }
+  private get functions() { return (this._functions ??= functionWords(TABLES["function_words.txt"])) }
+  private get phrasesTable() { return (this._phrases ??= indexMulti(phrases(TABLES["phrases.txt"]))) }
+  private get exceptions() { return (this._exceptions ??= pronunciations(TABLES["exceptions.txt"])) }
+  private get namesTable() { return (this._names ??= indexMulti(names(TABLES["exceptions.txt"]))) }
+  private get letterNames() { return (this._letterNames ??= new Map(Array.from(mapping(TABLES["letters.txt"]), ([k, v]) => [k, fromText(v)]))) }
+  private get normalizer() {
+    return (this._normalizer ??= new Normalizer(
+      { abbreviations: TABLES["abbreviations.txt"], units: TABLES["units.txt"], chat: TABLES["chat.txt"], endings: TABLES["endings.txt"] },
+      (word) => this.isWord(word)
+    ))
   }
 
   // ---- single words ----
@@ -139,17 +195,19 @@ export class Phonemizer {
     return null
   }
 
+  private putCache(word: string, value: readonly [Phones, string]) {
+    if (this.cache.size >= WORD_CACHE_HALF) { this.prevCache = this.cache; this.cache = new Map() }
+    this.cache.set(word, value)
+    return value
+  }
+
   /** The pronunciation of one spelling in lower case and where it came from. */
   private word(word: string): readonly [Phones, string] {
-    const cached = this.cache.get(word)
-    if (cached) {
-      // Refresh recency for LRU eviction.
-      this.cache.delete(word)
-      this.cache.set(word, cached)
-      return cached
-    }
-    let phones = this.known(word)
-    let source = "dictionary"
+    let cached = this.cache.get(word)
+    if (cached !== undefined) return cached
+    cached = this.prevCache.get(word)
+    if (cached !== undefined) return this.putCache(word, cached)
+    let phones = this.known(word), source = "dictionary"
     if (phones === null) {
       phones = derive(word, (w) => this.known(w), (w) => this.ordinary(w))
       source = "ending"
@@ -167,19 +225,16 @@ export class Phonemizer {
       phones = this.guess(word)
       source = "model"
     }
-    const result = [phones, source] as const
-    if (this.cache.size >= WORD_CACHE_LIMIT) {
-      const oldest = this.cache.keys().next().value
-      if (oldest !== undefined) this.cache.delete(oldest)
-    }
-    this.cache.set(word, result)
-    return result
+    return this.putCache(word, [phones, source] as const)
   }
 
   // ---- sentences ----
 
   private units(words: readonly Word[], places: readonly number[], written: readonly string[]): Unit[] {
     const units: Unit[] = []
+    const { map: names, starts: nameStarts, maxLen: nameMax } = this.namesTable
+    const { map: phrases, starts: phraseStarts, maxLen: phraseMax } = this.phrasesTable
+    const functions = this.functions, exceptions = this.exceptions, homographs = this.homographs
     let index = 0
     while (index < words.length) {
       const token = words[index]!
@@ -188,28 +243,28 @@ export class Phonemizer {
       } else if (token.spell) {
         units.push(unit(token.text, this.spell(token.text), "p", null, token.attach, "letters"))
       } else {
-        let size = this.nameStarts.has(token.text) ? this.name(words, index) : 0
+        let size = nameStarts.has(token.text) ? this.multiWord(words, index, nameMax, names) : 0
         if (size) {
           const key = words.slice(index, index + size).map((w) => w.text)
-          const entries = this.names.get(key.join(" "))!
+          const entries = names.get(key.join(" "))!
           key.forEach((text, position) => units.push(unit(text, this.entry(text, entries[position]!), "p", null, token.attach && position === 0, "name")))
           index += size
           continue
         }
-        size = this.phraseStarts.has(token.text) ? this.phrase(words, index) : 0
+        size = phraseStarts.has(token.text) ? this.multiWord(words, index, phraseMax, phrases) : 0
         if (size) {
           const key = words.slice(index, index + size).map((w) => w.text)
-          const [kind, forms, final] = this.phrases.get(key.join(" "))!
+          const [kind, forms, final] = phrases.get(key.join(" "))!
           if (forms.length === 1) units.push(unit(key.join(" "), forms[0]!, kind, final, token.attach, "phrase"))
           else key.forEach((text, position) => units.push(unit(text, forms[position]!, kind, null, token.attach && position === 0, "phrase")))
           index += size
           continue
         }
-        if (this.homographs && written.length && this.homographs.covers(token.text) && !this.exceptions.has(token.text)) {
-          const [text, ending] = this.homographs.pronounce(token.text, written, places[index]!, token.attach)
+        if (homographs && written.length && homographs.covers(token.text) && !exceptions.has(token.text)) {
+          const [text, ending] = homographs.pronounce(token.text, written, places[index]!, token.attach)
           units.push(unit(token.text, ending ? plural(fromText(text)) : fromText(text), "c", null, token.attach, "homograph"))
-        } else if (this.functions.has(token.text)) {
-          const [kind, form, final] = this.functions.get(token.text)!
+        } else if (functions.has(token.text)) {
+          const [kind, form, final] = functions.get(token.text)!
           units.push(unit(token.text, form, kind, final, token.attach, "function"))
         } else {
           const [phones, source] = this.word(token.text)
@@ -221,38 +276,17 @@ export class Phonemizer {
     return units
   }
 
-  private name(words: readonly Word[], index: number): number {
+  private multiWord(words: readonly Word[], index: number, maxLen: number, table: ReadonlyMap<string, unknown>): number {
     if (words[index]!.phones !== null || words[index]!.spell) return 0
-    for (let size = Math.min(this.nameLength, words.length - index); size > 1; size--) {
+    for (let size = Math.min(maxLen, words.length - index); size > 1; size--) {
       let ok = true
       let key = words[index]!.text
       for (let k = 1; k < size; k++) {
         const w = words[index + k]!
-        if (w.phones !== null || w.spell || w.attach) {
-          ok = false
-          break
-        }
+        if (w.phones !== null || w.spell || w.attach) { ok = false; break }
         key += " " + w.text
       }
-      if (ok && this.names.has(key)) return size
-    }
-    return 0
-  }
-
-  private phrase(words: readonly Word[], index: number): number {
-    if (words[index]!.phones !== null || words[index]!.spell) return 0
-    for (let size = Math.min(this.phraseLength, words.length - index); size > 1; size--) {
-      let ok = true
-      let key = words[index]!.text
-      for (let k = 1; k < size; k++) {
-        const w = words[index + k]!
-        if (w.phones !== null || w.spell || w.attach) {
-          ok = false
-          break
-        }
-        key += " " + w.text
-      }
-      if (ok && this.phrases.has(key)) return size
+      if (ok && table.has(key)) return size
     }
     return 0
   }

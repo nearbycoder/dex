@@ -107,7 +107,6 @@ export interface DexModel {
   readonly releasedAt?: string
 }
 /** @deprecated The catalog covers both providers now. */
-export type ClinePassModel = DexModel
 
 const standard = { off: "none", minimal: null, low: "low", medium: "medium", high: "high", xhigh: null } as const
 const glm = { off: null, minimal: null, low: "low", medium: null, high: "high", xhigh: "max" } as const

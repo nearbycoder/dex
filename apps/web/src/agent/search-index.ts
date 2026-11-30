@@ -28,21 +28,56 @@ export function buildFtsQuery(raw: string): string {
   return terms.map((term) => `"${term}"*`).join(" ")
 }
 
-/** Extracts a short snippet centered around the first matching token. */
+const RE_ESCAPE = /[.*+?^${}()|[\]\\]/g
+let lastSnippetQuery = ""
+let lastSnippetRegex: RegExp | null = null
+
+/** Extracts a short snippet centered around the first matching token without normalizing/lowercasing the whole body. */
 export function buildSnippet(body: string, query: string, maxLen = 140): string {
-  const clean = body.replace(/\s+/g, " ").trim()
-  if (!clean) return ""
-  const terms = query.toLowerCase().split(/\s+/).filter(Boolean)
-  const lower = clean.toLowerCase()
-  let index = -1
-  for (const term of terms) {
-    const found = lower.indexOf(term)
-    if (found >= 0 && (index < 0 || found < index)) index = found
+  const len = body.length
+  if (len === 0) return ""
+  let rx: RegExp | null
+  if (query === lastSnippetQuery) {
+    rx = lastSnippetRegex
+  } else {
+    const terms = query.trim().split(/\s+/).filter(Boolean)
+    if (terms.length === 0) {
+      rx = null
+    } else {
+      const pattern = terms.length === 1
+        ? terms[0]!.replace(RE_ESCAPE, "\\$&")
+        : terms.map((t) => t.replace(RE_ESCAPE, "\\$&")).join("|")
+      rx = new RegExp(pattern, "i")
+    }
+    lastSnippetQuery = query
+    lastSnippetRegex = rx
   }
-  if (index < 0) return clean.slice(0, maxLen)
-  const start = Math.max(0, index - 40)
-  const end = Math.min(clean.length, start + maxLen)
-  return `${start > 0 ? "…" : ""}${clean.slice(start, end)}${end < clean.length ? "…" : ""}`
+  const rawIdx = rx ? body.search(rx) : -1
+  if (rawIdx < 0) {
+    // Only normalize the prefix needed to produce `maxLen` collapsed characters.
+    let end = Math.min(len, maxLen * 3 + 32)
+    let clean = body.slice(0, end).replace(/\s+/g, " ").trim()
+    while (clean.length < maxLen && end < len) {
+      end = Math.min(len, end * 2)
+      clean = body.slice(0, end).replace(/\s+/g, " ").trim()
+    }
+    return clean.slice(0, maxLen)
+  }
+  // Normalize only a bounded window around `rawIdx` instead of the entire 8–32 KB document.
+  const winStart = Math.max(0, rawIdx - 120)
+  const winEnd = Math.min(len, rawIdx + maxLen * 2 + 80)
+  const before = body.slice(winStart, rawIdx).replace(/\s+/g, " ")
+  const after = body.slice(rawIdx, winEnd).replace(/\s+/g, " ")
+  const joined = `${before}${after}`
+  const trimmedLead = winStart === 0 ? joined.length - joined.trimStart().length : 0
+  const clean = winStart === 0 ? joined.trimStart() : joined
+  const cleanEnd = winEnd === len ? clean.trimEnd() : clean
+  const matchPos = Math.max(0, before.length - trimmedLead)
+  const start = Math.max(0, matchPos - 40)
+  const end = Math.min(cleanEnd.length, start + maxLen)
+  const hasPrefix = winStart > 0 || start > 0
+  const hasSuffix = winEnd < len || end < cleanEnd.length
+  return `${hasPrefix ? "…" : ""}${cleanEnd.slice(start, end)}${hasSuffix ? "…" : ""}`
 }
 
 /** Extracts searchable plain text from recent user/assistant transcript entries. */
@@ -84,6 +119,10 @@ export class SearchIndex {
   private readonly ftsEnabled: boolean
   private initialized = false
   private metaSyncedAt = 0
+  private lastAgents: DexState["agents"] | undefined
+  private lastSpaces: DexState["spaces"] | undefined
+  private lastCharacters: DexState["characters"] | undefined
+  private lastMcp: DexState["mcp"] | undefined
 
   constructor(sql: SqlStorage) {
     this.sql = sql
@@ -106,21 +145,25 @@ export class SearchIndex {
     this.ftsEnabled = ok
   }
 
+  private insertRow(doc: { kind: SearchHit["kind"]; id: string; title: string; subtitle: string; body: string; route: string; updatedAt: number }) {
+    this.sql.exec(
+      `INSERT INTO dex_search_fts (kind, item_id, title, subtitle, body, route, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      doc.kind,
+      doc.id,
+      doc.title.slice(0, 200),
+      doc.subtitle.slice(0, 200),
+      doc.body.slice(0, MAX_BODY_CHARS),
+      doc.route,
+      doc.updatedAt
+    )
+  }
+
   /** Upserts a single document in the FTS5 index (e.g. when a chat receives a message or a workspace file is written). */
   upsert(doc: { kind: SearchHit["kind"]; id: string; title: string; subtitle: string; body: string; route: string; updatedAt: number }) {
     if (!this.ftsEnabled) return
     try {
       this.sql.exec(`DELETE FROM dex_search_fts WHERE kind = ? AND item_id = ?`, doc.kind, doc.id)
-      this.sql.exec(
-        `INSERT INTO dex_search_fts (kind, item_id, title, subtitle, body, route, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-        doc.kind,
-        doc.id,
-        doc.title.slice(0, 200),
-        doc.subtitle.slice(0, 200),
-        doc.body.slice(0, MAX_BODY_CHARS),
-        doc.route,
-        doc.updatedAt
-      )
+      this.insertRow(doc)
     } catch {
       // Never fail a primary write because of an index hiccup.
     }
@@ -188,28 +231,40 @@ export class SearchIndex {
           })
         }
       }
-      // Refresh lightweight entity rows (agents, spaces, sidekicks, mcp) cleanly.
-      this.sql.exec(`DELETE FROM dex_search_fts WHERE kind IN ('agent', 'space', 'sidekick', 'mcp')`)
-      for (const agent of state.agents) {
-        this.upsert({ kind: "agent", id: agent.id, title: agent.name, subtitle: agent.description || agent.model, body: agent.instructions, route: `/agents/${agent.id}`, updatedAt: agent.updatedAt })
-      }
-      for (const space of state.spaces ?? []) {
-        this.upsert({ kind: "space", id: space.id, title: space.name, subtitle: space.goal || "Space", body: space.goal, route: `/chat/${space.sessionId}`, updatedAt: space.updatedAt })
-      }
-      for (const character of state.characters) {
-        this.upsert({ kind: "sidekick", id: character.id, title: character.name, subtitle: character.tagline || "Sidekick", body: `${character.persona}\n${character.instructions}`, route: `/chat/${character.sessionId}`, updatedAt: character.updatedAt })
-      }
-      for (const server of state.mcp) {
-        const toolNames = server.tools.map((tool) => `${tool.name} ${tool.description}`).join(" ")
-        const resourceNames = (server.resources ?? []).map((res) => `${res.name} ${res.uri}`).join(" ")
-        this.upsert({ kind: "mcp", id: server.id, title: server.name, subtitle: `${server.tools.length} tools · ${server.status}`, body: `${server.url} ${toolNames} ${resourceNames}`, route: `/mcp/${server.id}`, updatedAt: server.updatedAt })
+      // Refresh lightweight entity rows only when their slices changed (and insert directly after bulk DELETE).
+      if (
+        !this.initialized ||
+        this.lastAgents !== state.agents ||
+        this.lastSpaces !== state.spaces ||
+        this.lastCharacters !== state.characters ||
+        this.lastMcp !== state.mcp
+      ) {
+        this.sql.exec(`DELETE FROM dex_search_fts WHERE kind IN ('agent', 'space', 'sidekick', 'mcp')`)
+        for (const agent of state.agents) {
+          this.insertRow({ kind: "agent", id: agent.id, title: agent.name, subtitle: agent.description || agent.model, body: agent.instructions, route: `/agents/${agent.id}`, updatedAt: agent.updatedAt })
+        }
+        for (const space of state.spaces ?? []) {
+          this.insertRow({ kind: "space", id: space.id, title: space.name, subtitle: space.goal || "Space", body: space.goal, route: `/chat/${space.sessionId}`, updatedAt: space.updatedAt })
+        }
+        for (const character of state.characters) {
+          this.insertRow({ kind: "sidekick", id: character.id, title: character.name, subtitle: character.tagline || "Sidekick", body: `${character.persona}\n${character.instructions}`, route: `/chat/${character.sessionId}`, updatedAt: character.updatedAt })
+        }
+        for (const server of state.mcp) {
+          const toolNames = server.tools.map((tool) => `${tool.name} ${tool.description}`).join(" ")
+          const resourceNames = (server.resources ?? []).map((res) => `${res.name} ${res.uri}`).join(" ")
+          this.insertRow({ kind: "mcp", id: server.id, title: server.name, subtitle: `${server.tools.length} tools · ${server.status}`, body: `${server.url} ${toolNames} ${resourceNames}`, route: `/mcp/${server.id}`, updatedAt: server.updatedAt })
+        }
+        this.lastAgents = state.agents
+        this.lastSpaces = state.spaces
+        this.lastCharacters = state.characters
+        this.lastMcp = state.mcp
       }
       if (!this.initialized) {
         this.sql.exec(`DELETE FROM dex_search_fts WHERE kind = 'file'`)
         for (const file of workspace.list().slice(0, 200)) {
           const rel = file.path.replace(/^\/workspace\//, "")
           const text = file.size <= 32_000 ? (workspace.readText(file.path) ?? "") : ""
-          this.upsert({ kind: "file", id: file.path, title: rel, subtitle: `${file.size} B`, body: text, route: `/files?path=${encodeURIComponent(file.path)}`, updatedAt: file.mtime })
+          this.insertRow({ kind: "file", id: file.path, title: rel, subtitle: `${file.size} B`, body: text, route: `/files?path=${encodeURIComponent(file.path)}`, updatedAt: file.mtime })
         }
         this.initialized = true
       }

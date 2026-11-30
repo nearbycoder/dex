@@ -54,31 +54,48 @@ export const emptyTranscript: TranscriptState = {
   earlier: false
 }
 
-const oldestId = (entries: ReadonlyArray<EntryRecord>) =>
-  entries.reduce<number | undefined>((oldest, entry) => (oldest === undefined || entry.id < oldest ? entry.id : oldest), undefined)
+// Tracks entry arrays verified to have strictly ascending IDs and `[...prev, ...added]` append lineage so merges/views stay O(1).
+const orderedEntries = new WeakSet<ReadonlyArray<EntryRecord>>()
+const appendLineage = new WeakMap<ReadonlyArray<EntryRecord>, { readonly prev: ReadonlyArray<EntryRecord>; readonly added: ReadonlyArray<EntryRecord> }>()
 
-/**
- * `earlier`: the agent has older entries than the snapshot's (dex.snapshot's flag). Older ones loaded before (Show
- * earlier messages) stay in front of a fresh snapshot.
- */
+const isStrictlyAscending = (entries: ReadonlyArray<EntryRecord>): boolean => {
+  if (entries.length <= 1 || orderedEntries.has(entries)) return true
+  for (let i = 1; i < entries.length; i++) if (entries[i]!.id <= entries[i - 1]!.id) return false
+  orderedEntries.add(entries)
+  return true
+}
+
+const oldestId = (entries: ReadonlyArray<EntryRecord>) => {
+  if (entries.length === 0) return undefined
+  if (orderedEntries.has(entries)) return entries[0]!.id
+  let oldest = entries[0]!.id, ascending = true
+  for (let i = 1; i < entries.length; i++) {
+    const id = entries[i]!.id
+    if (id <= entries[i - 1]!.id) ascending = false
+    if (id < oldest) oldest = id
+  }
+  if (ascending) orderedEntries.add(entries)
+  return oldest
+}
+
+/** `earlier`: the agent has older entries than the snapshot's. Older ones loaded before stay in front of a fresh snapshot. */
 export const fromSnapshot = (snapshot: SnapshotEvent, previous: TranscriptState = emptyTranscript, earlier = previous.earlier): TranscriptState => {
   const oldest = oldestId(snapshot.entries)
   const kept = oldest === undefined ? [] : previous.entries.filter((entry) => entry.id < oldest)
+  const entries = kept.length ? [...kept, ...snapshot.entries] : snapshot.entries
+  if (kept.length === 0) isStrictlyAscending(entries)
+  else if (isStrictlyAscending(kept) && orderedEntries.has(snapshot.entries)) orderedEntries.add(entries)
   return {
-    entries: kept.length ? [...kept, ...snapshot.entries] : snapshot.entries,
+    entries,
     streaming: snapshot.generation?.message ? structuredClone(snapshot.generation.message) : null,
     tools: Object.fromEntries(
-      snapshot.tools.map((slot) => [
-        slot.callId,
-        { callId: slot.callId, name: slot.name, status: slot.status, output: slot.output ?? "", details: slot.details }
-      ])
+      snapshot.tools.map((slot) => [slot.callId, { callId: slot.callId, name: slot.name, status: slot.status, output: slot.output ?? "", details: slot.details }])
     ),
     running: snapshot.run !== undefined,
     queued: snapshot.inbox.length,
     retry: snapshot.generation?.retry ?? null,
     error: null,
     loaded: true,
-    // Sent right after the snapshot; keep what's known until then.
     artifacts: previous.artifacts,
     savingArtifacts: previous.savingArtifacts,
     queue: previous.queue,
@@ -91,20 +108,52 @@ export const fromSnapshot = (snapshot: SnapshotEvent, previous: TranscriptState 
 export const withEarlier = (state: TranscriptState, older: ReadonlyArray<EntryRecord>, more: boolean): TranscriptState => {
   const oldest = oldestId(state.entries)
   const fresh = older.filter((entry) => oldest === undefined || entry.id < oldest)
-  return { ...state, entries: [...fresh, ...state.entries], earlier: more }
+  const entries = [...fresh, ...state.entries]
+  if (isStrictlyAscending(fresh) && orderedEntries.has(state.entries)) orderedEntries.add(entries)
+  return { ...state, entries, earlier: more }
 }
 
 /** Newer entries (`chatEntriesSince`'s) merged cleanly after what's already shown on reconnect. */
 export const withNewer = (state: TranscriptState, newer: ReadonlyArray<EntryRecord>): TranscriptState => {
   if (newer.length === 0) return state
-  const existing = new Set(state.entries.map((entry) => entry.id))
-  const fresh = newer.filter((entry) => !existing.has(entry.id))
+  const prev = state.entries
+  if (prev.length === 0) {
+    const out = [...newer]
+    isStrictlyAscending(out)
+    return { ...state, entries: out, loaded: true }
+  }
+  if (isStrictlyAscending(prev) && newer[0]!.id > prev[prev.length - 1]!.id && isStrictlyAscending(newer)) {
+    const next = [...prev, ...newer]
+    orderedEntries.add(next)
+    appendLineage.set(next, { prev, added: newer })
+    return { ...state, entries: next, loaded: true }
+  }
+  const existing = new Set(prev.map((e) => e.id))
+  const fresh: EntryRecord[] = []
+  for (const entry of newer) if (!existing.has(entry.id)) { existing.add(entry.id); fresh.push(entry) }
   if (fresh.length === 0) return state
-  return { ...state, entries: [...state.entries, ...fresh], loaded: true }
+  const next = [...prev, ...fresh]
+  appendLineage.set(next, { prev, added: fresh })
+  return { ...state, entries: next, loaded: true }
 }
 
-const appendEntry = (entries: ReadonlyArray<EntryRecord>, entry: EntryRecord) =>
-  entries.some((existing) => existing.id === entry.id) ? entries : [...entries, entry]
+const appendEntry = (entries: ReadonlyArray<EntryRecord>, entry: EntryRecord): ReadonlyArray<EntryRecord> => {
+  if (entries.length === 0) { const next = [entry]; orderedEntries.add(next); return next }
+  if (isStrictlyAscending(entries)) {
+    const lastId = entries[entries.length - 1]!.id
+    if (entry.id > lastId) {
+      const next = [...entries, entry]
+      orderedEntries.add(next)
+      appendLineage.set(next, { prev: entries, added: [entry] })
+      return next
+    }
+    if (entry.id === lastId) return entries
+  }
+  for (let i = entries.length - 1; i >= 0; i--) if (entries[i]!.id === entry.id) return entries
+  const next = [...entries, entry]
+  appendLineage.set(next, { prev: entries, added: [entry] })
+  return next
+}
 
 const UNSAFE_KEYS = new Set<string | number>(["__proto__", "constructor", "prototype"])
 
@@ -255,13 +304,27 @@ const userText = (message: UserMessage) => {
   return { text, images: imageParts.length, ...(files.length > 0 && { files }), ...(imageParts.length > 0 && { imageParts }) }
 }
 
+const toolResultsCache = new WeakMap<ReadonlyArray<EntryRecord>, Map<string, ToolResultMessage>>()
+
 export const toolResults = (entries: ReadonlyArray<EntryRecord>) => {
-  const results = new Map<string, ToolResultMessage>()
-  for (const entry of entries) {
-    for (const message of entry.model ?? []) {
-      if (message.role === "toolResult") results.set(message.toolCallId, message)
+  const hit = toolResultsCache.get(entries)
+  if (hit) return hit
+  const link = appendLineage.get(entries)
+  const prevMap = link ? toolResultsCache.get(link.prev) : undefined
+  if (prevMap && link) {
+    let next: Map<string, ToolResultMessage> | null = null
+    for (const entry of link.added) {
+      for (const message of entry.model ?? []) {
+        if (message.role === "toolResult") (next ??= new Map(prevMap)).set(message.toolCallId, message)
+      }
     }
+    const result = next ?? prevMap
+    toolResultsCache.set(entries, result)
+    return result
   }
+  const results = new Map<string, ToolResultMessage>()
+  for (const entry of entries) for (const message of entry.model ?? []) if (message.role === "toolResult") results.set(message.toolCallId, message)
+  toolResultsCache.set(entries, results)
   return results
 }
 
@@ -274,24 +337,25 @@ const summaryText = (entry: EntryRecord) => {
 // Per-entry memoization for user/divider items so `memo(UserRow)` keeps stable references when new entries arrive.
 const userItemCache = new WeakMap<UserMessage, Extract<DisplayItem, { kind: "user" }>>()
 const dividerItemCache = new WeakMap<EntryRecord, Extract<DisplayItem, { kind: "divider" }>>()
+const recordedItemsCache = new WeakMap<ReadonlyArray<EntryRecord>, DisplayItem[]>()
 
-/** Display items for recorded entries only; memoize on `entries` so streaming deltas don't rebuild the whole chat. */
-export const recordedDisplayItems = (entries: ReadonlyArray<EntryRecord>): DisplayItem[] => {
-  const items: DisplayItem[] = []
-  // Consecutive assistant messages (tool results don't interrupt them) are one reply.
-  let currentMessages: AssistantMessage[] | null = null
+function appendDisplayEntries(items: DisplayItem[], slice: ReadonlyArray<EntryRecord>, copyLastMessages: boolean): void {
+  let lastCloned = !copyLastMessages
   const addAssistant = (id: string, message: AssistantMessage) => {
-    const last = items.at(-1)
+    const last = items.length > 0 ? items[items.length - 1] : undefined
     const ended = message.timestamp + (message.durationMs ?? 0)
-    if (last?.kind === "assistant" && currentMessages) {
-      currentMessages.push(message)
-      items[items.length - 1] = { ...last, messages: currentMessages, endedAt: ended }
+    if (last?.kind === "assistant") {
+      const msgs = lastCloned ? (last.messages as AssistantMessage[]) : [...last.messages]
+      lastCloned = true
+      msgs.push(message)
+      items[items.length - 1] = { ...last, messages: msgs, endedAt: ended }
     } else {
-      currentMessages = [message]
-      items.push({ kind: "assistant", id, messages: currentMessages, streaming: false, endedAt: ended })
+      lastCloned = true
+      items.push({ kind: "assistant", id, messages: [message], streaming: false, endedAt: ended })
     }
   }
-  for (const entry of entries) {
+  for (let e = 0; e < slice.length; e++) {
+    const entry = slice[e]!
     // A summary's text (and a reset's handoff) is a user message for the model, not something you said.
     if (entry.kind === "pi.reset" || entry.kind === "pi.compaction") {
       let divider = dividerItemCache.get(entry)
@@ -301,14 +365,17 @@ export const recordedDisplayItems = (entries: ReadonlyArray<EntryRecord>): Displ
         divider = { kind: "divider", id: String(entry.id), label, ...(summary && { summary }) }
         dividerItemCache.set(entry, divider)
       }
-      currentMessages = null
+      lastCloned = true
       items.push(divider)
       continue
     }
-    for (const [index, message] of (entry.model ?? []).entries()) {
+    const model = entry.model
+    if (!model) continue
+    for (let index = 0; index < model.length; index++) {
+      const message = model[index]!
       const id = `${entry.id}:${index}`
       if (message.role === "user") {
-        currentMessages = null
+        lastCloned = true
         let userItem = userItemCache.get(message)
         if (!userItem || userItem.id !== id) {
           userItem = { kind: "user", id, ...userText(message) }
@@ -318,11 +385,30 @@ export const recordedDisplayItems = (entries: ReadonlyArray<EntryRecord>): Displ
       } else if (message.role === "assistant") {
         addAssistant(id, message)
       } else if (message.role === "toolResult") {
-        const last = items.at(-1)
-        if (last?.kind === "assistant") items[items.length - 1] = { ...last, endedAt: Math.max(last.endedAt ?? 0, message.timestamp) }
+        const last = items.length > 0 ? items[items.length - 1] : undefined
+        if (last?.kind === "assistant") {
+          items[items.length - 1] = { ...last, endedAt: Math.max(last.endedAt ?? 0, message.timestamp) }
+        }
       }
     }
   }
+}
+
+/** Display items for recorded entries only; memoized incrementally on append lineage so marathon chats stay O(1). */
+export const recordedDisplayItems = (entries: ReadonlyArray<EntryRecord>): DisplayItem[] => {
+  const hit = recordedItemsCache.get(entries)
+  if (hit) return hit
+  const link = appendLineage.get(entries)
+  const prevItems = link ? recordedItemsCache.get(link.prev) : undefined
+  if (prevItems && link) {
+    const items = prevItems.slice()
+    appendDisplayEntries(items, link.added, true)
+    recordedItemsCache.set(entries, items)
+    return items
+  }
+  const items: DisplayItem[] = []
+  appendDisplayEntries(items, entries, false)
+  recordedItemsCache.set(entries, items)
   return items
 }
 
@@ -338,5 +424,3 @@ export const displayItemsWithStreaming = (recorded: ReadonlyArray<DisplayItem>, 
 
 export const displayItems = (state: TranscriptState): DisplayItem[] =>
   displayItemsWithStreaming(recordedDisplayItems(state.entries), state.streaming)
-
-export const isToolCall = (block: AssistantMessage["content"][number]): block is ToolCall => block.type === "toolCall"

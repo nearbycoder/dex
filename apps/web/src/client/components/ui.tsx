@@ -1,4 +1,8 @@
-import type { ReactNode } from "react"
+import { Link } from "@tanstack/react-router"
+import { Check, Copy } from "lucide-react"
+import { type ReactNode, useEffect, useRef, useState } from "react"
+import { AGENT_COLORS, AGENT_ICONS, type AgentColor, type AgentIcon } from "~/shared/agents"
+import { AGENT_ICON_COMPONENTS } from "./agent-avatar"
 import { InfoTip } from "./info-tip"
 
 /**
@@ -118,4 +122,231 @@ export function FormBar({ children }: { children: ReactNode }) {
       {children}
     </div>
   )
+}
+
+/** Clipboard copy state that resets after `ms`. */
+export function useCopied(ms = 1_500) {
+  const [copied, setCopied] = useState(false)
+  const copy = (value: string) =>
+    navigator.clipboard.writeText(value).then(() => {
+      setCopied(true)
+      setTimeout(() => setCopied(false), ms)
+    }).catch(() => undefined)
+  return [copied, copy] as const
+}
+
+/** Triggers a browser download of a text/SVG/diff string as a file. */
+export function downloadText(content: string, filename: string, mime = "text/plain;charset=utf-8") {
+  const href = URL.createObjectURL(new Blob([content], { type: mime }))
+  const link = document.createElement("a")
+  link.href = href
+  link.download = filename
+  document.body.appendChild(link)
+  link.click()
+  link.remove()
+  setTimeout(() => URL.revokeObjectURL(href), 1_000)
+}
+
+/** A read-only mono value (URL, token, snippet) with a one-click Copy button. */
+export function CopyField({ label, value, secret = false }: { label: string; value: string; secret?: boolean }) {
+  const [copied, copy] = useCopied()
+  return (
+    <div className="min-w-0">
+      <div className="mb-1 text-xs text-zinc-500">{label}</div>
+      <div className="flex min-w-0 items-center gap-2 rounded-lg border border-zinc-800 bg-zinc-950 py-1.5 pr-1.5 pl-3">
+        <code className={`min-w-0 flex-1 truncate font-mono text-xs ${secret ? "text-amber-200" : "text-zinc-200"}`}>{value}</code>
+        <button
+          type="button"
+          onClick={() => void copy(value)}
+          className="flex shrink-0 items-center gap-1 rounded-md px-2 py-1 text-xs text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+        >
+          {copied ? <Check className="size-3.5 text-emerald-400" /> : <Copy className="size-3.5" />} {copied ? "Copied" : "Copy"}
+        </button>
+      </div>
+    </div>
+  )
+}
+
+/** Shared popover menu state: click-outside and Escape dismissal, plus automatic upward/downward flip. */
+export function usePopoverMenu() {
+  const [open, setOpen] = useState(false)
+  const [upward, setUpward] = useState(true)
+  const root = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!open) return
+    const close = (event: PointerEvent) => {
+      if (!root.current?.contains(event.target as Node)) setOpen(false)
+    }
+    const escape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") setOpen(false)
+    }
+    document.addEventListener("pointerdown", close)
+    document.addEventListener("keydown", escape)
+    return () => {
+      document.removeEventListener("pointerdown", close)
+      document.removeEventListener("keydown", escape)
+    }
+  }, [open])
+  const toggle = () => {
+    const rect = root.current?.getBoundingClientRect()
+    if (rect) setUpward(rect.top > window.innerHeight - rect.bottom)
+    setOpen((value) => !value)
+  }
+  return { open, setOpen, upward, root, toggle }
+}
+
+/** Empty-state notice for an editor whose item was deleted. */
+export function EditorMissing({ what, to, back }: { what: string; to: "/agents" | "/projects" | "/sidekicks" | "/chat" | "/mcp"; back: string }) {
+  return (
+    <div className="p-8 text-sm text-zinc-500">
+      This {what} no longer exists.{" "}
+      <Link to={to} className="text-emerald-400 hover:underline">
+        Back to {back}
+      </Link>
+    </div>
+  )
+}
+
+export function IconPicker({ value, onChange }: { value: AgentIcon; onChange: (icon: AgentIcon) => void }) {
+  return (
+    <div className="flex flex-wrap gap-1.5">
+      {AGENT_ICONS.map((icon) => {
+        const Icon = AGENT_ICON_COMPONENTS[icon]
+        const selected = icon === value
+        return (
+          <button
+            key={icon}
+            type="button"
+            title={icon}
+            aria-pressed={selected}
+            onClick={() => onChange(icon)}
+            className={`flex size-9 items-center justify-center rounded-lg border ${
+              selected ? "border-emerald-500 bg-emerald-950/40 text-emerald-300" : "border-zinc-800 text-zinc-400 hover:border-zinc-700 hover:text-zinc-100"
+            }`}
+          >
+            <Icon className="size-4.5" />
+          </button>
+        )
+      })}
+    </div>
+  )
+}
+
+export function ColorPicker({ value, onChange }: { value: AgentColor; onChange: (color: AgentColor) => void }) {
+  return (
+    <div className="flex flex-wrap gap-2">
+      {(Object.keys(AGENT_COLORS) as AgentColor[]).map((color) => {
+        const [background, foreground] = AGENT_COLORS[color]
+        const selected = color === value
+        return (
+          <button
+            key={color}
+            type="button"
+            title={color}
+            aria-pressed={selected}
+            onClick={() => onChange(color)}
+            className={`flex size-9 items-center justify-center rounded-full ring-offset-2 ring-offset-zinc-950 ${selected ? "ring-2 ring-zinc-200" : ""}`}
+            style={{ background }}
+          >
+            <span className="size-3.5 rounded-full" style={{ background: foreground }} />
+          </button>
+        )
+      })}
+    </div>
+  )
+}
+
+/** Shared card layout for the Agents, Projects, and Sidekicks index grids. */
+export function EntityCard({
+  index,
+  avatar,
+  name,
+  description,
+  children,
+  actions
+}: {
+  index: number
+  avatar: ReactNode
+  name: string
+  description: string
+  children: ReactNode
+  actions: ReactNode
+}) {
+  return (
+    <li
+      style={{ animationDelay: `${Math.min(index, 12) * 35}ms` }}
+      className="flex min-w-0 animate-rise flex-col rounded-xl border border-zinc-800 bg-zinc-900/40 p-4"
+    >
+      <div className="flex items-start gap-3">
+        {avatar}
+        <div className="min-w-0 flex-1">
+          <h2 className="truncate font-medium text-zinc-100">{name}</h2>
+          <p className="mt-0.5 line-clamp-2 text-sm text-zinc-400">{description}</p>
+        </div>
+      </div>
+      {children}
+      <div className="mt-4 flex gap-2">{actions}</div>
+    </li>
+  )
+}
+
+export const primaryCardAction = "flex flex-1 items-center justify-center gap-1.5 rounded-lg bg-zinc-800 px-3 py-1.5 text-sm text-zinc-100 hover:bg-zinc-700"
+export const secondaryCardAction = "flex items-center gap-1.5 rounded-lg border border-zinc-700 px-3 py-1.5 text-sm text-zinc-300 hover:bg-zinc-800"
+export const newEntityButton = "flex shrink-0 items-center gap-1.5 rounded-lg bg-emerald-600 px-3 py-2 text-sm font-medium text-white hover:bg-emerald-500"
+
+export function countSessionsBy(sessions: ReadonlyArray<{ readonly agentId?: string | null; readonly projectId?: string | null }> | undefined, key: "agentId" | "projectId") {
+  const counts = new Map<string, number>()
+  for (const session of sessions ?? []) {
+    const id = session[key]
+    if (id) counts.set(id, (counts.get(id) ?? 0) + 1)
+  }
+  return counts
+}
+
+/** Shared draft/save/error state for Agents, Projects, and Sidekicks editors. */
+export function useDraftEditor<T extends object>({
+  ready,
+  isNew,
+  existing,
+  createBlank,
+  onSave
+}: {
+  ready: boolean
+  isNew: boolean
+  existing: T | undefined
+  createBlank: () => T
+  onSave: (draft: T) => Promise<T>
+}) {
+  const [draft, setDraft] = useState<T | null>(null)
+  const [saving, setSaving] = useState(false)
+  const [saved, setSaved] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (draft || !ready) return
+    if (isNew) setDraft(createBlank())
+    else if (existing) setDraft({ ...existing })
+  }, [ready, existing, isNew, draft])
+
+  const update = (patch: Partial<T>) => {
+    setDraft((prev) => (prev ? { ...prev, ...patch } : prev))
+    setSaved(false)
+  }
+
+  const save = async () => {
+    if (!draft) return
+    setSaving(true)
+    setError(null)
+    try {
+      const result = await onSave(draft)
+      setDraft({ ...result })
+      setSaved(true)
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return { draft, setDraft, update, save, saving, saved, error, setError }
 }

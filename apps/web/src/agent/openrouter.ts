@@ -1,7 +1,7 @@
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy"
-import { createProvider } from "@earendil-works/pi-ai/models"
 import { type DexModel, modelsOf } from "~/shared/models"
 import type { OpenRouterAccount } from "~/shared/usage"
+import { apiKeyProvider, type KeyResolver } from "./provider-utils"
 
 /**
  * OpenRouter (https://openrouter.ai/docs): many providers' models over one OpenAI-compatible API. Dex offers only its
@@ -25,42 +25,17 @@ const APP_HEADERS = {
   "X-OpenRouter-Categories": "personal-agent,cloud-agent"
 }
 
-/**
- * OpenRouter as a pi-ai provider, with the models listed now. `resolveKey` runs before each model request, so a key
- * connected or removed in the UI applies to the next request.
- */
-export const openRouterProvider = (
-  resolveKey: () => Promise<{ key: string; source: string } | undefined>,
-  models: ReadonlyArray<DexModel> = modelsOf("openrouter")
-) =>
-  createProvider({
+/** OpenRouter as a pi-ai provider, with the models listed now. */
+export const openRouterProvider = (resolveKey: KeyResolver, models: ReadonlyArray<DexModel> = modelsOf("openrouter")) =>
+  apiKeyProvider({
     id: OPENROUTER_PROVIDER_ID,
     name: "OpenRouter",
+    keyName: "OpenRouter API key",
     baseUrl: OPENROUTER_BASE_URL,
-    auth: {
-      apiKey: {
-        name: "OpenRouter API key",
-        resolve: async () => {
-          const resolved = await resolveKey()
-          return resolved && { auth: { apiKey: resolved.key }, source: resolved.source }
-        }
-      }
-    },
-    models: models.map((model) => ({
-      id: model.apiId,
-      name: model.name,
-      api: "openai-completions" as const,
-      provider: OPENROUTER_PROVIDER_ID,
-      baseUrl: OPENROUTER_BASE_URL,
-      reasoning: Boolean(model.thinkingLevelMap),
-      input: [...model.input],
-      cost: model.cost,
-      contextWindow: model.contextWindow,
-      maxTokens: model.maxTokens,
-      headers: APP_HEADERS,
-      ...(model.thinkingLevelMap && { thinkingLevelMap: model.thinkingLevelMap })
-    })),
-    api: openAICompletionsApi()
+    resolveKey,
+    models,
+    api: openAICompletionsApi(),
+    mapModel: (model) => ({ api: "openai-completions", reasoning: Boolean(model.thinkingLevelMap), headers: APP_HEADERS })
   })
 
 export class OpenRouterError extends Error {

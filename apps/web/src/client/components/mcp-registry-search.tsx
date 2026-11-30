@@ -1,7 +1,8 @@
 import { Link } from "@tanstack/react-router"
 import { AlertTriangle, Check, ChevronRight, CircleX, Info, LoaderCircle, Plus, Search, ShieldCheck, X } from "lucide-react"
-import { useEffect, useState } from "react"
+import { useState } from "react"
 import { useDex } from "~/client/lib/dex"
+import { useDebouncedSearch } from "~/client/lib/skills"
 import type { CheckStatus, McpCheckReport, RegistryServer, RegistrySource } from "~/shared/mcp-registry"
 import { formatInstalls } from "~/shared/skills"
 
@@ -10,35 +11,7 @@ const errorText = (error: unknown) => (error instanceof Error ? error.message : 
 /** Results for `query` from `source`; the official registry waits longer (it's slow for queries it hasn't seen lately). */
 function useRegistrySearch(query: string, source: RegistrySource) {
   const { stub } = useDex()
-  const [state, setState] = useState<{ query: string; results: RegistryServer[]; loading: boolean; error: string | null }>({
-    query: "",
-    results: [],
-    loading: false,
-    error: null
-  })
-  const q = query.trim()
-  useEffect(() => {
-    if (q.length < 2) {
-      setState({ query: q, results: [], loading: false, error: null })
-      return
-    }
-    let current = true
-    setState((previous) => ({ ...previous, loading: true, error: null }))
-    const timer = setTimeout(
-      () => {
-        stub
-          .searchMcpRegistry(q, source)
-          .then((results) => current && setState({ query: q, results, loading: false, error: null }))
-          .catch((error: unknown) => current && setState({ query: q, results: [], loading: false, error: errorText(error) }))
-      },
-      source === "registry" ? 450 : 250
-    )
-    return () => {
-      current = false
-      clearTimeout(timer)
-    }
-  }, [q, stub, source])
-  return state
+  return useDebouncedSearch<RegistryServer>(query, (q) => stub.searchMcpRegistry(q, source), source === "registry" ? 450 : 250, source)
 }
 
 const STATUS_ICON: Record<CheckStatus, { icon: typeof Check; className: string }> = {

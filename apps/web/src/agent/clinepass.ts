@@ -1,50 +1,24 @@
 import { openAICompletionsApi } from "@earendil-works/pi-ai/api/openai-completions.lazy"
-import { createProvider } from "@earendil-works/pi-ai/models"
 import { Context, Effect, Layer, Option, Schema } from "effect"
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http"
 import { type DexModel, modelsOf } from "~/shared/models"
+import { apiKeyProvider, type KeyResolver } from "./provider-utils"
 
 export const CLINEPASS_PROVIDER_ID = "clinepass"
 export const CLINEPASS_BASE_URL = "https://api.cline.bot/api/v1"
 
-/**
- * ClinePass as a pi-ai provider: Cline's OpenAI-compatible Chat Completions
- * API. `resolveKey` runs before each model request, so a key connected or
- * removed in the UI applies to the next request.
- */
-export const clinePassProvider = (
-  resolveKey: () => Promise<{ key: string; source: string } | undefined>,
-  models: ReadonlyArray<DexModel> = modelsOf("clinepass")
-) =>
-  createProvider({
+/** ClinePass as a pi-ai provider: Cline's OpenAI-compatible Chat Completions API. */
+export const clinePassProvider = (resolveKey: KeyResolver, models: ReadonlyArray<DexModel> = modelsOf("clinepass")) =>
+  apiKeyProvider({
     id: CLINEPASS_PROVIDER_ID,
     name: "ClinePass",
+    keyName: "ClinePass API key",
     baseUrl: CLINEPASS_BASE_URL,
-    auth: {
-      apiKey: {
-        name: "ClinePass API key",
-        resolve: async () => {
-          const resolved = await resolveKey()
-          return resolved && { auth: { apiKey: resolved.key }, source: resolved.source }
-        }
-      }
-    },
-    models: models.map((model) => ({
-      id: model.id,
-      name: model.name,
-      api: "openai-completions" as const,
-      provider: CLINEPASS_PROVIDER_ID,
-      baseUrl: CLINEPASS_BASE_URL,
-      reasoning: true,
-      input: [...model.input],
-      cost: model.cost,
-      contextWindow: model.contextWindow,
-      maxTokens: model.maxTokens,
-      thinkingLevelMap: model.thinkingLevelMap,
-      // ClinePass accepts only the classic roles; reasoning models would otherwise get `developer`.
-      compat: { supportsDeveloperRole: false }
-    })),
-    api: openAICompletionsApi()
+    resolveKey,
+    models,
+    api: openAICompletionsApi(),
+    // ClinePass accepts only the classic roles; reasoning models would otherwise get `developer`.
+    mapModel: (model) => ({ id: model.id, api: "openai-completions", compat: { supportsDeveloperRole: false } })
   })
 
 export class ClinePassError extends Schema.TaggedError<ClinePassError>()("ClinePassError", {

@@ -1,36 +1,12 @@
 import { Link } from "@tanstack/react-router"
 import { Check, Settings2, Shield, ShieldCheck } from "lucide-react"
-import { useEffect, useRef, useState } from "react"
+import { usePopoverMenu } from "~/client/components/ui"
 import type { VpnInfo } from "~/shared/protocol"
 
 /** Composer menu for the VPN a chat's VM browser goes through (or none). */
 export function VpnPicker(props: { vpns: ReadonlyArray<VpnInfo>; selected: string | null; onChange: (id: string | null) => void; disabled?: boolean }) {
-  const [open, setOpen] = useState(false)
-  const [upward, setUpward] = useState(true)
-  const root = useRef<HTMLDivElement>(null)
+  const { open, setOpen, upward, root, toggle: toggleMenu } = usePopoverMenu()
   const current = props.vpns.find((vpn) => vpn.id === props.selected) ?? null
-
-  useEffect(() => {
-    if (!open) return
-    const close = (event: PointerEvent) => {
-      if (!root.current?.contains(event.target as Node)) setOpen(false)
-    }
-    const escape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") setOpen(false)
-    }
-    document.addEventListener("pointerdown", close)
-    document.addEventListener("keydown", escape)
-    return () => {
-      document.removeEventListener("pointerdown", close)
-      document.removeEventListener("keydown", escape)
-    }
-  }, [open])
-
-  const toggleMenu = () => {
-    const rect = root.current?.getBoundingClientRect()
-    if (rect) setUpward(rect.top > window.innerHeight - rect.bottom)
-    setOpen((value) => !value)
-  }
 
   const pick = (id: string | null) => {
     setOpen(false)

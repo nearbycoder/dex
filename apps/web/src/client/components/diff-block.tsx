@@ -2,6 +2,7 @@ import { PatchDiff } from "@pierre/diffs/react"
 import { Check, Code2, Columns2, Copy, Download, Rows2 } from "lucide-react"
 import { Component, memo, type ReactNode, useState } from "react"
 import { toast } from "sonner"
+import { downloadText, useCopied } from "./ui"
 
 class DiffBoundary extends Component<{ fallback: ReactNode; children: ReactNode }, { failed: boolean }> {
   override state = { failed: false }
@@ -17,26 +18,10 @@ class DiffBoundary extends Component<{ fallback: ReactNode; children: ReactNode 
 export default memo(function DiffBlock({ code, fallback }: { code: string; fallback: ReactNode }) {
   const [style, setStyle] = useState<"unified" | "split">("unified")
   const [raw, setRaw] = useState(false)
-  const [copied, setCopied] = useState(false)
-
-  const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(code)
-      setCopied(true)
-      setTimeout(() => setCopied(false), 1800)
-    } catch {}
-  }
+  const [copied, copyText] = useCopied(1_800)
 
   const download = () => {
-    const blob = new Blob([code], { type: "text/x-diff;charset=utf-8" })
-    const href = URL.createObjectURL(blob)
-    const link = document.createElement("a")
-    link.href = href
-    link.download = "changes.diff"
-    document.body.appendChild(link)
-    link.click()
-    link.remove()
-    setTimeout(() => URL.revokeObjectURL(href), 1000)
+    downloadText(code, "changes.diff", "text/x-diff;charset=utf-8")
     toast.success("Downloaded changes.diff")
   }
 
@@ -80,7 +65,7 @@ export default memo(function DiffBlock({ code, fallback }: { code: string; fallb
             </button>
             <button
               type="button"
-              onClick={() => void copy()}
+              onClick={() => void copyText(code)}
               className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
             >
               {copied ? <Check className="size-3 text-emerald-400" /> : <Copy className="size-3" />}

@@ -235,10 +235,6 @@ export const lookDefinition = (look: Pick<SidekickLook, "shape" | "custom">): Av
   return definitionOf(SHAPE_BY_KEY.get(look.shape) ?? SHAPES[0])
 }
 
-/** A look's shape name, for people and models. */
-export const shapeName = (look: Pick<SidekickLook, "shape" | "custom">) =>
-  look.shape === "custom" ? (look.custom?.name ?? "Custom") : (SHAPE_BY_KEY.get(look.shape)?.name ?? SHAPES[0].name)
-
 /** A look's material, defaulting to flat when absent (looks saved before materials existed). */
 export const lookMaterial = (look?: Pick<SidekickLook, "material"> | null): Material =>
   typeof look?.material === "string" && MATERIAL_SET.has(look.material) ? (look.material as Material) : "flat"

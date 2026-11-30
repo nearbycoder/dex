@@ -95,51 +95,6 @@ export class UsageLedger {
     }
   }
 
-  /** One subscription's tokens and their cost over a period. */
-  modelUsage(provider: ModelProvider, since: number, until: number, titles: ReadonlyMap<string, string>): ClineUsage {
-    const rows = this.sql
-      .exec<LlmRow>(
-        `SELECT at, session_id, model, input, output, cache_read, total_tokens, cost FROM dex_usage_llm
-         WHERE at >= ? AND at <= ? AND coalesce(provider, 'clinepass') = ?`,
-        since, until, provider
-      )
-      .toArray()
-    const byModel = new Map<string, { model: string; responses: number; totalTokens: number; listCost: number }>()
-    const byChat = new Map<string, { sessionId: string; title: string; totalTokens: number; listCost: number }>()
-    let input = 0, output = 0, cacheRead = 0, total = 0, cost = 0
-    for (const row of rows) {
-      input += row.input
-      output += row.output
-      cacheRead += row.cache_read
-      total += row.total_tokens
-      cost += row.cost
-      const model = byModel.get(row.model) ?? { model: row.model, responses: 0, totalTokens: 0, listCost: 0 }
-      model.responses++
-      model.totalTokens += row.total_tokens
-      model.listCost += row.cost
-      byModel.set(row.model, model)
-      const chat = byChat.get(row.session_id) ?? {
-        sessionId: row.session_id,
-        title: titles.get(row.session_id) ?? "Deleted chat",
-        totalTokens: 0,
-        listCost: 0
-      }
-      chat.totalTokens += row.total_tokens
-      chat.listCost += row.cost
-      byChat.set(row.session_id, chat)
-    }
-    return {
-      responses: rows.length,
-      inputTokens: input,
-      outputTokens: output,
-      cacheReadTokens: cacheRead,
-      totalTokens: total,
-      listCost: cost,
-      byModel: [...byModel.values()].sort((a, b) => b.listCost - a.listCost),
-      byChat: [...byChat.values()].sort((a, b) => b.listCost - a.listCost).slice(0, 10)
-    }
-  }
-
   /** Every subscription's usage, daily cost, and total daily tokens in a single range scan. */
   allModelUsage(
     since: number,
@@ -253,19 +208,6 @@ export class UsageLedger {
     return totals
   }
 
-  modelDaily(provider: ModelProvider, since: number, until: number): Map<string, number> {
-    const daily = new Map<string, number>()
-    const rows = this.sql.exec<{ at: number; cost: number }>(
-      `SELECT at, cost FROM dex_usage_llm WHERE at >= ? AND at <= ? AND coalesce(provider, 'clinepass') = ?`,
-      since, until, provider
-    )
-    for (const row of rows) {
-      const dayKey = utcDate(row.at)
-      daily.set(dayKey, (daily.get(dayKey) ?? 0) + row.cost)
-    }
-    return daily
-  }
-
   /** Tokens and responses per UTC day, across every subscription. */
   tokensDaily(since: number, until: number): Map<string, { tokens: number; responses: number }> {
     const daily = new Map<string, { tokens: number; responses: number }>()
@@ -277,14 +219,6 @@ export class UsageLedger {
       daily.set(dayKey, day)
     }
     return daily
-  }
-
-  /** One subscription's token cost over a period. */
-  modelSpend(provider: ModelProvider, since: number, until: number): number {
-    return this.sql.exec<{ cost: number | null }>(
-      `SELECT sum(cost) AS cost FROM dex_usage_llm WHERE at >= ? AND at <= ? AND coalesce(provider, 'clinepass') = ?`,
-      since, until, provider
-    ).one().cost ?? 0
   }
 
   earliest(): number | null {
