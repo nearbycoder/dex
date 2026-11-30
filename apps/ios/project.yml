@@ -60,6 +60,11 @@ targets:
         CODE_SIGN_ENTITLEMENTS: Dex/Dex.entitlements
         SUPPORTS_MACCATALYST: "NO"
         GENERATE_INFOPLIST_FILE: "NO"
+        # ExecuTorch backends (CoreML, XNNPACK) and kernels register via C++ static constructors inside static
+        # archives in XCFrameworks; -all_load prevents the linker from dropping them before initialization runs.
+        OTHER_LDFLAGS:
+          - "$(inherited)"
+          - "-all_load"
       configs:
         # APNs' sandbox for builds from Xcode, production for TestFlight and the App Store. The app reads it back from
         # its Info.plist (DexApsEnvironment) to tell the agent which one its token belongs to.

@@ -2,7 +2,7 @@ import CryptoKit
 import Foundation
 import Testing
 @testable import DexCore
-@testable import DexVoice
+import DexVoice
 
 /// A fixture from Fixtures/Voice.
 private func voiceFixture(_ name: String) throws -> Data {
@@ -367,7 +367,8 @@ final class Fractions: @unchecked Sendable {
 @Suite struct VoiceServerTests {
     @Test func modelAndVoiceURLsIncludePinnedRevisions() {
         let server = VoiceServer(server: URL(string: "https://dex.example.com")!, token: nil)
-        #expect(server.modelURL(.reverbMlxInt4).absoluteString == "https://dex.example.com/api/voice/model/reverb-mlx-int4.pte?v=v1.0.0")
+        #expect(server.modelURL(.reverbXnnpack8da8w).absoluteString == "https://dex.example.com/api/voice/model/reverb-xnnpack-8da8w.pte?v=v1.0.0")
+        #expect(server.modelURL(.reverbCodecDecoderCoreML).absoluteString == "https://dex.example.com/api/voice/model/reverb-codec-decoder-coreml-fp16.pte?v=v1.0.0")
         #expect(server.modelURL(.whisperBaseCoreML).absoluteString == "https://dex.example.com/api/voice/model/whisper-base-coreml-fp16.pte?v=v0.11.1")
         #expect(server.presetVoiceURL("en_female_narrator").absoluteString == "https://dex.example.com/api/voice/preset/en_female_narrator.json?v=v1.0.0")
         #expect(server.customVoiceURL("custom-1", updatedAt: 12345).absoluteString == "https://dex.example.com/api/voice/custom/custom-1?v=12345")
@@ -407,8 +408,12 @@ final class Fractions: @unchecked Sendable {
         }
         let directory = FileManager.default.temporaryDirectory.appending(path: "dex-voice-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: directory) }
-        // Legacy tiny-voca directory gets cleaned up once a new model downloads.
+        // Legacy tiny-voca directory and superseded MLX Reverb export get cleaned up once a new model downloads.
         try FileManager.default.createDirectory(at: directory.appending(path: "tiny-voca-old"), withIntermediateDirectories: true)
+        let legacyMlxDir = directory.appending(path: "models-\(VoiceText.reverbRevision)")
+        try FileManager.default.createDirectory(at: legacyMlxDir, withIntermediateDirectories: true)
+        let legacyMlxFile = legacyMlxDir.appending(path: VoiceModelKey.reverbMlxInt4.rawValue)
+        try Data("stale".utf8).write(to: legacyMlxFile)
 
         let store = VoiceModelStore(directory: directory)
         let server = VoiceServer(server: URL(string: "https://bundle.test")!, token: "tok", session: StubProtocol.session)
@@ -418,6 +423,7 @@ final class Fractions: @unchecked Sendable {
         #expect(try Data(contentsOf: try #require(files[.whisperTokenizer])) == modelA)
         #expect(fractions.values.last == 1.0 && fractions.values == fractions.values.sorted())
         #expect(!FileManager.default.fileExists(atPath: directory.appending(path: "tiny-voca-old").path))
+        #expect(!FileManager.default.fileExists(atPath: legacyMlxFile.path))
         // Cached on second call: no more downloads.
         _ = try await store.ensureBundle([.reverbTokenizer, .whisperTokenizer], from: server) { _ in }
         #expect(downloads.count == 2)
@@ -689,5 +695,64 @@ func until(_ condition: @MainActor () -> Bool, sourceLocation: SourceLocation = 
         let finished: [DisplayItem] = Array(items.dropLast()) + [.assistant(id: "a2", messages: [assistant("Done.", at: 9)], streaming: false, endedAt: 10)]
         #expect(CallReply.latest(finished, running: false)?.done == true)
         #expect(CallReply.latest(finished, running: true)?.done == false)
+    }
+}
+
+/// Opt-in real ExecuTorch end-to-end smoke test (set `DEX_VOICE_SMOKE_DIR` to a folder containing the downloaded
+/// `.pte`, tokenizer, and `en_female_narrator.json` files and run with `swift test -Xlinker -all_load --filter ReverbSmokeTests`).
+@Suite(.enabled(if: ProcessInfo.processInfo.environment["DEX_VOICE_SMOKE_DIR"] != nil))
+struct ReverbSmokeTests {
+    @Test func reverbSynthesisCloningAndWhisperRunEndToEnd() async throws {
+        let srcDir = URL(fileURLWithPath: try #require(ProcessInfo.processInfo.environment["DEX_VOICE_SMOKE_DIR"]))
+        let storeDir = FileManager.default.temporaryDirectory.appending(path: "dex-et-smoke-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: storeDir) }
+
+        let fm = FileManager.default
+        let mapping: [(String, VoiceModelKey)] = [
+            ("reverb_xnnpack_8da8w.pte", .reverbXnnpack8da8w),
+            ("codec_decoder_coreml_fp16.pte", .reverbCodecDecoderCoreML),
+            ("codec_encoder_coreml_int4.pte", .reverbCodecEncoderCoreML),
+            ("whisper_base_coreml_fp16.pte", .whisperBaseCoreML),
+            ("reverb-tokenizer.json", .reverbTokenizer),
+            ("whisper-tokenizer.json", .whisperTokenizer)
+        ]
+        for (srcName, key) in mapping {
+            let folder = storeDir.appending(path: "models-\(key.version)", directoryHint: .isDirectory)
+            try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+            try fm.createSymbolicLink(at: folder.appending(path: key.rawValue), withDestinationURL: srcDir.appending(path: srcName))
+        }
+        let presetFolder = storeDir.appending(path: "presets-\(VoiceText.reverbRevision)", directoryHint: .isDirectory)
+        try fm.createDirectory(at: presetFolder, withIntermediateDirectories: true)
+        try fm.createSymbolicLink(
+            at: presetFolder.appending(path: "en_female_narrator.json"),
+            withDestinationURL: srcDir.appending(path: "en_female_narrator.json")
+        )
+
+        let server = VoiceServer(server: URL(string: "https://smoke-offline.invalid")!, token: "tok", session: StubProtocol.session)
+        let store = VoiceModelStore(directory: storeDir)
+
+        // 1. Reverb-TTS synthesis (XNNPACK 8da8w backbone + CoreML fp16 Higgs codec decoder)
+        let synth = ReverbSynthesizer(server: server, store: store)
+        let text = "Hello from Dex! Voice calls and voice cloning are working great today."
+        let audio24k = try await synth.synthesize(text, voice: .enFemaleNarrator, language: .en, updatedAt: nil)
+        let peak = audio24k.map { abs($0) }.max() ?? 0
+        #expect(audio24k.count >= VoiceCodec.minFrames * VoiceCodec.frameSamples)
+        #expect(peak > 0.05 && peak <= 1.0)
+        #expect(audio24k.allSatisfy { $0.isFinite })
+
+        // 2. Zero-shot voice cloning (CoreML int4 Higgs codec encoder)
+        let cloned = try await synth.cloneVoice(samples24k: audio24k, transcript: text, language: .en) { _ in }
+        let decodedCodes = try VoiceCodec.decodeCodesB64(cloned.codesB64)
+        #expect(cloned.frames >= VoiceCodec.minFrames)
+        #expect(decodedCodes.count == VoiceCodec.codebooks * cloned.frames)
+        #expect(decodedCodes.allSatisfy { $0 >= 0 && $0 < Int32(VoiceCodec.codes) })
+
+        // 3. On-device Whisper transcription roundtrip (CoreML fp16 whisper-base)
+        let synth16k = VoiceAudioDecoder.resample(audio24k, from: Double(VoiceText.sampleRate), to: Double(VoiceText.whisperSampleRate))
+        let whisper = WhisperTranscriber(server: server, store: store)
+        let transcript = try await whisper.transcribe(samples16k: synth16k, language: nil, task: .transcribe) { _ in }
+        let words = Set(VoiceText.words(transcript.text))
+        #expect(transcript.language == .en)
+        #expect(words.contains("voice") && words.contains("working"))
     }
 }

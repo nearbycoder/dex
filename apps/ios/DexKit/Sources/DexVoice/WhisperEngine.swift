@@ -2,7 +2,7 @@ import DexCore
 import ExecuTorch
 import Foundation
 
-/// Low-level ExecuTorch runner for multilingual `whisper-base` (CoreML fp16 or MLX int8) supporting both
+/// Low-level ExecuTorch runner for multilingual `whisper-base` (CoreML fp16) supporting both
 /// transcription (in the spoken language) and translation into English, plus automatic language detection.
 final class WhisperExecuTorchRunner: @unchecked Sendable {
     private static let maxSeqLen = 128

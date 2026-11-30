@@ -13,8 +13,8 @@ let package = Package(
         .library(name: "DexVoice", targets: ["DexVoice"])
     ],
     dependencies: [
-        // Runs Reverb-TTS (MLX + CoreML) and Whisper (CoreML/MLX) on-device via ExecuTorch.
-        // Pinned to an exact SwiftPM release commit (swiftpm-1.6.0.20261130) with MLX + CoreML + XNNPACK delegates.
+        // Runs Reverb-TTS (XNNPACK + CoreML) and Whisper (CoreML) on-device via ExecuTorch.
+        // Pinned to an exact SwiftPM release commit (swiftpm-1.6.0.20261130) with CoreML + XNNPACK delegates.
         .package(url: "https://github.com/pytorch/executorch", revision: "75dee83109eab7200ead7684c77b1fcea38307b9")
     ],
     targets: [
@@ -28,7 +28,6 @@ let package = Package(
             dependencies: [
                 "DexCore",
                 .product(name: "executorch", package: "executorch"),
-                .product(name: "backend_mlx", package: "executorch"),
                 .product(name: "backend_coreml", package: "executorch"),
                 .product(name: "backend_xnnpack", package: "executorch"),
                 .product(name: "kernels_optimized", package: "executorch"),

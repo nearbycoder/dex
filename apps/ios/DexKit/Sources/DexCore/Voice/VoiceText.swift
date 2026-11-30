@@ -1,8 +1,8 @@
 import Foundation
 
 // Voice calls and voice cloning with Reverb-TTS (https://github.com/software-mansion-labs/Reverb-TTS) and Whisper
-// (mirrors apps/web/src/shared/voice.ts). Each app runs Reverb-TTS + Higgs Audio v2 24 kHz codec on-device (MLX + CoreML
-// via ExecuTorch on iOS/macOS), with on-demand model downloads proxied through Dex (/api/voice/model/<key>).
+// (mirrors apps/web/src/shared/voice.ts). Each app runs Reverb-TTS + Higgs Audio v2 24 kHz codec on-device
+// (XNNPACK + CoreML via ExecuTorch on iOS/macOS), with on-demand model downloads proxied through Dex (/api/voice/model/<key>).
 // Cloned voices are encoded on-device into compact [8, frames] uint16 codec codes (~4-10 KB), stored in DexAgent,
 // and synced across Web, iOS, and Android.
 //
@@ -338,6 +338,7 @@ public enum VoiceCodec {
 
 /// Keys served by Dex's `/api/voice/model/<key>` proxy for iOS/macOS ExecuTorch models.
 public enum VoiceModelKey: String, CaseIterable, Sendable, Hashable {
+    case reverbXnnpack8da8w = "reverb-xnnpack-8da8w.pte"
     case reverbMlxInt4 = "reverb-mlx-int4.pte"
     case reverbCodecDecoderCoreML = "reverb-codec-decoder-coreml-fp16.pte"
     case reverbCodecEncoderCoreML = "reverb-codec-encoder-coreml-int4.pte"
@@ -351,7 +352,7 @@ public enum VoiceModelKey: String, CaseIterable, Sendable, Hashable {
     /// Pinned upstream revision tag used as the cache-busting query string (`?v=...`).
     public var version: String {
         switch self {
-        case .reverbMlxInt4, .reverbTokenizer: VoiceText.reverbRevision
+        case .reverbXnnpack8da8w, .reverbMlxInt4, .reverbTokenizer: VoiceText.reverbRevision
         case .reverbCodecDecoderCoreML, .reverbCodecEncoderCoreML: VoiceText.reverbCodecRevision
         case .whisperBaseCoreML, .whisperBaseMlx, .whisperTokenizer: VoiceText.whisperRevision
         case .legacyTinyVoca: String(VoiceText.revision.prefix(12))
@@ -361,6 +362,7 @@ public enum VoiceModelKey: String, CaseIterable, Sendable, Hashable {
     /// Approximate size in bytes for weighted multi-file download progress before Content-Length arrives.
     public var approximateBytes: Int64 {
         switch self {
+        case .reverbXnnpack8da8w: 326_000_000
         case .reverbMlxInt4: 232_000_000
         case .reverbCodecDecoderCoreML: 44_000_000
         case .reverbCodecEncoderCoreML: 136_000_000

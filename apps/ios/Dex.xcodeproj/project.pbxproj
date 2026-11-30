@@ -721,6 +721,10 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-all_load",
+				);
 				PRODUCT_BUNDLE_IDENTIFIER = dev.trydex.Dex;
 				PRODUCT_NAME = Dex;
 				SDKROOT = iphoneos;
@@ -847,6 +851,10 @@
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
+				);
+				OTHER_LDFLAGS = (
+					"$(inherited)",
+					"-all_load",
 				);
 				PRODUCT_BUNDLE_IDENTIFIER = dev.trydex.Dex;
 				PRODUCT_NAME = Dex;

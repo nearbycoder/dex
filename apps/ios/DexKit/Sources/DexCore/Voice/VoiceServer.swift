@@ -548,5 +548,10 @@ public actor VoiceModelStore {
                 try? fm.removeItem(at: item)
             }
         }
+        // Reclaim the superseded MLX Reverb export if an older TestFlight build cached it.
+        let legacyMlx = fileURL(for: .reverbMlxInt4)
+        if fm.fileExists(atPath: legacyMlx.path) {
+            try? fm.removeItem(at: legacyMlx)
+        }
     }
 }

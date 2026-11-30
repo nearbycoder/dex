@@ -2,7 +2,7 @@ import DexCore
 import ExecuTorch
 import Foundation
 
-// DexVoice: Reverb-TTS (MLX int4 backbone + CoreML fp16 Higgs codec decoder + lazy CoreML int4 Higgs codec encoder)
+// DexVoice: Reverb-TTS (XNNPACK 8da8w backbone + CoreML fp16 Higgs codec decoder + lazy CoreML int4 Higgs codec encoder)
 // on ExecuTorch, apart from DexCore so only the app links the ExecuTorch runtime, not widgets or notification extensions.
 
 /// Low-level ExecuTorch runner for Reverb-TTS synthesis and optional zero-shot voice encoding.
@@ -211,7 +211,7 @@ public actor ReverbSynthesizer: VoiceSynthesizing, VoiceCloning {
     private var customVoiceCache: [String: ReverbVoiceReference] = [:]
 
     public static let ttsBundle: [VoiceModelKey] = [
-        .reverbMlxInt4,
+        .reverbXnnpack8da8w,
         .reverbCodecDecoderCoreML,
         .reverbTokenizer
     ]
@@ -231,7 +231,7 @@ public actor ReverbSynthesizer: VoiceSynthesizing, VoiceCloning {
         let store = store
         let task = Task<ReverbExecuTorchRunner, Error> {
             let files = try await store.ensureBundle(Self.ttsBundle, from: server, progress: progress)
-            guard let backbone = files[.reverbMlxInt4],
+            guard let backbone = files[.reverbXnnpack8da8w],
                   let decoder = files[.reverbCodecDecoderCoreML],
                   let tokenizer = files[.reverbTokenizer] else {
                 throw VoiceError("Voice model files are incomplete.")
@@ -291,7 +291,7 @@ public actor ReverbSynthesizer: VoiceSynthesizing, VoiceCloning {
         }
 
         // If the main runner is already loaded, reuse it; otherwise run a standalone encoder module so cloning
-        // doesn't force downloading the 232 MB Reverb TTS backbone before the user even previews or calls!
+        // doesn't force downloading the 326 MB Reverb TTS backbone before the user even previews or calls!
         let (codes, frames, speechFrames): ([Int32], Int, Int)
         if let runnerTask, let runner = try? await runnerTask.value {
             if !encoderLoaded {
