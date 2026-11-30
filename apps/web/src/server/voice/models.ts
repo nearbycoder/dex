@@ -190,10 +190,11 @@ export function resolvePresetVoice(rawName: string): UpstreamModelSpec | null {
 export async function proxyModelFile(request: Request, spec: UpstreamModelSpec, head: boolean): Promise<Response> {
   const range = request.headers.get("range")
   const baseHeaders: Record<string, string> = {
-    "cache-control": "private, max-age=31536000, immutable",
+    "cache-control": range ? "private, no-store" : "private, max-age=31536000, immutable",
     etag: spec.etag,
     "content-type": spec.contentType,
-    "accept-ranges": "bytes"
+    "accept-ranges": "bytes",
+    vary: "Range"
   }
   if (!range && !head) {
     const ifNoneMatch = request.headers.get("if-none-match") ?? ""
@@ -208,7 +209,8 @@ export async function proxyModelFile(request: Request, spec: UpstreamModelSpec, 
     headers: upstreamHeaders,
     redirect: "follow",
     signal: AbortSignal.timeout(60_000),
-    cf: { cacheTtl: 365 * 86_400, cacheEverything: true }
+    // Let byte-range requests stream straight through without forcing a full-object edge cache fill.
+    ...(range ? {} : { cf: { cacheTtl: 365 * 86_400, cacheEverything: true } })
   })
   if (!upstream.ok && upstream.status !== 206) {
     void upstream.body?.cancel()

@@ -131,4 +131,49 @@ final class CallUITests: ChatTestCase {
         }
         XCTAssertTrue(picked.isSelected, "the voice was saved")
     }
+
+    func testCloneVoiceSheetStaysOpenAndClones() {
+        openChat("s-muse")
+        let more = element("chat.menu")
+        XCTAssertTrue(more.waitForExistence(timeout: 10))
+        more.tap()
+        element("chat.menu.about").tap()
+        XCTAssertTrue(element("character.name").waitForExistence(timeout: 10), "her page opens")
+
+        let cloneButton = element("character.voice.clone")
+        var tries = 0
+        while !(cloneButton.exists && cloneButton.isHittable) && tries < 12 {
+            app.collectionViews.allElementsBoundByIndex.last { $0.isHittable }?.swipeUp(velocity: .slow)
+            tries += 1
+        }
+        XCTAssertTrue(cloneButton.isHittable, "Clone a Voice row is reachable")
+        cloneButton.tap()
+
+        // Regression test: sheet must open AND stay open (never immediately self-dismiss).
+        let record = element("voice.clone.record")
+        let upload = element("voice.clone.upload")
+        XCTAssertTrue(record.waitForExistence(timeout: 5), "Clone Voice sheet opens")
+        XCTAssertTrue(upload.exists, "Import button is shown")
+        Thread.sleep(forTimeInterval: 1.5)
+        XCTAssertTrue(record.exists && record.isHittable, "Clone Voice sheet stays open")
+        snapshot("clone-voice-empty")
+
+        // Record a mock 4s clip, auto-transcribe with mock Whisper, and save.
+        record.tap()
+        let transcribe = element("voice.clone.transcribe")
+        XCTAssertTrue(transcribe.waitForExistence(timeout: 5))
+        XCTAssertTrue(transcribe.isEnabled, "Transcribe activates once a clip is captured")
+        snapshot("clone-voice-loaded")
+
+        transcribe.tap()
+        let save = element("voice.clone.save")
+        let saveEnabled = expectation(for: NSPredicate(format: "isEnabled == true"), evaluatedWith: save)
+        XCTAssertEqual(XCTWaiter.wait(for: [saveEnabled], timeout: 10), .completed, "Save activates once Whisper fills the transcript")
+        snapshot("clone-voice-ready")
+
+        save.tap()
+        XCTAssertTrue(waitGone(element("voice.clone.transcript"), timeout: 10), "Clone Voice sheet dismisses after saving")
+        XCTAssertTrue(text("My Voice").waitForExistence(timeout: 10), "New cloned voice appears in the Voice section")
+        snapshot("clone-voice-saved")
+    }
 }

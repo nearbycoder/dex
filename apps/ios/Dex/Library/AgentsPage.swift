@@ -322,6 +322,7 @@ struct AgentEditor: View {
         } message: {
             Text("Its chats stay, as plain chats.")
         }
+        .voicePickerPresentations()
     }
 
     @ToolbarContentBuilder

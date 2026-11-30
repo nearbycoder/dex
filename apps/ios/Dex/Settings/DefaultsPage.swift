@@ -143,6 +143,7 @@ struct DefaultsPage: View {
                 }
                 .presentationDetents([.large])
             }
+            .voicePickerPresentations()
             .onAppear {
                 guard !loaded else { return }
                 loaded = true

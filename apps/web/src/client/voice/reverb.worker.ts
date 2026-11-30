@@ -5,7 +5,6 @@ import {
   createTextToSpeech,
   createVoiceMaker,
   initRunntime,
-  type RangeSource,
   type TextToSpeech,
   type Voice as RunntimeVoice,
   type VoiceMaker,
@@ -77,27 +76,6 @@ function verbalize(text: string, language: ReverbLanguage): string {
   return instance.process(text)
 }
 
-/** Byte-range source backed by Dex's authenticated /api/voice/model/<key> proxy. */
-function dexRangeSource(url: string): RangeSource {
-  return {
-    async read(begin: number, end: number): Promise<Uint8Array> {
-      const response = await fetch(url, {
-        credentials: "same-origin",
-        headers: { Range: `bytes=${begin}-${end - 1}` }
-      })
-      if (!response.ok && response.status !== 206) {
-        throw new Error(response.status === 401 ? "Sign in again to use voice." : `Couldn't download voice weights (${response.status}).`)
-      }
-      const buf = await response.arrayBuffer()
-      // If a server ignored Range and returned the full body, slice to the requested range.
-      if (response.status === 200 && (begin > 0 || buf.byteLength > end - begin)) {
-        return new Uint8Array(buf.slice(begin, end))
-      }
-      return new Uint8Array(buf)
-    }
-  }
-}
-
 let gpuInit: Promise<void> | undefined
 const ensureGpu = () => {
   gpuInit ??= (async () => {
@@ -119,6 +97,8 @@ const getCache = () => {
   return cachePromise
 }
 
+// Pass plain same-origin URLs so ruNNtime's built-in httpRangeSource sends the session cookie, retries transient
+// failures, and derives a distinct OPFS cacheId per file (passing a RangeSource for codecPath leaves cacheId undefined).
 const MODEL_URL = voiceModelUrl("reverb-runntime-int4.safetensors", REVERB_REVISION)
 const CODEC_URL = voiceModelUrl("reverb-codec-combined.safetensors", REVERB_CODEC_RUNNTIME_REVISION)
 const TOKENIZER_URL = voiceModelUrl("reverb-tokenizer.json", REVERB_REVISION)
@@ -134,14 +114,13 @@ const loadTts = () => {
     let fetched = 0
     return createTextToSpeech(
       {
-        modelPath: dexRangeSource(MODEL_URL),
-        codecPath: dexRangeSource(CODEC_URL),
+        modelPath: MODEL_URL,
+        codecPath: CODEC_URL,
         tokenizerPath: TOKENIZER_URL,
         verbalize
       },
       {
         cache,
-        cacheId: `reverb-int4-${REVERB_REVISION}`,
         onBytes: (chunk) => {
           fetched += chunk
           post({ type: "progress", stage: "tts", loaded: Math.min(fetched, totalExpected), total: totalExpected })
@@ -166,12 +145,11 @@ const loadVoiceMaker = () => {
     let fetched = 0
     return createVoiceMaker(
       {
-        codecPath: dexRangeSource(CODEC_URL),
+        codecPath: CODEC_URL,
         verbalize
       },
       {
         cache,
-        cacheId: `reverb-codec-${REVERB_CODEC_RUNNTIME_REVISION.slice(0, 12)}`,
         onBytes: (chunk) => {
           fetched += chunk
           post({ type: "progress", stage: "encoder", loaded: Math.min(fetched, totalExpected), total: totalExpected })

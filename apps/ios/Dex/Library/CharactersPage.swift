@@ -444,6 +444,7 @@ struct CharacterEditor: View {
             Text("Your conversations with them stay, as ordinary chats.")
         }
         .modifier(OptionalStartOver(character: existing, isPresented: $confirmRestart) { if inSheet { dismiss() } })
+        .voicePickerPresentations()
     }
 
     @ToolbarContentBuilder
