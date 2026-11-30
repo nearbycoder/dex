@@ -80,6 +80,7 @@ import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.RadioButton
 import androidx.compose.ui.semantics.Role
 import dev.trydex.android.ui.chat.ModelPicker
+import dev.trydex.android.ui.chat.VoicePicker
 import dev.trydex.android.ui.components.Bone
 import dev.trydex.android.ui.components.BoneRows
 import dev.trydex.android.ui.components.CharacterAvatar
@@ -108,13 +109,7 @@ import dev.trydex.core.model.SidekickLooks
 import androidx.compose.foundation.border
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Job
-import dev.trydex.core.model.Voice
 import dev.trydex.core.model.Voices
-import dev.trydex.core.voice.sayOnce
-import androidx.compose.material.icons.automirrored.rounded.VolumeUp
-import androidx.compose.material.icons.rounded.Stop
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.time.Instant
@@ -473,12 +468,13 @@ private fun CharacterForm(draft: CharacterProfile, state: DexState, onChange: ((
     }
 
     SectionCard {
-        ProfileField("Voice", "How they sound on calls. Tap a voice to hear their greeting in it.") {
+        ProfileField("Voice", "How they sound on calls. Tap a voice to hear their greeting, or clone your own voice.") {
             VoicePicker(
                 // Without one chosen, the one from their id (a new one's name, which saving keeps).
-                selected = Voices.voiceOf(draft.id.ifEmpty { draft.name }, draft.voice),
+                selected = Voices.voiceOf(draft.id.ifEmpty { draft.name }, draft.voice, state.customVoiceIds),
+                customVoices = state.voices,
                 line = draft.greeting.ifBlank { "Hi, I'm ${draft.name.ifBlank { "your sidekick" }}." },
-                onPick = { voice -> onChange { it.copy(voice = voice.id) } },
+                onPick = { voice -> if (voice != null) onChange { it.copy(voice = voice.id) } },
             )
         }
     }
@@ -506,60 +502,6 @@ private fun CharacterForm(draft: CharacterProfile, state: DexState, onChange: ((
         ProfileField("MCP servers", "Tools from these servers are always on in their conversation.") {
             ProfileMcpChips(state, draft.mcpServers, tag = "character-mcp") { ids -> onChange { it.copy(mcpServers = ids) } }
         }
-    }
-}
-
-/** tiny-voca's two voices; picking one plays [line] in it (tapping it again while it plays stops it). */
-@Composable
-private fun VoicePicker(selected: Voice, line: String, onPick: (Voice) -> Unit) {
-    val devices = LocalApp.current.graph.voice
-    val scope = rememberCoroutineScope()
-    var playing by remember { mutableStateOf<Pair<Voice, Job>?>(null) }
-    var progress by remember { mutableStateOf<Float?>(null) }
-    var error by remember { mutableStateOf<String?>(null) }
-
-    fun play(voice: Voice) {
-        playing?.second?.cancel()
-        error = null
-        progress = null
-        val job = scope.launch {
-            try {
-                sayOnce(devices.speech, devices.player(preview = true), line, voice) { fraction -> progress = fraction }
-            } catch (cause: CancellationException) {
-                throw cause
-            } catch (cause: Exception) {
-                error = cause.message ?: "Their voice isn't available right now."
-            }
-        }
-        playing = voice to job
-        job.invokeOnCompletion { if (playing?.second == job) playing = null }
-    }
-
-    Column(Modifier.selectableGroup()) {
-        Voice.entries.forEach { voice ->
-            val busy = playing?.first == voice
-            Row(
-                Modifier.fillMaxWidth().heightIn(min = 48.dp)
-                    .selectable(selected = voice == selected, role = Role.RadioButton) {
-                        onPick(voice)
-                        if (busy) playing?.second?.cancel() else play(voice)
-                    }
-                    .testTag("voice-${voice.id}"),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                RadioButton(selected = voice == selected, onClick = null)
-                Text(voice.label, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(start = 12.dp).weight(1f))
-                val percent = progress?.takeIf { busy && it < 1f }
-                if (percent != null) Text("${(percent * 100).roundToInt()}%", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Icon(
-                    if (busy) Icons.Rounded.Stop else Icons.AutoMirrored.Rounded.VolumeUp,
-                    contentDescription = if (busy) "Stop" else "Hear ${voice.label}",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(start = 8.dp).size(20.dp),
-                )
-            }
-        }
-        error?.let { ErrorText(it, Modifier.padding(top = 4.dp).testTag("voice-error")) }
     }
 }
 

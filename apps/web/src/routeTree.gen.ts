@@ -44,6 +44,7 @@ import { Route as AppSpacesSpaceIdRouteImport } from './routes/_app.spaces.$spac
 import { Route as ApiMediaSplatRouteImport } from './routes/api.media.$'
 import { Route as ApiPushActionRouteImport } from './routes/api.push.action'
 import { Route as ApiVoicePhonemesRouteImport } from './routes/api.voice.phonemes'
+import { Route as ApiVoicePrepareRouteImport } from './routes/api.voice.prepare'
 import { Route as AuthBoatConnectRouteImport } from './routes/auth.boat.connect'
 import { Route as AuthGithubCallbackRouteImport } from './routes/auth.github.callback'
 import { Route as AuthGithubConnectRouteImport } from './routes/auth.github.connect'
@@ -53,7 +54,9 @@ import { Route as AuthNativeRefreshRouteImport } from './routes/auth.native.refr
 import { Route as AuthNativeStartRouteImport } from './routes/auth.native.start'
 import { Route as AuthNativeTokenRouteImport } from './routes/auth.native.token'
 import { Route as ApiHooksUserHookIdRouteImport } from './routes/api.hooks.$user.$hookId'
-import { Route as ApiVoiceModelFileRouteImport } from './routes/api.voice.model.$file'
+import { Route as ApiVoiceCustomIdRouteImport } from './routes/api.voice.custom.$id'
+import { Route as ApiVoiceModelSplatRouteImport } from './routes/api.voice.model.$'
+import { Route as ApiVoicePresetNameRouteImport } from './routes/api.voice.preset.$name'
 import { Route as AuthBoatConnectCallbackRouteImport } from './routes/auth.boat.connect.callback'
 import { Route as AuthGithubConnectCallbackRouteImport } from './routes/auth.github.connect.callback'
 import { Route as ApiAvatarsKindIdHashRouteImport } from './routes/api.avatars.$kind.$id.$hash'
@@ -232,6 +235,11 @@ const ApiVoicePhonemesRoute = ApiVoicePhonemesRouteImport.update({
   path: '/api/voice/phonemes',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiVoicePrepareRoute = ApiVoicePrepareRouteImport.update({
+  id: '/api/voice/prepare',
+  path: '/api/voice/prepare',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const AuthBoatConnectRoute = AuthBoatConnectRouteImport.update({
   id: '/auth/boat/connect',
   path: '/auth/boat/connect',
@@ -277,9 +285,19 @@ const ApiHooksUserHookIdRoute = ApiHooksUserHookIdRouteImport.update({
   path: '/api/hooks/$user/$hookId',
   getParentRoute: () => rootRouteImport,
 } as any)
-const ApiVoiceModelFileRoute = ApiVoiceModelFileRouteImport.update({
-  id: '/api/voice/model/$file',
-  path: '/api/voice/model/$file',
+const ApiVoiceCustomIdRoute = ApiVoiceCustomIdRouteImport.update({
+  id: '/api/voice/custom/$id',
+  path: '/api/voice/custom/$id',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiVoiceModelSplatRoute = ApiVoiceModelSplatRouteImport.update({
+  id: '/api/voice/model/$',
+  path: '/api/voice/model/$',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiVoicePresetNameRoute = ApiVoicePresetNameRouteImport.update({
+  id: '/api/voice/preset/$name',
+  path: '/api/voice/preset/$name',
   getParentRoute: () => rootRouteImport,
 } as any)
 const AuthBoatConnectCallbackRoute = AuthBoatConnectCallbackRouteImport.update({
@@ -327,6 +345,7 @@ export interface FileRoutesByFullPath {
   '/api/media/$': typeof ApiMediaSplatRoute
   '/api/push/action': typeof ApiPushActionRoute
   '/api/voice/phonemes': typeof ApiVoicePhonemesRoute
+  '/api/voice/prepare': typeof ApiVoicePrepareRoute
   '/auth/boat/connect': typeof AuthBoatConnectRouteWithChildren
   '/auth/github/callback': typeof AuthGithubCallbackRoute
   '/auth/github/connect': typeof AuthGithubConnectRouteWithChildren
@@ -343,7 +362,9 @@ export interface FileRoutesByFullPath {
   '/sidekicks/': typeof AppSidekicksIndexRoute
   '/skills/': typeof AppSkillsIndexRoute
   '/api/hooks/$user/$hookId': typeof ApiHooksUserHookIdRoute
-  '/api/voice/model/$file': typeof ApiVoiceModelFileRoute
+  '/api/voice/custom/$id': typeof ApiVoiceCustomIdRoute
+  '/api/voice/model/$': typeof ApiVoiceModelSplatRoute
+  '/api/voice/preset/$name': typeof ApiVoicePresetNameRoute
   '/auth/boat/connect/callback': typeof AuthBoatConnectCallbackRoute
   '/auth/github/connect/callback': typeof AuthGithubConnectCallbackRoute
   '/api/avatars/$kind/$id/$hash': typeof ApiAvatarsKindIdHashRoute
@@ -376,6 +397,7 @@ export interface FileRoutesByTo {
   '/api/media/$': typeof ApiMediaSplatRoute
   '/api/push/action': typeof ApiPushActionRoute
   '/api/voice/phonemes': typeof ApiVoicePhonemesRoute
+  '/api/voice/prepare': typeof ApiVoicePrepareRoute
   '/auth/boat/connect': typeof AuthBoatConnectRouteWithChildren
   '/auth/github/callback': typeof AuthGithubCallbackRoute
   '/auth/github/connect': typeof AuthGithubConnectRouteWithChildren
@@ -392,7 +414,9 @@ export interface FileRoutesByTo {
   '/sidekicks': typeof AppSidekicksIndexRoute
   '/skills': typeof AppSkillsIndexRoute
   '/api/hooks/$user/$hookId': typeof ApiHooksUserHookIdRoute
-  '/api/voice/model/$file': typeof ApiVoiceModelFileRoute
+  '/api/voice/custom/$id': typeof ApiVoiceCustomIdRoute
+  '/api/voice/model/$': typeof ApiVoiceModelSplatRoute
+  '/api/voice/preset/$name': typeof ApiVoicePresetNameRoute
   '/auth/boat/connect/callback': typeof AuthBoatConnectCallbackRoute
   '/auth/github/connect/callback': typeof AuthGithubConnectCallbackRoute
   '/api/avatars/$kind/$id/$hash': typeof ApiAvatarsKindIdHashRoute
@@ -427,6 +451,7 @@ export interface FileRoutesById {
   '/api/media/$': typeof ApiMediaSplatRoute
   '/api/push/action': typeof ApiPushActionRoute
   '/api/voice/phonemes': typeof ApiVoicePhonemesRoute
+  '/api/voice/prepare': typeof ApiVoicePrepareRoute
   '/auth/boat/connect': typeof AuthBoatConnectRouteWithChildren
   '/auth/github/callback': typeof AuthGithubCallbackRoute
   '/auth/github/connect': typeof AuthGithubConnectRouteWithChildren
@@ -443,7 +468,9 @@ export interface FileRoutesById {
   '/_app/sidekicks/': typeof AppSidekicksIndexRoute
   '/_app/skills/': typeof AppSkillsIndexRoute
   '/api/hooks/$user/$hookId': typeof ApiHooksUserHookIdRoute
-  '/api/voice/model/$file': typeof ApiVoiceModelFileRoute
+  '/api/voice/custom/$id': typeof ApiVoiceCustomIdRoute
+  '/api/voice/model/$': typeof ApiVoiceModelSplatRoute
+  '/api/voice/preset/$name': typeof ApiVoicePresetNameRoute
   '/auth/boat/connect/callback': typeof AuthBoatConnectCallbackRoute
   '/auth/github/connect/callback': typeof AuthGithubConnectCallbackRoute
   '/api/avatars/$kind/$id/$hash': typeof ApiAvatarsKindIdHashRoute
@@ -478,6 +505,7 @@ export interface FileRouteTypes {
     | '/api/media/$'
     | '/api/push/action'
     | '/api/voice/phonemes'
+    | '/api/voice/prepare'
     | '/auth/boat/connect'
     | '/auth/github/callback'
     | '/auth/github/connect'
@@ -494,7 +522,9 @@ export interface FileRouteTypes {
     | '/sidekicks/'
     | '/skills/'
     | '/api/hooks/$user/$hookId'
-    | '/api/voice/model/$file'
+    | '/api/voice/custom/$id'
+    | '/api/voice/model/$'
+    | '/api/voice/preset/$name'
     | '/auth/boat/connect/callback'
     | '/auth/github/connect/callback'
     | '/api/avatars/$kind/$id/$hash'
@@ -527,6 +557,7 @@ export interface FileRouteTypes {
     | '/api/media/$'
     | '/api/push/action'
     | '/api/voice/phonemes'
+    | '/api/voice/prepare'
     | '/auth/boat/connect'
     | '/auth/github/callback'
     | '/auth/github/connect'
@@ -543,7 +574,9 @@ export interface FileRouteTypes {
     | '/sidekicks'
     | '/skills'
     | '/api/hooks/$user/$hookId'
-    | '/api/voice/model/$file'
+    | '/api/voice/custom/$id'
+    | '/api/voice/model/$'
+    | '/api/voice/preset/$name'
     | '/auth/boat/connect/callback'
     | '/auth/github/connect/callback'
     | '/api/avatars/$kind/$id/$hash'
@@ -577,6 +610,7 @@ export interface FileRouteTypes {
     | '/api/media/$'
     | '/api/push/action'
     | '/api/voice/phonemes'
+    | '/api/voice/prepare'
     | '/auth/boat/connect'
     | '/auth/github/callback'
     | '/auth/github/connect'
@@ -593,7 +627,9 @@ export interface FileRouteTypes {
     | '/_app/sidekicks/'
     | '/_app/skills/'
     | '/api/hooks/$user/$hookId'
-    | '/api/voice/model/$file'
+    | '/api/voice/custom/$id'
+    | '/api/voice/model/$'
+    | '/api/voice/preset/$name'
     | '/auth/boat/connect/callback'
     | '/auth/github/connect/callback'
     | '/api/avatars/$kind/$id/$hash'
@@ -613,6 +649,7 @@ export interface RootRouteChildren {
   ApiMediaSplatRoute: typeof ApiMediaSplatRoute
   ApiPushActionRoute: typeof ApiPushActionRoute
   ApiVoicePhonemesRoute: typeof ApiVoicePhonemesRoute
+  ApiVoicePrepareRoute: typeof ApiVoicePrepareRoute
   AuthBoatConnectRoute: typeof AuthBoatConnectRouteWithChildren
   AuthGithubCallbackRoute: typeof AuthGithubCallbackRoute
   AuthGithubConnectRoute: typeof AuthGithubConnectRouteWithChildren
@@ -622,7 +659,9 @@ export interface RootRouteChildren {
   AuthNativeStartRoute: typeof AuthNativeStartRoute
   AuthNativeTokenRoute: typeof AuthNativeTokenRoute
   ApiHooksUserHookIdRoute: typeof ApiHooksUserHookIdRoute
-  ApiVoiceModelFileRoute: typeof ApiVoiceModelFileRoute
+  ApiVoiceCustomIdRoute: typeof ApiVoiceCustomIdRoute
+  ApiVoiceModelSplatRoute: typeof ApiVoiceModelSplatRoute
+  ApiVoicePresetNameRoute: typeof ApiVoicePresetNameRoute
   ApiAvatarsKindIdHashRoute: typeof ApiAvatarsKindIdHashRoute
 }
 
@@ -873,6 +912,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiVoicePhonemesRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/voice/prepare': {
+      id: '/api/voice/prepare'
+      path: '/api/voice/prepare'
+      fullPath: '/api/voice/prepare'
+      preLoaderRoute: typeof ApiVoicePrepareRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/auth/boat/connect': {
       id: '/auth/boat/connect'
       path: '/auth/boat/connect'
@@ -936,11 +982,25 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiHooksUserHookIdRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/api/voice/model/$file': {
-      id: '/api/voice/model/$file'
-      path: '/api/voice/model/$file'
-      fullPath: '/api/voice/model/$file'
-      preLoaderRoute: typeof ApiVoiceModelFileRouteImport
+    '/api/voice/custom/$id': {
+      id: '/api/voice/custom/$id'
+      path: '/api/voice/custom/$id'
+      fullPath: '/api/voice/custom/$id'
+      preLoaderRoute: typeof ApiVoiceCustomIdRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/voice/model/$': {
+      id: '/api/voice/model/$'
+      path: '/api/voice/model/$'
+      fullPath: '/api/voice/model/$'
+      preLoaderRoute: typeof ApiVoiceModelSplatRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/voice/preset/$name': {
+      id: '/api/voice/preset/$name'
+      path: '/api/voice/preset/$name'
+      fullPath: '/api/voice/preset/$name'
+      preLoaderRoute: typeof ApiVoicePresetNameRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/auth/boat/connect/callback': {
@@ -1056,6 +1116,7 @@ const rootRouteChildren: RootRouteChildren = {
   ApiMediaSplatRoute: ApiMediaSplatRoute,
   ApiPushActionRoute: ApiPushActionRoute,
   ApiVoicePhonemesRoute: ApiVoicePhonemesRoute,
+  ApiVoicePrepareRoute: ApiVoicePrepareRoute,
   AuthBoatConnectRoute: AuthBoatConnectRouteWithChildren,
   AuthGithubCallbackRoute: AuthGithubCallbackRoute,
   AuthGithubConnectRoute: AuthGithubConnectRouteWithChildren,
@@ -1065,7 +1126,9 @@ const rootRouteChildren: RootRouteChildren = {
   AuthNativeStartRoute: AuthNativeStartRoute,
   AuthNativeTokenRoute: AuthNativeTokenRoute,
   ApiHooksUserHookIdRoute: ApiHooksUserHookIdRoute,
-  ApiVoiceModelFileRoute: ApiVoiceModelFileRoute,
+  ApiVoiceCustomIdRoute: ApiVoiceCustomIdRoute,
+  ApiVoiceModelSplatRoute: ApiVoiceModelSplatRoute,
+  ApiVoicePresetNameRoute: ApiVoicePresetNameRoute,
   ApiAvatarsKindIdHashRoute: ApiAvatarsKindIdHashRoute,
 }
 export const routeTree = rootRouteImport

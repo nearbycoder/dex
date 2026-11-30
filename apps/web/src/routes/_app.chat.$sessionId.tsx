@@ -50,6 +50,8 @@ function Chat() {
   const agent = useDexSelector((s) => (agentId ? s?.agents.find((candidate) => candidate.id === agentId) : undefined))
   const project = useDexSelector((s) => (projectId ? s?.projects.find((candidate) => candidate.id === projectId) : undefined))
   const character = useDexSelector((s) => (characterId ? s?.characters.find((candidate) => candidate.id === characterId) : undefined))
+  const customVoices = useDexSelector((s) => s?.voices)
+  const defaultVoice = useDexSelector((s) => s?.settings.defaultVoice)
   const vmConfigured = useDexSelector((s) => Boolean(s?.vmConfigured))
   const hasPushDevices = useDexSelector((s) => (s?.push.devices.length ?? 0) > 0)
   const mcp = useDexSelector((s) => s?.mcp)
@@ -366,15 +368,23 @@ function Chat() {
               </Link>
             )
           })()}
-          {character && !earlier && (
+          {session && !earlier && !coordinating && (
             <button
               type="button"
               disabled={!connected || !canCall() || Boolean(activeCall)}
-              onClick={() =>
-                setCall({ sessionId, call: startCall(character, (text) => stub.sendMessage(sessionId, text, undefined, { spoken: true })) })
-              }
-              title={canCall() ? `Call ${character.name}` : "Calls need speech recognition: use Chrome, Edge, or Safari."}
-              aria-label={`Call ${character.name}`}
+              onClick={() => {
+                const target = character
+                  ? { kind: "character" as const, character }
+                  : agent
+                    ? { kind: "agent" as const, agent }
+                    : { kind: "chat" as const, id: sessionId, name: session.title, voice: defaultVoice ?? null }
+                setCall({
+                  sessionId,
+                  call: startCall(target, (text) => stub.sendMessage(sessionId, text, undefined, { spoken: true }), customVoices ?? [])
+                })
+              }}
+              title={canCall() ? `Call ${character?.name ?? agent?.name ?? "Dex"}` : "Calls need speech recognition and WebGPU: use Chrome, Edge, or Safari 26+."}
+              aria-label={`Call ${character?.name ?? agent?.name ?? "Dex"}`}
               className="shrink-0 rounded-md p-1.5 text-zinc-500 hover:bg-zinc-900 hover:text-emerald-300 disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-zinc-500"
             >
               <Phone className="size-4" />
@@ -469,7 +479,7 @@ function Chat() {
         </OpenUIHostContext.Provider>
       </ChatSecretsContext.Provider>
 
-      {activeCall && character && <VoiceCallPanel call={activeCall} character={character} transcript={transcript} onEnd={() => setCall(null)} />}
+      {activeCall && <VoiceCallPanel call={activeCall} character={character} agent={agent} title={session?.title} transcript={transcript} onEnd={() => setCall(null)} />}
 
       <div className="mx-auto w-full max-w-3xl px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] md:px-4 md:pb-[max(1rem,env(safe-area-inset-bottom))]">
         {hasState && session && !modelProviderConnected && (

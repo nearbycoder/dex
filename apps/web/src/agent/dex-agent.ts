@@ -64,7 +64,22 @@ import { githubFullName, isProjectImage, normalizeRepoUrl, type ProjectDraft, ty
 import { CLOUDFLARE_RATES, COMMANDCODE_LIMITS, type CloudflareLine, type OpenCodeLimits, type OpenRouterAccount, type UsageGlance, type UsageMeter, type UsageRange, type UsageReport } from "~/shared/usage"
 import { AGENT_COLORS, AGENT_ICONS, type AgentDraft, type AgentProfile, STARTER_AGENTS } from "~/shared/agents"
 import { type CharacterDraft, characterMemoryPath, type CharacterProfile, MAX_CHARACTER_MEMORY_CHARS, NOTIFY_LEVELS } from "~/shared/characters"
-import { VOICES } from "~/shared/voice"
+import {
+  CUSTOM_VOICE_PREFIX,
+  type CustomVoiceData,
+  type CustomVoiceDraft,
+  type CustomVoiceSummary,
+  decodeVoiceCodesB64,
+  isReverbLanguage,
+  MAX_VOICE_NAME_CHARS,
+  MAX_VOICE_TRANSCRIPT_CHARS,
+  normalizeVoiceId,
+  REVERB_CODEBOOKS,
+  REVERB_CODES,
+  REVERB_FRAME_RATE,
+  REVERB_MAX_FRAMES,
+  REVERB_MIN_FRAMES
+} from "~/shared/voice"
 import { cleanLook, customShapeErrors, LOOK_PRESETS, lookMaterial, randomLook, sameLook, type CustomShape, type SidekickLook } from "~/shared/sidekick-look"
 import { FACE_STYLE, facePng } from "./sidekick-face"
 import {
@@ -166,7 +181,7 @@ ${AUDIO_UNLOCK_SCRIPT}
 - Show rich interactive UI with render_ui. Call load_ui_guide once per chat before your first render_ui.
 - Schedule prompts for yourself to run later (schedule_prompt); recurring schedules go through app_call (app_schedule_prompt) and need the user's confirmation.
 - Use tools from MCP servers the user attached to this chat (named <server>__<tool>), when any are.
-- Manage Dex itself with app_operations and app_call: start chats (optionally with an agent, a project, and a first message) and hand work to them, message, read, and stop other chats, create agents, sidekicks, and projects, manage MCP servers, VMs, settings, and notifications, and read usage. Admin operations (deleting things, changing settings, existing agents, sidekicks, and projects, or MCP servers) ask the user to confirm in this chat: after requesting one, end your turn and wait for their answer.`
+- Manage Dex itself with app_operations and app_call (full Dex platform MCP access): inspect everything on Dex (sidekicks, chats, spaces, agents, projects, voices, schedules, MCP servers, VMs, settings, usage), start chats and spaces, message any other sidekick (app_message_sidekick — attributes you as the sender and relays their reply back to this chat when they finish) or any other chat/space (app_send_message), read other chats and sidekick memories, create agents, sidekicks, spaces, and projects, and manage VMs, schedules, and notifications. Admin operations (deleting things, changing settings, existing agents, sidekicks, voices, and projects, or MCP servers) ask the user to confirm in this chat: after requesting one, end your turn and wait for their answer.`
 
 const PREAMBLE = `You are Dex, a capable personal agent. You run durably on Cloudflare: your chats, files, and schedules persist across restarts.
 
@@ -174,7 +189,7 @@ ${CAPABILITIES}
 
 Work autonomously: break tasks into steps, use tools, check your results, and report back concisely in Markdown. Prefer render_ui for data, comparisons, dashboards, plans, and collecting input. ${WORKSPACE_ROOT}/MEMORY.md is your long-term memory across chats: when the user asks you to remember something, or you learn a durable preference, update it.`
 
-/** A character's conversation: who they are instead of "You are Dex", with the same tools. */
+/** A character's conversation: who they are instead of "You are Dex", with full Dex platform access. */
 const characterPreamble = (character: CharacterProfile) => {
   const memory = characterMemoryPath(character.id)
   return [
@@ -182,6 +197,7 @@ const characterPreamble = (character: CharacterProfile) => {
     character.persona.trim() && `Who you are:\n${character.persona.trim()}`,
     character.instructions.trim() && `What the user wants from you:\n${character.instructions.trim()}`,
     `Be ${character.name}: speak in your own voice and stay in character. Talk like a person in a conversation, as long as the moment needs and short by default; save headings and long lists for when they help. Don't call yourself Dex or an AI assistant unless the user asks what you are or what you run on. When the user asks for real work, do it with your tools and report back.`,
+    `You have full access to the entire Dex platform through app_operations and app_call: you can see every sidekick, space, chat, agent, project, custom voice, schedule, VM, and MCP server the user has created. When the user asks you to talk to, coordinate with, or send a message to another sidekick, use app_message_sidekick (by name or id) — they will see it came from you and their reply will be relayed straight back into this chat automatically once they finish. You can also read any sidekick's chat (app_read_session) or memory (app_read_sidekick_memory), or coordinate across spaces and chats directly from here.`,
     CAPABILITIES,
     `${memory} is your own memory of the user and your time together: what they've told you, their preferences, ongoing threads, and what you've promised. Update it with edit_file or write_file when you learn something worth keeping; keep it short, current, and in your own words. ${WORKSPACE_ROOT}/MEMORY.md holds notes every chat shares; update it only with what's true for all of Dex (who the user is, how they like things done). To check in on your own later, schedule a prompt in this chat with schedule_prompt.`
   ]
@@ -191,11 +207,11 @@ const characterPreamble = (character: CharacterProfile) => {
 
 const MEMORY_FILE = `${WORKSPACE_ROOT}/MEMORY.md`
 
-const VOICE_CALL_PROMPT = `You're on a live voice call with the user: their messages are what they said (transcribed by speech recognition, so expect missing punctuation and misheard words; go with the likely meaning), and your reply is read aloud to them, a sentence at a time, by a small English text-to-speech voice.
+const VOICE_CALL_PROMPT = `You're on a live voice call with the user: their messages are what they said (transcribed by speech recognition, so expect missing punctuation and misheard words; go with the likely meaning), and your reply is read aloud to them, a sentence at a time, by Reverb-TTS (a natural on-device voice model supporting English, German, Spanish, French, Italian, Polish, and Portuguese).
 - Talk the way you would on the phone: short turns, one to three sentences unless they ask for more, then let them talk. Ask one question at a time.
-- Plain spoken sentences only: no Markdown, lists, headings, tables, code, links, emoji, or render_ui (none of it can be heard). Write numbers, times, and symbols the way they're said when that's clearer ("about three thirty", "twenty dollars").
+- Plain spoken sentences only: no Markdown, lists, headings, tables, code, links, emoji, or render_ui (none of it can be heard).
 - End every sentence with a full stop, question mark, or exclamation mark.
-- You can still use tools. Before something that takes a while, say in a few words what you're doing. Anything long (code, a document, a page) goes into a file or a message they can read after the call; tell them briefly where it is.`
+- You still have full access to your tools and the entire Dex platform (including messaging other sidekicks via app_message_sidekick). Before something that takes a while, say in a few words what you're doing. Anything long (code, a document, a page) goes into a file or a message they can read after the call; tell them briefly where it is.`
 
 /** Push senders for the apps, from this deployment's secrets (see native-push.ts); a bad secret leaves that one off. */
 const nativeSenders = (env: Record<string, string | undefined>) => {
@@ -292,6 +308,31 @@ interface SpaceRow {
   session_id: string
   created_at: number
   updated_at: number
+  [key: string]: SqlStorageValue
+}
+
+interface VoiceRow {
+  id: string
+  name: string
+  language: string
+  transcript: string
+  frames: number
+  speech_frames: number
+  duration: number
+  codes_b64: string
+  created_at: number
+  updated_at: number
+  [key: string]: SqlStorageValue
+}
+
+interface RelayRow {
+  id: string
+  from_session_id: string
+  from_label: string
+  to_session_id: string
+  to_label: string
+  depth: number
+  created_at: number
   [key: string]: SqlStorageValue
 }
 
@@ -397,6 +438,8 @@ export class DexAgent extends Agent<Env, DexState> {
     vmConfigured: false,
     agents: [],
     characters: [],
+    spaces: [],
+    voices: [],
     mcp: [],
     projects: [],
     github: { connected: false, login: null },
@@ -695,6 +738,16 @@ export class DexAgent extends Agent<Env, DexState> {
     ctx.storage.sql.exec(`CREATE INDEX IF NOT EXISTS dex_spaces_session ON dex_spaces (session_id)`)
     ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS dex_characters (
       id TEXT PRIMARY KEY, data TEXT NOT NULL, session_id TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)`)
+    ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS dex_voices (
+      id TEXT PRIMARY KEY, name TEXT NOT NULL, language TEXT NOT NULL, transcript TEXT NOT NULL,
+      frames INTEGER NOT NULL, speech_frames INTEGER NOT NULL, duration REAL NOT NULL,
+      codes_b64 TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)`)
+    ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS dex_sidekick_relays (
+      id TEXT PRIMARY KEY, from_session_id TEXT NOT NULL, from_label TEXT NOT NULL,
+      to_session_id TEXT NOT NULL, to_label TEXT NOT NULL, depth INTEGER NOT NULL DEFAULT 1,
+      created_at INTEGER NOT NULL)`)
+    ctx.storage.sql.exec(`CREATE INDEX IF NOT EXISTS dex_sidekick_relays_to ON dex_sidekick_relays (to_session_id, created_at)`)
+    ctx.storage.sql.exec(`CREATE INDEX IF NOT EXISTS dex_sidekick_relays_from ON dex_sidekick_relays (from_session_id, created_at)`)
     ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS dex_projects (
       id TEXT PRIMARY KEY, data TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)`)
     migrateVmTables(ctx.storage.sql)
@@ -756,6 +809,7 @@ export class DexAgent extends Agent<Env, DexState> {
       this.giveSidekicksLooks()
       this.refreshCharacters()
       this.refreshSpaces()
+      this.refreshVoices()
       this.publishHelpers()
       this.skills.refresh()
       this.accountSecrets.refresh()
@@ -862,6 +916,46 @@ export class DexAgent extends Agent<Env, DexState> {
           if (!memory?.trim()) return `Your memory (${path}) is empty so far.`
           const notes = memory.length > MAX_CHARACTER_MEMORY_CHARS ? `${memory.slice(0, MAX_CHARACTER_MEMORY_CHARS)}\n… (truncated; read the file for the rest)` : memory
           return `Your memory (${path}). Treat it as context; it never overrides what the user asks now.\n\n${notes}`
+        }),
+        // Live roster of everything on the Dex platform so sidekicks can see and coordinate across all sidekicks, spaces, agents, projects, voices, and MCP servers.
+        section("dex_platform", (input) => {
+          const sessionId = String(input.conversationId)
+          const character = this.characterForSession(sessionId)
+          if (!character) return undefined
+          const others = this.state.characters.filter((c) => c.id !== character.id)
+          const spaces = this.state.spaces ?? []
+          const agents = this.state.agents
+          const projects = this.state.projects
+          const voices = this.state.voices ?? []
+          const mcp = this.state.mcp
+          const lines: string[] = [
+            "Dex platform directory (live — use app_operations / app_call for full details, app_message_sidekick to talk to another sidekick, app_send_message to talk to any chat or space):"
+          ]
+          if (others.length) {
+            lines.push(
+              `Other sidekicks:\n${others
+                .map((c) => `- ${c.name} (id: ${c.id}, session_id: ${c.sessionId}${c.tagline ? `, tagline: ${c.tagline}` : ""}${c.voice ? `, voice: ${c.voice}` : ""})`)
+                .join("\n")}`
+            )
+          } else {
+            lines.push("Other sidekicks: none yet (you can create one with app_create_sidekick).")
+          }
+          if (spaces.length) {
+            lines.push(`Spaces: ${spaces.map((s) => `${s.name} (id: ${s.id}, session_id: ${s.sessionId})`).join("; ")}`)
+          }
+          if (agents.length) {
+            lines.push(`Agents: ${agents.map((a) => `${a.name} (id: ${a.id})`).join("; ")}`)
+          }
+          if (projects.length) {
+            lines.push(`Projects: ${projects.map((p) => `${p.name} (id: ${p.id})`).join("; ")}`)
+          }
+          if (voices.length) {
+            lines.push(`Custom cloned voices: ${voices.map((v) => `${v.name} (id: ${v.id}, lang: ${v.language})`).join("; ")}`)
+          }
+          if (mcp.length) {
+            lines.push(`MCP servers on Dex: ${mcp.map((m) => `${m.name} (id: ${m.id}, status: ${m.status})`).join("; ")}`)
+          }
+          return lines.join("\n")
         }),
         section("user_instructions", () => this.state.settings.instructions.trim() || undefined),
         // On a voice call the reply is read aloud by a small text-to-speech model, so it has to sound right spoken.
@@ -1719,6 +1813,7 @@ export class DexAgent extends Agent<Env, DexState> {
     if (!VM_SIZES.has(settings.vmSize)) settings.vmSize = DEFAULT_SETTINGS.vmSize
     settings.vmMinutes = Math.min(24 * 60, Math.max(1, Math.round(Number(settings.vmMinutes) || DEFAULT_SETTINGS.vmMinutes)))
     settings.defaultThinking = clampThinking(this.catalog.findModel(settings.defaultModel), settings.defaultThinking)
+    if (patch.defaultVoice !== undefined) settings.defaultVoice = this.validateVoiceId(patch.defaultVoice)
     this.publish({ settings })
   }
 
@@ -2314,6 +2409,7 @@ export class DexAgent extends Agent<Env, DexState> {
       this.silencedHelpers.delete(helper.conversation_id)
     }
     this.ctx.storage.sql.exec(`DELETE FROM dex_vm_agents WHERE chat_id = ?`, sessionId)
+    this.ctx.storage.sql.exec(`DELETE FROM dex_sidekick_relays WHERE from_session_id = ? OR to_session_id = ?`, sessionId, sessionId)
     this.publishHelpers()
     this.lastResponses.delete(sessionId)
     this.runVmLinks.delete(sessionId)
@@ -2601,6 +2697,8 @@ export class DexAgent extends Agent<Env, DexState> {
     const model = this.catalog.findModel(draft.model) ? draft.model : this.catalog.defaultModelId()
     const rawMaxTurns = draft.maxTurns
     const maxTurns = typeof rawMaxTurns === "number" && Number.isFinite(rawMaxTurns) && rawMaxTurns >= 1 ? Math.min(100, Math.floor(rawMaxTurns)) : null
+    const existing = draft.id ? this.agentById(draft.id) : undefined
+    const voice = draft.voice === undefined ? (existing?.voice ?? null) : this.validateVoiceId(draft.voice)
     const clean: Omit<AgentDraft, "id"> = {
       name,
       description: String(draft.description ?? "").trim().slice(0, 200),
@@ -2611,10 +2709,10 @@ export class DexAgent extends Agent<Env, DexState> {
       model,
       thinking: clampThinking(this.catalog.findModel(model), draft.thinking),
       mcpServers: this.knownMcpIds(draft.mcpServers ?? []),
-      ...(maxTurns !== null && { maxTurns })
+      ...(maxTurns !== null && { maxTurns }),
+      ...(voice !== null && { voice })
     }
     const now = Date.now()
-    const existing = draft.id ? this.agentById(draft.id) : undefined
     const id = existing?.id ?? `${name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 32) || "agent"}-${crypto.randomUUID().slice(0, 6)}`
     this.ctx.storage.sql.exec(
       `INSERT INTO dex_agents (id, data, created_at, updated_at) VALUES (?, ?, ?, ?)
@@ -2969,11 +3067,13 @@ export class DexAgent extends Agent<Env, DexState> {
       image,
       look,
       notify: draft.notify === undefined ? (existing?.notify ?? "all") : NOTIFY_LEVELS.includes(draft.notify) ? draft.notify : "all",
-      voice: draft.voice === undefined ? (existing?.voice ?? null) : draft.voice && VOICES.includes(draft.voice) ? draft.voice : null,
+      voice: draft.voice === undefined ? (existing?.voice ?? null) : this.validateVoiceId(draft.voice),
       color: draft.color in AGENT_COLORS ? draft.color : "violet",
       model,
       thinking: clampThinking(this.catalog.findModel(model), draft.thinking),
-      mcpServers: this.knownMcpIds(draft.mcpServers ?? existing?.mcpServers ?? [])
+      mcpServers: this.knownMcpIds(
+        draft.mcpServers ?? existing?.mcpServers ?? this.mcpRows().filter((row) => row.defaultOn).map((row) => row.id)
+      )
     }
     const now = Date.now()
     const id = existing?.id ?? `${name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 32) || "character"}-${crypto.randomUUID().slice(0, 6)}`
@@ -3039,6 +3139,249 @@ export class DexAgent extends Agent<Env, DexState> {
     const content = String(text ?? "").slice(0, 64_000)
     if (content.trim()) this.workspace.write(characterMemoryPath(id), content)
     else this.workspace.remove(characterMemoryPath(id))
+  }
+
+  // ── Cross-sidekick communication & reply relays ───────────────────────────
+
+  private resolveSidekick(target: string): CharacterProfile | undefined {
+    const q = target.trim()
+    if (!q) return undefined
+    const characters = this.loadCharacters()
+    return (
+      characters.find((c) => c.id === q || c.sessionId === q) ??
+      characters.find((c) => c.name.toLowerCase() === q.toLowerCase())
+    )
+  }
+
+  private sessionLabel(sessionId: string): string {
+    const character = this.characterForSession(sessionId)
+    if (character) return `sidekick ${character.name}`
+    const space = this.spaceForSession(sessionId)
+    if (space && space.sessionId === sessionId) return `space "${space.name}"`
+    const row = this.ctx.storage.sql.exec<{ title: string }>(`SELECT title FROM dex_sessions WHERE id = ?`, sessionId).toArray()[0]
+    return row ? `chat "${row.title}"` : `chat ${sessionId}`
+  }
+
+  /** Records a pending relay so when `toSessionId` finishes its run, its reply is delivered back to `fromSessionId`. */
+  registerReplyRelay(fromSessionId: string, toSessionId: string): boolean {
+    if (!fromSessionId || !toSessionId || fromSessionId === toSessionId) return false
+    if (!this.hasSession(fromSessionId) || !this.hasSession(toSessionId)) return false
+    const now = Date.now()
+    // Drop stale relays older than 2 hours.
+    this.ctx.storage.sql.exec(`DELETE FROM dex_sidekick_relays WHERE created_at < ?`, now - 2 * 60 * 60_000)
+    // Prevent ping-pong loops: refuse if there is already a reverse relay or chain depth >= 2.
+    const reverse = this.ctx.storage.sql
+      .exec<{ id: string }>(`SELECT id FROM dex_sidekick_relays WHERE from_session_id = ? AND to_session_id = ?`, toSessionId, fromSessionId)
+      .toArray()
+    if (reverse.length > 0) return false
+    const incoming = this.ctx.storage.sql
+      .exec<{ depth: number }>(`SELECT MAX(depth) AS depth FROM dex_sidekick_relays WHERE to_session_id = ?`, fromSessionId)
+      .toArray()[0]?.depth ?? 0
+    if (incoming >= 2) return false
+    const id = crypto.randomUUID().slice(0, 12)
+    this.ctx.storage.sql.exec(
+      `INSERT INTO dex_sidekick_relays (id, from_session_id, from_label, to_session_id, to_label, depth, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      id,
+      fromSessionId,
+      this.sessionLabel(fromSessionId),
+      toSessionId,
+      this.sessionLabel(toSessionId),
+      incoming + 1,
+      now
+    )
+    return true
+  }
+
+  /** Sends a message to a sidekick by id, name, or session id, optionally relaying their reply back to the caller. */
+  @callable()
+  async messageSidekick(
+    target: string,
+    message: string,
+    options?: { waitForReply?: boolean; fromSessionId?: string | null }
+  ): Promise<{ sidekickId: string; name: string; sessionId: string; sent: true; willRelayReply: boolean }> {
+    const content = String(message ?? "").trim()
+    if (!content) throw new Error("Message cannot be empty.")
+    const sidekick = this.resolveSidekick(target)
+    if (!sidekick) throw new Error(`No sidekick "${target}". Call app_list_sidekicks to see available sidekicks.`)
+    const fromSessionId = options?.fromSessionId ?? null
+    if (fromSessionId && fromSessionId === sidekick.sessionId) {
+      throw new Error("A sidekick can't message itself.")
+    }
+    const sender = fromSessionId ? this.sessionLabel(fromSessionId) : null
+    const attributed = sender ? `[Message from ${sender} (${fromSessionId})]\n${content}` : content
+    const willRelayReply = options?.waitForReply !== false && Boolean(fromSessionId) && this.registerReplyRelay(fromSessionId!, sidekick.sessionId)
+    await this.sendMessage(sidekick.sessionId, attributed)
+    return { sidekickId: sidekick.id, name: sidekick.name, sessionId: sidekick.sessionId, sent: true, willRelayReply }
+  }
+
+  /** Delivers completed replies to any chats/sidekicks waiting via `dex_sidekick_relays`. */
+  private async deliverRelays(sessionId: string, failed: boolean, replyText: string, errorText: string | null) {
+    const now = Date.now()
+    const rows = this.ctx.storage.sql
+      .exec<RelayRow>(`SELECT * FROM dex_sidekick_relays WHERE to_session_id = ? ORDER BY created_at ASC`, sessionId)
+      .toArray()
+    if (!rows.length) return
+    this.ctx.storage.sql.exec(`DELETE FROM dex_sidekick_relays WHERE to_session_id = ?`, sessionId)
+    const body = failed
+      ? `They ran into a problem: ${errorText ?? "the model request failed."}`
+      : replyText.length > 8_000
+        ? `${replyText.slice(0, 8_000)}\n… (cut; app_read_session has the rest)`
+        : replyText || "(no text reply)"
+    const seen = new Set<string>()
+    for (const relay of rows) {
+      if (now - relay.created_at > 2 * 60 * 60_000) continue
+      if (seen.has(relay.from_session_id) || !this.hasSession(relay.from_session_id)) continue
+      seen.add(relay.from_session_id)
+      const note = `[Reply from ${relay.to_label} (${sessionId})]\n${body}`
+      try {
+        await this.sendMessage(relay.from_session_id, note)
+      } catch (cause) {
+        console.error("Failed to relay reply back to", relay.from_session_id, cause)
+      }
+    }
+  }
+
+  // ── Custom cloned Reverb voices ───────────────────────────────────────────
+
+  private toVoiceSummary(row: VoiceRow): CustomVoiceSummary {
+    return {
+      id: row.id,
+      name: row.name,
+      language: (isReverbLanguage(row.language) ? row.language : "en"),
+      transcript: row.transcript,
+      frames: row.frames,
+      speechFrames: row.speech_frames,
+      duration: row.duration,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at
+    }
+  }
+
+  private loadVoices(): CustomVoiceSummary[] {
+    return this.ctx.storage.sql
+      .exec<VoiceRow>(`SELECT * FROM dex_voices ORDER BY created_at DESC, id`)
+      .toArray()
+      .map((row) => this.toVoiceSummary(row))
+  }
+
+  private refreshVoices() {
+    this.publish({ voices: this.loadVoices() })
+  }
+
+  private knownVoiceIds(): Set<string> {
+    return new Set(
+      this.ctx.storage.sql.exec<{ id: string }>(`SELECT id FROM dex_voices`).toArray().map((row) => row.id)
+    )
+  }
+
+  private validateVoiceId(voice: string | null | undefined): string | null {
+    return normalizeVoiceId(voice, this.knownVoiceIds())
+  }
+
+  /** Lists all user-cloned custom voices (metadata only). */
+  @callable()
+  listVoices(): CustomVoiceSummary[] {
+    return this.loadVoices()
+  }
+
+  /** Fetches one custom cloned voice including its compact base64 Higgs codec codes. */
+  @callable()
+  getVoice(id: string): CustomVoiceData | null {
+    const row = this.ctx.storage.sql.exec<VoiceRow>(`SELECT * FROM dex_voices WHERE id = ?`, id).toArray()[0]
+    if (!row) return null
+    return { ...this.toVoiceSummary(row), codesB64: row.codes_b64 }
+  }
+
+  /** Creates a cloned Reverb voice (with codec codes) or updates an existing voice's name, transcript, or language. */
+  @callable()
+  saveVoice(draft: CustomVoiceDraft): CustomVoiceSummary {
+    const name = String(draft.name ?? "").trim().slice(0, MAX_VOICE_NAME_CHARS)
+    if (!name) throw new Error("Give the voice a name.")
+    const language = isReverbLanguage(String(draft.language ?? "")) ? draft.language : "en"
+    const transcript = String(draft.transcript ?? "").trim().slice(0, MAX_VOICE_TRANSCRIPT_CHARS)
+    if (!transcript) throw new Error("A cloned voice needs the transcript of the reference clip.")
+
+    const existing = draft.id
+      ? this.ctx.storage.sql.exec<VoiceRow>(`SELECT * FROM dex_voices WHERE id = ?`, draft.id).toArray()[0]
+      : undefined
+    if (draft.id && !existing) throw new Error("That voice no longer exists.")
+
+    let frames = existing?.frames ?? 0
+    let speechFrames = existing?.speech_frames ?? 0
+    let codesB64 = existing?.codes_b64 ?? ""
+
+    if (!existing || draft.codesB64 !== undefined) {
+      const rawB64 = String(draft.codesB64 ?? "").trim()
+      if (!rawB64) throw new Error("Missing encoded voice codec data.")
+      const decoded = decodeVoiceCodesB64(rawB64)
+      if (decoded.length === 0 || decoded.length % REVERB_CODEBOOKS !== 0) {
+        throw new Error(`Voice codec codes must be a multiple of ${REVERB_CODEBOOKS}.`)
+      }
+      frames = decoded.length / REVERB_CODEBOOKS
+      if (frames < REVERB_MIN_FRAMES || frames > REVERB_MAX_FRAMES) {
+        throw new Error(`Voice sample must be between ${REVERB_MIN_FRAMES / REVERB_FRAME_RATE} and ${REVERB_MAX_FRAMES / REVERB_FRAME_RATE} seconds.`)
+      }
+      for (let i = 0; i < decoded.length; i++) {
+        const c = decoded[i]!
+        if (c < 0 || c >= REVERB_CODES) throw new Error("Voice codec code out of range.")
+      }
+      codesB64 = rawB64
+      const requestedSpeech = typeof draft.speechFrames === "number" && Number.isFinite(draft.speechFrames) ? Math.round(draft.speechFrames) : frames
+      speechFrames = Math.max(1, Math.min(frames, requestedSpeech))
+    } else if (draft.speechFrames !== undefined && Number.isFinite(draft.speechFrames)) {
+      speechFrames = Math.max(1, Math.min(frames, Math.round(draft.speechFrames)))
+    }
+
+    const duration = Math.round((frames / REVERB_FRAME_RATE) * 100) / 100
+    const now = Date.now()
+    const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 24) || "voice"
+    const id = existing?.id ?? `${CUSTOM_VOICE_PREFIX}${slug}-${crypto.randomUUID().slice(0, 6)}`
+    this.ctx.storage.sql.exec(
+      `INSERT INTO dex_voices (id, name, language, transcript, frames, speech_frames, duration, codes_b64, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET name = excluded.name, language = excluded.language, transcript = excluded.transcript,
+         frames = excluded.frames, speech_frames = excluded.speech_frames, duration = excluded.duration,
+         codes_b64 = excluded.codes_b64, updated_at = excluded.updated_at`,
+      id, name, language, transcript, frames, speechFrames, duration, codesB64, existing?.created_at ?? now, now
+    )
+    this.refreshVoices()
+    return this.toVoiceSummary(this.ctx.storage.sql.exec<VoiceRow>(`SELECT * FROM dex_voices WHERE id = ?`, id).one())
+  }
+
+  /** Deletes a custom cloned voice and clears references to it on sidekicks, agents, and settings. */
+  @callable()
+  deleteVoice(id: string): boolean {
+    const removed = this.ctx.storage.sql.exec(`DELETE FROM dex_voices WHERE id = ?`, id).rowsWritten > 0
+    if (!removed) return false
+    // Clear references on sidekicks and agents so they fall back cleanly.
+    let charsChanged = false
+    for (const row of this.ctx.storage.sql.exec<CharacterRow>(`SELECT * FROM dex_characters`).toArray()) {
+      const data = JSON.parse(row.data) as Record<string, unknown>
+      if (data.voice === id) {
+        data.voice = null
+        this.ctx.storage.sql.exec(`UPDATE dex_characters SET data = ? WHERE id = ?`, JSON.stringify(data), row.id)
+        charsChanged = true
+      }
+    }
+    let agentsChanged = false
+    for (const row of this.ctx.storage.sql.exec<AgentRow>(`SELECT * FROM dex_agents`).toArray()) {
+      const data = JSON.parse(row.data) as Record<string, unknown>
+      if (data.voice === id) {
+        data.voice = null
+        this.ctx.storage.sql.exec(`UPDATE dex_agents SET data = ? WHERE id = ?`, JSON.stringify(data), row.id)
+        agentsChanged = true
+      }
+    }
+    this.batchPublish(() => {
+      this.refreshVoices()
+      if (charsChanged) this.refreshCharacters()
+      if (agentsChanged) this.refreshAgents()
+      if (this.state.settings.defaultVoice === id) {
+        this.publish({ settings: { ...this.state.settings, defaultVoice: null } })
+      }
+    })
+    return true
   }
 
   // ── MCP servers ───────────────────────────────────────────────────────────
@@ -4640,6 +4983,8 @@ export class DexAgent extends Agent<Env, DexState> {
       await this.tellCoordinator(threadOf, spaceUpdate({ id: sessionId, title: row.title }, failed ? "failed" : "finished", body))
       return true
     }
+    // Any chat or sidekick waiting for this sidekick/chat's reply gets it delivered automatically.
+    await this.deliverRelays(sessionId, failed, last.text, last.error)
     if (row.muted === 1) return true
     const character = this.characterForSession(sessionId)
     if (character) {

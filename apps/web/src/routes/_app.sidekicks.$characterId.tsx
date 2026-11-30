@@ -1,5 +1,5 @@
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router"
-import { ArrowLeft, Check, LoaderCircle, MessageCircle, RotateCcw, Square, Trash2, Volume2 } from "lucide-react"
+import { ArrowLeft, Check, LoaderCircle, MessageCircle, RotateCcw, Trash2 } from "lucide-react"
 import { useEffect, useRef, useState } from "react"
 import { CharacterAvatar } from "~/client/components/agent-avatar"
 import { materialImageDataUrl } from "~/client/components/sidekick-face"
@@ -10,13 +10,13 @@ import { McpServerChips } from "~/client/components/mcp-picker"
 import { ModelPicker } from "~/client/components/model-picker"
 import { EditorSkeleton } from "~/client/components/skeleton"
 import { EditorMissing, Field, FormBar, inputClass, useDraftEditor } from "~/client/components/ui"
+import { VoicePicker } from "~/client/components/voice-picker"
 import { useDex } from "~/client/lib/dex"
 import { timeAgo } from "~/client/lib/format"
 import { CHARACTER_TEMPLATES, type CharacterDraft, characterMemoryPath, NOTIFY_LABELS, NOTIFY_LEVELS } from "~/shared/characters"
 import { DEFAULT_MODEL_ID, DEFAULT_THINKING } from "~/shared/models"
 import { ask } from "~/client/components/confirm-dialog"
-import { sayOnce } from "~/client/voice/call"
-import { type Voice, VOICE_LABELS, voiceOf, VOICES } from "~/shared/voice"
+import { voiceOf } from "~/shared/voice"
 
 export const Route = createFileRoute("/_app/sidekicks/$characterId")({ component: CharacterEditorPage })
 
@@ -336,57 +336,6 @@ function CharacterEditor() {
         )}
       </div>
     </div>
-  )
-}
-
-/** tiny-voca's two voices; picking one plays `line` in it. */
-function VoicePicker({ voice, line, onChange }: { voice: Voice; line: string; onChange: (voice: Voice) => void }) {
-  const [playing, setPlaying] = useState<{ voice: Voice; stop: () => void; progress: number | null } | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  // Leaving the page stops it.
-  const stop = useRef<() => void>(undefined)
-  stop.current = playing?.stop
-  useEffect(() => () => stop.current?.(), [])
-
-  const play = (next: Voice) => {
-    playing?.stop()
-    setError(null)
-    const say = sayOnce(line, next, (progress) => setPlaying((current) => (current?.voice === next ? { ...current, progress } : current)))
-    setPlaying({ voice: next, stop: say.stop, progress: null })
-    say.done
-      .catch((cause: unknown) => setError(cause instanceof Error ? cause.message : String(cause)))
-      .finally(() => setPlaying((current) => (current?.stop === say.stop ? null : current)))
-  }
-
-  return (
-    <>
-      <div className="grid gap-2 sm:grid-cols-2">
-        {VOICES.map((option) => {
-          const selected = voice === option
-          const busy = playing?.voice === option
-          return (
-            <button
-              key={option}
-              type="button"
-              aria-pressed={selected}
-              onClick={() => {
-                onChange(option)
-                if (busy) playing.stop()
-                else play(option)
-              }}
-              className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-left text-sm ${
-                selected ? "border-emerald-600/70 bg-emerald-950/40 text-emerald-100" : "border-zinc-800 text-zinc-200 hover:border-zinc-700"
-              }`}
-            >
-              {busy ? <Square className="size-3.5 shrink-0" /> : <Volume2 className="size-4 shrink-0 text-zinc-500" />}
-              <span className="flex-1">{VOICE_LABELS[option]}</span>
-              {busy && playing.progress !== null && playing.progress < 1 && <span className="text-xs text-zinc-500">{Math.round(playing.progress * 100)}%</span>}
-            </button>
-          )
-        })}
-      </div>
-      {error && <p className="mt-2 text-xs text-red-400">{error}</p>}
-    </>
   )
 }
 

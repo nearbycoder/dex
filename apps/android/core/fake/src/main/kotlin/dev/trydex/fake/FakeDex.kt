@@ -4,7 +4,12 @@ import dev.trydex.core.model.AgentProfile
 import dev.trydex.core.model.AttachedFile
 import dev.trydex.core.model.CharacterProfile
 import dev.trydex.core.model.Characters
+import dev.trydex.core.model.CustomVoiceData
+import dev.trydex.core.model.CustomVoiceSummary
+import dev.trydex.core.model.ReverbLanguage
 import dev.trydex.core.model.SidekickLooks
+import dev.trydex.core.model.Voice
+import dev.trydex.core.model.VoiceCodec
 import dev.trydex.core.model.attachmentSummary
 import dev.trydex.core.model.ChatArtifact
 import dev.trydex.core.model.DexJson
@@ -121,10 +126,13 @@ class FakeDex(private val chunkMs: Long = 30, private val clock: () -> Long = Sy
     val calls = CopyOnWriteArrayList<Pair<String, JsonArray>>()
     /** Messages sent as spoken (on a call), for tests. */
     val spoken = CopyOnWriteArrayList<String>()
-    /** The voice model `/api/voice/model/model.onnx` serves (tiny-voca, 21 MB, not in the repo); without one it's a 404. */
+    /** The voice model `/api/voice/model/model.onnx` serves (or any model key via [voiceModels]); without one it's a 404. */
     @Volatile var voiceModel: java.io.File? = null
+    val voiceModels = ConcurrentHashMap<String, java.io.File>()
     /** Callables this agent doesn't have yet, like a live agent still on an older build. */
     @Volatile var missing: Set<String> = emptySet()
+
+    private val customVoices = ConcurrentHashMap<String, CustomVoiceData>()
 
     private val connections = CopyOnWriteArrayList<Connection>()
     private val chats = ConcurrentHashMap<String, FakeChat>()
@@ -221,9 +229,36 @@ class FakeDex(private val chunkMs: Long = 30, private val clock: () -> Long = Sy
                 val text = DexJson.parseToJsonElement(request.body?.utf8() ?: "{}").jsonObject["text"].str.orEmpty()
                 json(DexJson.encodeToJsonElement(dev.trydex.core.model.PhonemesResponse.serializer(), FakeVoice.phonemes(text)))
             }
-            path == "/api/voice/model/model.onnx" -> {
+            path == "/api/voice/prepare" -> {
+                if (!authorized(request)) return json(buildJsonObject { put("error", "Sign in again") }, 401)
+                val text = DexJson.parseToJsonElement(request.body?.utf8() ?: "{}").jsonObject["text"].str.orEmpty().trim()
+                json(buildJsonObject { put("text", text) })
+            }
+            path.startsWith("/api/voice/preset/") && path.endsWith(".json") -> {
                 if (!authorized(request)) return MockResponse.Builder().code(401).build()
-                val model = voiceModel?.takeIf { it.isFile } ?: return MockResponse.Builder().code(404).body("Not found").build()
+                val id = path.removePrefix("/api/voice/preset/").removeSuffix(".json")
+                val info = Voice.PRESETS.firstOrNull { it.id == id } ?: return MockResponse.Builder().code(404).body("Not found").build()
+                val frames = VoiceCodec.MIN_FRAMES
+                val codes = JsonArray(List(VoiceCodec.CODEBOOKS * frames) { i -> JsonPrimitive(i % VoiceCodec.CODES) })
+                json(buildJsonObject {
+                    put("name", info.label)
+                    put("language", info.language.id)
+                    put("transcript", "Hello from ${info.label}.")
+                    put("frames", frames)
+                    put("speech_frames", frames)
+                    put("codes", codes)
+                })
+            }
+            path.startsWith("/api/voice/custom/") -> {
+                if (!authorized(request)) return MockResponse.Builder().code(401).build()
+                val id = path.removePrefix("/api/voice/custom/")
+                val voice = customVoices[id] ?: return MockResponse.Builder().code(404).body("Not found").build()
+                json(encode(CustomVoiceData.serializer(), voice))
+            }
+            path.startsWith("/api/voice/model/") -> {
+                if (!authorized(request)) return MockResponse.Builder().code(401).build()
+                val key = path.removePrefix("/api/voice/model/")
+                val model = (voiceModels[key] ?: voiceModel)?.takeIf { it.isFile } ?: return MockResponse.Builder().code(404).body("Not found").build()
                 MockResponse.Builder().addHeader("content-type", "application/octet-stream").body(Buffer().apply { model.inputStream().use { readFrom(it) } }).build()
             }
             path == "/api/version" -> if (authorized(request)) json(buildJsonObject { put("build", state.build) }) else MockResponse.Builder().code(401).build()
@@ -469,12 +504,16 @@ class FakeDex(private val chunkMs: Long = 30, private val clock: () -> Long = Sy
         "updateSettings" -> {
             val patch = args.o(0)
             update { s ->
+                val defaultVoice = if ("defaultVoice" in patch) {
+                    patch["defaultVoice"].str?.let { Voice.normalize(it, s.customVoiceIds) }
+                } else s.settings.defaultVoice
                 s.copy(settings = s.settings.copy(
                     defaultModel = patch["defaultModel"].str ?: s.settings.defaultModel,
                     defaultThinking = ThinkingLevel.fromId(patch["defaultThinking"].str) ?: s.settings.defaultThinking,
                     instructions = patch["instructions"].str ?: s.settings.instructions,
                     vmSize = patch["vmSize"].str ?: s.settings.vmSize,
                     vmMinutes = patch["vmMinutes"].long?.toInt()?.coerceIn(1, 1440) ?: s.settings.vmMinutes,
+                    defaultVoice = defaultVoice,
                 ))
             }
             null
@@ -582,7 +621,9 @@ class FakeDex(private val chunkMs: Long = 30, private val clock: () -> Long = Sy
             if (name.isEmpty()) error("Give the agent a name.")
             val id = draft["id"].str ?: (name.lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-').take(32).ifEmpty { "agent" } + "-" + UUID.randomUUID().toString().take(6))
             val previous = state.agents.firstOrNull { it.id == id }
-            val agent = DexJson.decodeFromJsonElement(AgentProfile.serializer(), JsonObject(draft + mapOf("id" to JsonPrimitive(id), "name" to JsonPrimitive(name)))).copy(createdAt = previous?.createdAt ?: clock(), updatedAt = clock())
+            val voice = if ("voice" in draft) draft["voice"].str?.let { Voice.normalize(it, state.customVoiceIds) } else previous?.voice
+            val agent = DexJson.decodeFromJsonElement(AgentProfile.serializer(), JsonObject(draft + mapOf("id" to JsonPrimitive(id), "name" to JsonPrimitive(name))))
+                .copy(voice = voice, createdAt = previous?.createdAt ?: clock(), updatedAt = clock())
             update { s -> s.copy(agents = if (previous == null) s.agents + agent else s.agents.map { if (it.id == id) agent else it }) }
             encode(AgentProfile.serializer(), agent)
         }
@@ -615,6 +656,40 @@ class FakeDex(private val chunkMs: Long = 30, private val clock: () -> Long = Sy
             val text = args.s(1).take(64_000)
             if (text.isBlank()) files.remove(Characters.memoryPath(args.s(0))) else files[Characters.memoryPath(args.s(0))] = text
             null
+        }
+        "listVoices" -> JsonArray(state.voices.map { encode(CustomVoiceSummary.serializer(), it) })
+        "getVoice" -> customVoices[args.s(0)]?.let { encode(CustomVoiceData.serializer(), it) } ?: JsonNull
+        "saveVoice" -> saveVoice(args.o(0))
+        "deleteVoice" -> {
+            val id = args.s(0)
+            val existed = customVoices.remove(id) != null || state.voices.any { it.id == id }
+            if (existed) {
+                update { s ->
+                    s.copy(
+                        voices = s.voices.filter { it.id != id },
+                        characters = s.characters.map { if (it.voice == id) it.copy(voice = null) else it },
+                        agents = s.agents.map { if (it.voice == id) it.copy(voice = null) else it },
+                        settings = if (s.settings.defaultVoice == id) s.settings.copy(defaultVoice = null) else s.settings,
+                    )
+                }
+            }
+            JsonPrimitive(existed)
+        }
+        "messageSidekick" -> {
+            val target = args.s(0).trim()
+            val message = args.s(1).trim()
+            if (message.isEmpty()) error("Message cannot be empty.")
+            val character = state.characters.firstOrNull { it.id == target || it.name.equals(target, ignoreCase = true) }
+                ?: error("Sidekick not found.")
+            val chat = chats[character.sessionId] ?: error("Sidekick conversation not found.")
+            chat.send(message)
+            buildJsonObject {
+                put("characterId", character.id)
+                put("characterName", character.name)
+                put("sessionId", character.sessionId)
+                put("reply", "${character.name} got your message.")
+                put("ok", true)
+            }
         }
         "saveSpace" -> saveSpace(args.o(0))
         "deleteSpace" -> {
@@ -893,6 +968,7 @@ class FakeDex(private val chunkMs: Long = 30, private val clock: () -> Long = Sy
             } else image,
             look = look,
             color = parsed.color.takeIf { it in dev.trydex.core.model.Catalogs.AGENT_COLORS } ?: "violet",
+            voice = if ("voice" in draft) draft["voice"].str?.let { Voice.normalize(it, state.customVoiceIds) } else existing?.voice,
             mcpServers = if ("mcpServers" in draft) parsed.mcpServers.filter { server -> state.mcp.any { it.id == server } } else existing?.mcpServers.orEmpty(),
             sessionId = existing?.sessionId.orEmpty(),
             createdAt = existing?.createdAt ?: now,
@@ -902,6 +978,42 @@ class FakeDex(private val chunkMs: Long = 30, private val clock: () -> Long = Sy
         else updateSession(existing.sessionId) { it.copy(title = name, model = character.model, thinking = character.thinking, mcpServers = character.mcpServers) }
         update { s -> s.copy(characters = if (existing == null) s.characters + character else s.characters.map { if (it.id == id) character else it }) }
         return encode(CharacterProfile.serializer(), character)
+    }
+
+    /** saveVoice: creates or updates a custom cloned voice, storing its codec codes and syncing its summary in state.voices. */
+    private fun saveVoice(draft: JsonObject): JsonElement {
+        val name = draft["name"].str?.trim()?.take(VoiceCodec.MAX_NAME_CHARS).orEmpty()
+        if (name.isEmpty()) error("Give the voice a name.")
+        val existingId = draft["id"].str
+        val existing = existingId?.let { customVoices[it] ?: error("That voice no longer exists.") }
+        val transcript = (draft["transcript"].str ?: existing?.transcript ?: "").trim().take(VoiceCodec.MAX_TRANSCRIPT_CHARS)
+        if (transcript.isEmpty()) error("Enter a transcript for the voice clip.")
+        val language = ReverbLanguage.fromId(draft["language"].str) ?: existing?.language ?: ReverbLanguage.En
+        val codesB64 = draft["codesB64"].str ?: existing?.codesB64 ?: error("Voice codec data is required.")
+        val frames = draft["frames"].long?.toInt() ?: existing?.frames ?: (VoiceCodec.decodeCodesB64(codesB64).size / VoiceCodec.CODEBOOKS)
+        if (frames < VoiceCodec.MIN_FRAMES || frames > VoiceCodec.MAX_FRAMES) {
+            error("Voice clip must be between ${VoiceCodec.MIN_SECONDS} and ${VoiceCodec.MAX_SECONDS} seconds long.")
+        }
+        val speechFrames = (draft["speechFrames"].long?.toInt() ?: existing?.speechFrames ?: frames).coerceIn(1, frames)
+        val slug = name.lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-').take(24).ifEmpty { "voice" }
+        val id = existing?.id ?: "${Voice.CUSTOM_PREFIX}$slug-${UUID.randomUUID().toString().take(6)}"
+        val now = clock()
+        val data = CustomVoiceData(
+            id = id,
+            name = name,
+            language = language,
+            transcript = transcript,
+            frames = frames,
+            speechFrames = speechFrames,
+            duration = kotlin.math.round(frames.toDouble() / VoiceCodec.FRAME_RATE * 100.0) / 100.0,
+            createdAt = existing?.createdAt ?: now,
+            updatedAt = now,
+            codesB64 = codesB64,
+        )
+        customVoices[id] = data
+        val summary = data.summary
+        update { s -> s.copy(voices = if (existing == null) listOf(summary) + s.voices else s.voices.map { if (it.id == id) summary else it }) }
+        return encode(CustomVoiceSummary.serializer(), summary)
     }
 
     /** saveSpace: creates (no id; its coordinator's chat opens) or updates a space. */
@@ -1272,7 +1384,7 @@ class FakeDex(private val chunkMs: Long = 30, private val clock: () -> Long = Sy
             val space = state.coordinatedSpace(state.session(id))
             run(
                 when {
-                    character != null && spoken -> Scripts.spoken()
+                    spoken -> Scripts.spoken()
                     character != null -> Scripts.companion(character.name)
                     space != null -> Scripts.coordinator(text) { "chat-" + UUID.randomUUID().toString().take(8) }
                     else -> Scripts.pick(text) { (nextId + 1).toString() }

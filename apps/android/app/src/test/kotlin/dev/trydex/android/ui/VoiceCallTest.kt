@@ -142,24 +142,38 @@ class VoiceCallTest {
         openMuse()
         rule.onNodeWithTag("character-title").performClick()
         rule.awaitTag("character-editor")
-        // None chosen: the one from her id.
-        rule.onNodeWithTag("voice-F2").performScrollTo().assertIsSelected()
-        rule.onNodeWithTag("voice-M2").assertIsNotSelected()
+        // None chosen: the one from her id (en_female_narrator).
+        rule.onNodeWithTag("voice-en_female_narrator").performScrollTo().assertIsSelected()
+        rule.onNodeWithTag("voice-en_male_narrator_1").assertIsNotSelected()
         // Picking one plays her greeting in it.
-        rule.onNodeWithTag("voice-M2").performScrollTo().performClick().assertIsSelected()
+        rule.onNodeWithTag("voice-en_male_narrator_1").performScrollTo().performClick().assertIsSelected()
         awaitCall { voice.synthesized.isNotEmpty() }
-        // Her greeting's first two sentences (the fake knows those).
-        assertThat(voice.synthesized.map { it.second }).containsExactly(Voice.M2)
+        assertThat(voice.synthesized.map { it.second }.toSet()).containsExactly(Voice.EN_MALE_NARRATOR_1)
         val preview = voice.players.single()
         assertThat(preview.preview).isTrue()
-        rule.onNodeWithText("Warm (male)").assertIsDisplayed()
+        rule.onNodeWithText("Narrator (male)").assertIsDisplayed()
         rule.runOnUiThread { preview.drain() }
         awaitCall { preview.closed }
 
         rule.onNodeWithTag("character-save").performClick()
         awaitCall { harness.fake.calls.any { it.first == "saveCharacter" } }
         val draft = harness.fake.calls.last { it.first == "saveCharacter" }.second[0].jsonObject
-        assertThat(draft["voice"]!!.jsonPrimitive.content).isEqualTo("M2")
-        awaitCall { harness.fake.state.character("muse")?.voice == "M2" }
+        assertThat(draft["voice"]!!.jsonPrimitive.content).isEqualTo("en_male_narrator_1")
+        awaitCall { harness.fake.state.character("muse")?.voice == "en_male_narrator_1" }
+    }
+
+    @Test fun languageFilterAndCloneSheetOpenInVoicePicker() {
+        openMuse()
+        rule.onNodeWithTag("character-title").performClick()
+        rule.awaitTag("character-editor")
+        // Scroll the Voice card into view first, then switch language filter to French.
+        rule.onNodeWithTag("voice-clone-open").performScrollTo()
+        rule.onNodeWithTag("voice-lang-fr").performScrollTo().performClick()
+        rule.awaitTag("voice-fr_female_standard")
+        // Open the voice cloning sheet.
+        rule.onNodeWithTag("voice-clone-open").performScrollTo().performClick()
+        rule.awaitTag("clone-voice-sheet")
+        rule.onNodeWithTag("clone-voice-upload").assertIsDisplayed()
+        rule.onNodeWithTag("clone-voice-record").assertIsDisplayed()
     }
 }

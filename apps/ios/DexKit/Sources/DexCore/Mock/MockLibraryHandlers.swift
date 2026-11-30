@@ -24,7 +24,9 @@ extension MockAgent {
                 description: String(draft.description.trimmingCharacters(in: .whitespacesAndNewlines).prefix(200)),
                 icon: AgentIconNames.contains(draft.icon) ? draft.icon : "bot", color: AgentColorNames.contains(draft.color) ? draft.color : "emerald",
                 instructions: draft.instructions, starter: draft.starter, model: model, thinking: draft.thinking,
-                mcpServers: draft.mcpServers.filter { id in self.state.mcp.contains { $0.id == id } }, createdAt: existing?.createdAt ?? now, updatedAt: now
+                mcpServers: draft.mcpServers.filter { id in self.state.mcp.contains { $0.id == id } },
+                voice: args.value(0).object?["voice"] == nil ? existing?.voice : Voice.normalize(draft.voice, knownCustomIds: self.state.customVoiceIds),
+                createdAt: existing?.createdAt ?? now, updatedAt: now
             )
             if let index = self.state.agents.firstIndex(where: { $0.id == agent.id }) { self.state.agents[index] = agent } else { self.state.agents.append(agent) }
             self.publish()

@@ -1,49 +1,281 @@
 /**
- * Voice calls with sidekicks. Each app speaks with tiny-voca (https://huggingface.co/n4ze3m/tiny-voca), a 4.5M-parameter
- * English text-to-speech model, run on the device: Dex serves its files (/api/voice/model/<file>) and turns text
- * into the phoneme ids it reads (/api/voice/phonemes, with dizione ported in src/server/voice). Listening is the
- * device's own speech recognition. What you say goes into the sidekick's conversation like a typed message, marked
- * as spoken, and the reply is read aloud a sentence at a time as it streams in.
+ * Voice calls and voice cloning with Reverb-TTS (https://github.com/software-mansion-labs/Reverb-TTS) and Whisper.
+ *
+ * Each app speaks on-device with Reverb-TTS (297M masked-diffusion TTS + Higgs Audio v2 24 kHz codec, 7 languages,
+ * 16 preset voices, plus zero-shot voice cloning from a 3–20 s recording and its transcript). Uploading a voice clip
+ * transcribes/translates it on-device with Whisper and encodes it into compact [8, frames] codec codes (~4–10 KB),
+ * stored on DexAgent and synced to Web, iOS, and Android so any cloned voice works everywhere.
+ *
+ * All model files are served through Dex (/api/voice/model/<key>, /api/voice/preset/<name>.json) from pinned
+ * Hugging Face revisions so CSP keeps connect-src 'self' and apps download models lazily on demand and cache them.
  */
 
-/** tiny-voca's two voices: its `voice` input is the index. */
-export const VOICES = ["F2", "M2"] as const
-export type Voice = (typeof VOICES)[number]
+export const REVERB_LANGUAGES = ["en", "de", "es", "fr", "it", "pl", "pt"] as const
+export type ReverbLanguage = (typeof REVERB_LANGUAGES)[number]
 
-export const VOICE_LABELS: Record<Voice, string> = { F2: "Bright (female)", M2: "Warm (male)" }
-
-/** A sidekick without a voice of their own gets one from their name, so it stays the same from call to call. */
-export const voiceOf = (character: { readonly id: string; readonly voice?: Voice | null }): Voice => {
-  if (character.voice && VOICES.includes(character.voice)) return character.voice
-  let hash = 0
-  for (const char of character.id) hash = (hash * 31 + char.charCodeAt(0)) >>> 0
-  return VOICES[hash % VOICES.length]!
+export const REVERB_LANGUAGE_LABELS: Record<ReverbLanguage, string> = {
+  en: "English",
+  de: "German",
+  es: "Spanish",
+  fr: "French",
+  it: "Italian",
+  pl: "Polish",
+  pt: "Portuguese"
 }
 
-/**
- * The Hugging Face revision of tiny-voca Dex uses: the model and its phonemizer data must stay a matched pair. Apps
- * put it in the model's address, so a new revision is a new file to their caches.
- */
+export interface PresetVoiceInfo {
+  readonly id: PresetVoiceId
+  readonly label: string
+  readonly language: ReverbLanguage
+  readonly style: string
+}
+
+/** Reverb-TTS's 16 built-in preset voices (voices/<id>.json on software-mansion/Reverb-TTS). */
+export const PRESET_VOICES = [
+  "en_female_narrator",
+  "en_male_narrator_1",
+  "en_male_narrator_2",
+  "en_female_whisper",
+  "en_male_angry",
+  "de_female_standard",
+  "de_male_standard",
+  "es_male_standard_1",
+  "es_male_standard_2",
+  "fr_female_standard",
+  "fr_male_standard",
+  "it_male_standard",
+  "it_male_expressive",
+  "pl_male_standard",
+  "pt_female_standard",
+  "pt_male_standard"
+] as const
+
+export type PresetVoiceId = (typeof PRESET_VOICES)[number]
+
+/** Backward-compatible alias for preset voice ids (and custom voice ids like `custom-...`). */
+export const VOICES = PRESET_VOICES
+export type Voice = string
+
+export const PRESET_VOICE_LIST: ReadonlyArray<PresetVoiceInfo> = [
+  { id: "en_female_narrator", label: "Narrator (female)", language: "en", style: "Clear, warm" },
+  { id: "en_male_narrator_1", label: "Narrator (male)", language: "en", style: "Calm, steady" },
+  { id: "en_male_narrator_2", label: "Storyteller (male)", language: "en", style: "Deep, expressive" },
+  { id: "en_female_whisper", label: "Soft (female)", language: "en", style: "Gentle, close" },
+  { id: "en_male_angry", label: "Intense (male)", language: "en", style: "Bold, dramatic" },
+  { id: "de_female_standard", label: "German (female)", language: "de", style: "Natural" },
+  { id: "de_male_standard", label: "German (male)", language: "de", style: "Natural" },
+  { id: "es_male_standard_1", label: "Spanish (male 1)", language: "es", style: "Natural" },
+  { id: "es_male_standard_2", label: "Spanish (male 2)", language: "es", style: "Warm" },
+  { id: "fr_female_standard", label: "French (female)", language: "fr", style: "Natural" },
+  { id: "fr_male_standard", label: "French (male)", language: "fr", style: "Natural" },
+  { id: "it_male_standard", label: "Italian (male)", language: "it", style: "Natural" },
+  { id: "it_male_expressive", label: "Italian (expressive)", language: "it", style: "Expressive" },
+  { id: "pl_male_standard", label: "Polish (male)", language: "pl", style: "Natural" },
+  { id: "pt_female_standard", label: "Portuguese (female)", language: "pt", style: "Natural" },
+  { id: "pt_male_standard", label: "Portuguese (male)", language: "pt", style: "Natural" }
+]
+
+export const VOICE_LABELS: Readonly<Record<PresetVoiceId, string>> = Object.fromEntries(
+  PRESET_VOICE_LIST.map((entry) => [entry.id, entry.label])
+) as Record<PresetVoiceId, string>
+
+/** Maps legacy tiny-voca voice ids saved on older sidekicks to Reverb presets. */
+export const LEGACY_VOICE_MAP: Readonly<Record<string, PresetVoiceId>> = {
+  F2: "en_female_narrator",
+  M2: "en_male_narrator_1"
+}
+
+/** Default fallback voices picked deterministically from an id when no voice is set. */
+const DEFAULT_FALLBACK_VOICES: ReadonlyArray<PresetVoiceId> = ["en_female_narrator", "en_male_narrator_1"]
+
+export const CUSTOM_VOICE_PREFIX = "custom-"
+
+export const isPresetVoiceId = (value: string): value is PresetVoiceId =>
+  (PRESET_VOICES as readonly string[]).includes(value)
+
+export const isCustomVoiceId = (value: string): boolean =>
+  value.startsWith(CUSTOM_VOICE_PREFIX) && value.length > CUSTOM_VOICE_PREFIX.length
+
+export const isReverbLanguage = (value: string): value is ReverbLanguage =>
+  (REVERB_LANGUAGES as readonly string[]).includes(value)
+
+/** Normalize a stored voice id (resolving legacy F2/M2 ids); returns null if unknown. */
+export const normalizeVoiceId = (
+  voice: string | null | undefined,
+  knownCustomIds?: ReadonlySet<string>
+): string | null => {
+  if (!voice) return null
+  if (Object.hasOwn(LEGACY_VOICE_MAP, voice)) return LEGACY_VOICE_MAP[voice]!
+  if (isPresetVoiceId(voice)) return voice
+  if (isCustomVoiceId(voice)) {
+    if (!knownCustomIds || knownCustomIds.has(voice)) return voice
+  }
+  return null
+}
+
+/** A sidekick or agent without a voice of their own gets one deterministically from their id. */
+export const voiceOf = (
+  owner: { readonly id: string; readonly voice?: string | null },
+  knownCustomIds?: ReadonlySet<string>
+): string => {
+  const normalized = normalizeVoiceId(owner.voice, knownCustomIds)
+  if (normalized) return normalized
+  let hash = 0
+  for (const char of owner.id) hash = (hash * 31 + char.charCodeAt(0)) >>> 0
+  return DEFAULT_FALLBACK_VOICES[hash % DEFAULT_FALLBACK_VOICES.length]!
+}
+
+/** Lightweight metadata for a user-cloned voice synced in DexState (no raw codec codes). */
+export interface CustomVoiceSummary {
+  readonly id: string
+  readonly name: string
+  readonly language: ReverbLanguage
+  readonly transcript: string
+  /** Length of the reference clip in codec frames (25 fps, 75..500 = 3..20 s). */
+  readonly frames: number
+  /** Active speaking frames (excluding silence and long pauses), for pace estimation. */
+  readonly speechFrames: number
+  /** Duration of the reference clip in seconds. */
+  readonly duration: number
+  readonly createdAt: number
+  readonly updatedAt: number
+}
+
+/** Full custom cloned voice payload including base64-encoded little-endian uint16[8 * frames] codec codes. */
+export interface CustomVoiceData extends CustomVoiceSummary {
+  readonly codesB64: string
+}
+
+/** Draft accepted by DexAgent.saveVoice (create new cloned voice or update metadata of an existing one). */
+export interface CustomVoiceDraft {
+  readonly id?: string
+  readonly name: string
+  readonly language: ReverbLanguage
+  readonly transcript: string
+  /** Required when creating a new voice; omitted when updating name/transcript/language of an existing voice. */
+  readonly frames?: number
+  readonly speechFrames?: number
+  readonly codesB64?: string
+}
+
+/** Resolved voice reference ready for Reverb-TTS synthesis on any platform. */
+export interface ReverbVoiceReference {
+  readonly id: string
+  readonly name: string
+  readonly language: ReverbLanguage
+  readonly transcript: string
+  readonly frames: number
+  readonly speechFrames: number
+  /** 8 x frames codebook-major integers in [0, 1024). */
+  readonly codes: Int32Array
+}
+
+export const REVERB_CODEBOOKS = 8
+export const REVERB_CODES = 1024
+export const REVERB_FRAME_RATE = 25
+export const REVERB_MIN_SECONDS = 3
+export const REVERB_MAX_SECONDS = 20
+export const REVERB_MIN_FRAMES = REVERB_MIN_SECONDS * REVERB_FRAME_RATE // 75
+export const REVERB_MAX_FRAMES = REVERB_MAX_SECONDS * REVERB_FRAME_RATE // 500
+export const MAX_VOICE_NAME_CHARS = 60
+export const MAX_VOICE_TRANSCRIPT_CHARS = 2_000
+
+/** Encodes [8 * frames] codec codes (0..1023) into compact base64 little-endian uint16. */
+export function encodeVoiceCodesB64(codes: ArrayLike<number>): string {
+  const bytes = new Uint8Array(codes.length * 2)
+  for (let i = 0; i < codes.length; i++) {
+    const v = codes[i]! & 0xffff
+    bytes[i * 2] = v & 0xff
+    bytes[i * 2 + 1] = (v >>> 8) & 0xff
+  }
+  let binary = ""
+  const chunk = 0x8000
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, Math.min(i + chunk, bytes.length)))
+  }
+  return btoa(binary)
+}
+
+/** Decodes base64 little-endian uint16 back into Int32Array[8 * frames] codec codes. */
+export function decodeVoiceCodesB64(b64: string): Int32Array {
+  const binary = atob(b64)
+  if (binary.length === 0 || binary.length % 2 !== 0) throw new Error("Invalid voice codec data.")
+  const count = binary.length / 2
+  const out = new Int32Array(count)
+  for (let i = 0; i < count; i++) {
+    const lo = binary.charCodeAt(i * 2)
+    const hi = binary.charCodeAt(i * 2 + 1)
+    out[i] = lo | (hi << 8)
+  }
+  return out
+}
+
+/** Pinned upstream Hugging Face revisions for Reverb-TTS, Higgs Audio v2 codec, Whisper, and legacy tiny-voca. */
+export const REVERB_REVISION = "v1.0.0"
+export const REVERB_CODEC_RUNNTIME_REVISION = "e0d9ccd2935d7f953764a83b09444dc0677a44a0"
+export const REVERB_CODEC_EXECUTORCH_REVISION = "v1.0.0"
+export const WHISPER_EXECUTORCH_REVISION = "v0.11.1"
+export const WHISPER_ONNX_REVISION = "main"
 export const TINY_VOCA_REVISION = "e5f9b11651a4db525fb207a56a91e4df2d1dd387"
 
-/** Where an app downloads one of tiny-voca's files (signed in). */
+/** Keys served by /api/voice/model/<key> (GET, HEAD, and HTTP Range). */
+export type VoiceModelKey =
+  // Web (ruNNtime WebGPU)
+  | "reverb-runntime-int4.safetensors"
+  | "reverb-codec-combined.safetensors"
+  | "reverb-tokenizer.json"
+  // iOS (ExecuTorch MLX + CoreML)
+  | "reverb-mlx-int4.pte"
+  | "reverb-codec-decoder-coreml-fp16.pte"
+  | "reverb-codec-encoder-coreml-int4.pte"
+  | "whisper-base-coreml-fp16.pte"
+  | "whisper-base-mlx-int8.pte"
+  | "whisper-tokenizer.json"
+  // Android (ExecuTorch Vulkan + XNNPACK fallback)
+  | "reverb-vulkan-int4.pte"
+  | "reverb-xnnpack-8da8w.pte"
+  | "reverb-codec-decoder-vulkan-fp16.pte"
+  | "reverb-codec-decoder-xnnpack-fp16.pte"
+  | "reverb-codec-encoder-vulkan-int4.pte"
+  | "reverb-codec-encoder-xnnpack-int8.pte"
+  | "whisper-base-vulkan-int8.pte"
+  | "whisper-base-xnnpack-int8.pte"
+  // Legacy tiny-voca (kept for backward compatibility with older app releases)
+  | "model.onnx"
+  | "config.json"
+
+/** Address of a voice model file served by Dex (authenticated, immutable, supports Range requests). */
+export const voiceModelUrl = (key: VoiceModelKey, version = REVERB_REVISION) =>
+  `/api/voice/model/${key}?v=${encodeURIComponent(version)}`
+
+/** Address of a preset Reverb voice JSON served by Dex. */
+export const presetVoiceUrl = (id: PresetVoiceId) =>
+  `/api/voice/preset/${id}.json?v=${encodeURIComponent(REVERB_REVISION)}`
+
+/** Address of a user's custom cloned voice payload served by Dex. */
+export const customVoiceUrl = (id: string, updatedAt?: number) =>
+  `/api/voice/custom/${encodeURIComponent(id)}${updatedAt ? `?v=${updatedAt}` : ""}`
+
+/** Legacy helper kept for backward compatibility. */
 export const modelUrl = (file: "model.onnx" | "config.json") => `/api/voice/model/${file}?v=${TINY_VOCA_REVISION.slice(0, 12)}`
 
-/** The model's sample rate (config.json `sample_rate`). */
+/** Reverb's (and tiny-voca's) audio output sample rate. */
 export const VOICE_SAMPLE_RATE = 24_000
 
-/** The longest text one phonemes request takes. */
+/** Whisper's audio input sample rate. */
+export const WHISPER_SAMPLE_RATE = 16_000
+
+/** The longest text one phonemes/prepare request takes. */
 export const MAX_SPOKEN_CHARS = 4_000
 
-/** One piece the model reads in a call: up to 512 phonemes (config.json `max_tokens`) with their stress. */
+/** Legacy tiny-voca utterance shape (kept for backward compatibility with /api/voice/phonemes). */
 export interface Utterance {
   readonly ids: number[]
   readonly stress: number[]
-  /** The phonemes as text, for debugging. */
   readonly phonemes: string
 }
 
-/** /api/voice/phonemes: `{ text }` in, each sentence's utterances out (none for a sentence with nothing to say). */
+/** Legacy /api/voice/phonemes response (kept for older released native apps). */
 export interface PhonemesResponse {
   readonly sentences: ReadonlyArray<{ readonly text: string; readonly utterances: ReadonlyArray<Utterance> }>
 }
@@ -69,8 +301,7 @@ const RE_LIST_TRIGGER = /(?:^|\n)[ \t]*(?:[-*+]|\d+[.)])[ \t]/
 const RE_LOWER_ONLY = /^[a-z ,;:']+$/
 
 /**
- * Sentences, without breaking after titles, initials, or inside numbers. The same rule as tiny-voca's own
- * (`tiny_voca.infer.sentences`, and its web demo's worker.js).
+ * Sentences, without breaking after titles, initials, or inside numbers.
  */
 export function sentences(text: string): string[] {
   const parts: string[] = []
@@ -89,7 +320,6 @@ export function sentences(text: string): string[] {
 /**
  * The text with a full stop when it ends without a mark: before one the voice lets the last syllable fall, without
  * one the audio breaks off. A face or sign after the last word ("see you :)") is no mark; a comma or colon is.
- * The same rule as `tiny_voca.infer.finished`.
  */
 export function finished(text: string): string {
   const body = text.replace(/\s+$/, "")

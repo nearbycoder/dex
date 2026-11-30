@@ -49,6 +49,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.trydex.android.ui.LocalApp
 import dev.trydex.android.ui.chat.ModelPicker
+import dev.trydex.android.ui.chat.VoicePicker
+import dev.trydex.core.model.Voice
 import dev.trydex.android.ui.components.AgentAvatar
 import dev.trydex.android.ui.components.BoneRows
 import dev.trydex.android.ui.components.EmptyState
@@ -305,6 +307,19 @@ private fun AgentForm(draft: AgentProfile, state: DexState, onChange: ((AgentPro
         }
         ProfileField("MCP servers", "Attached to new chats with this agent; you can still change them per chat.") {
             ProfileMcpChips(state, draft.mcpServers, tag = "agent-mcp") { ids -> onChange { it.copy(mcpServers = ids) } }
+        }
+    }
+
+    SectionCard {
+        ProfileField("Voice", "Voice used on calls with this agent. Leave on Default to inherit your default voice.") {
+            VoicePicker(
+                selected = Voice.fromId(draft.voice, state.customVoiceIds),
+                customVoices = state.voices,
+                allowDefault = true,
+                defaultLabel = "Use default voice",
+                line = "Hi, I'm ${draft.name.ifBlank { "your agent" }}.",
+                onPick = { picked -> onChange { it.copy(voice = picked?.id) } },
+            )
         }
     }
 

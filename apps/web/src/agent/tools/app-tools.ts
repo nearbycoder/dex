@@ -17,8 +17,8 @@ export const appTools = (access: AccessCenter) => [
   defineTool({
     name: "app_operations",
     description:
-      "List the Dex app operations you can run with app_call, or get one operation's full parameter schema. " +
-      "Operations manage Dex itself: chats, agents, projects, MCP servers, VMs, settings, notifications, and usage.\n\n" +
+      "List all Dex platform operations you can run with app_call (full Dex MCP), or get one operation's full parameter schema. " +
+      "Operations manage everything on Dex: sidekicks (including app_message_sidekick to talk to other sidekicks), chats, spaces, agents, projects, cloned voices, schedules, MCP servers, VMs, settings, notifications, and usage.\n\n" +
       inChats.map((operation) => `- ${operation.name} (${riskLabel(operation)}): ${operation.description.split(". ")[0]}`).join("\n"),
     parameters: Type.Object({
       name: Type.Optional(Type.String({ description: "An operation name, for its full description and parameter schema." }))

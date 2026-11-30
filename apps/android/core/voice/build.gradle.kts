@@ -14,12 +14,10 @@ kotlin {
     }
 }
 
-// Voice calls: the call itself (turn-taking, talking over them, the order of what's said) and tiny-voca run with ONNX
-// Runtime. Compiled against ONNX Runtime's JVM build, whose API is Android's: the app brings onnxruntime-android.
+// Voice calls and voice cloning: turn-taking, talking over them, pure-Kotlin HuggingFace BPE tokenizer, and Reverb-TTS
+// masked-diffusion sampler. Pure JVM so all logic is fast-tested; `:app` runs the models on-device with ExecuTorch.
 dependencies {
     api(project(":core:client"))
-    compileOnly(libs.onnxruntime.jvm)
-    testImplementation(libs.onnxruntime.jvm)
     testImplementation(libs.junit)
     testImplementation(libs.truth)
     testImplementation(libs.kotlinx.coroutines.test)

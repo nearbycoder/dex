@@ -1,13 +1,12 @@
 {
-  "originHash" : "b96ddd9d7b718289bdf928dd584ee9c0ce5b7f14b8f469b6538795debeb672a7",
+  "originHash" : "cbcb4d479d6fec62febba870f06038613b38beca3bb4bbfb3235b0fc3e61994f",
   "pins" : [
     {
-      "identity" : "onnxruntime-swift-package-manager",
+      "identity" : "executorch",
       "kind" : "remoteSourceControl",
-      "location" : "https://github.com/microsoft/onnxruntime-swift-package-manager",
+      "location" : "https://github.com/pytorch/executorch",
       "state" : {
-        "revision" : "b7fb7f7dea8a2469e6335d95a61b8f36d0dc83b2",
-        "version" : "1.24.2"
+        "revision" : "75dee83109eab7200ead7684c77b1fcea38307b9"
       }
     },
     {

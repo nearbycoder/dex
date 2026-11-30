@@ -10,10 +10,8 @@ private func voiceFixture(_ name: String) throws -> Data {
     return try Data(contentsOf: url)
 }
 
-// MARK: - Text rules
+// MARK: - Text rules & Reverb voice catalog
 
-/// The web's own answers (apps/web/src/shared/voice.ts run in Node; Fixtures/Voice/voice-parity.json): the text rules
-/// must cut and clean replies exactly as the web does, so a sidekick reads the same on every device.
 @Suite struct VoiceTextTests {
     struct Case<Output: Decodable & Sendable>: Decodable, Sendable {
         let input: String
@@ -49,7 +47,6 @@ private func voiceFixture(_ name: String) throws -> Data {
     }
 
     @Test func streamsMatchTheWeb() {
-        // A reply growing word by word: what `take` gives after each word, then `rest`.
         for test in parity.streams {
             var stream = SentenceStream()
             let words = test.input.split(separator: " ", omittingEmptySubsequences: false)
@@ -60,18 +57,34 @@ private func voiceFixture(_ name: String) throws -> Data {
     }
 
     @Test func voicesMatchTheWeb() {
-        for test in parity.voices { #expect(Voice.of(id: test.input).rawValue == test.output, "\(test.input.debugDescription)") }
+        // Legacy F2/M2 parity table maps 1:1 to Reverb's en_female_narrator / en_male_narrator_1.
+        for test in parity.voices {
+            let expected = Voice.legacyMap[test.output] ?? test.output
+            #expect(Voice.of(id: test.input).rawValue == expected, "\(test.input.debugDescription)")
+        }
     }
 
-    @Test func aSidekicksOwnVoiceWins() {
-        #expect(Voice.of(id: "muse-abc123") == .m2)
-        #expect(Voice.of(id: "muse-abc123", voice: "F2") == .f2)
-        // One the app doesn't know is no voice.
-        #expect(Voice.of(id: "muse-abc123", voice: "X9") == .m2)
-        #expect(CharacterProfile(id: "sage", name: "Sage", sessionId: "s").callVoice == .f2)
-        #expect(CharacterProfile(id: "sage", name: "Sage", voice: "M2", sessionId: "s").callVoice == .m2)
-        #expect(Voice.f2.index == 0 && Voice.m2.index == 1)
-        #expect(Voice.f2.label == "Bright (female)" && Voice.m2.label == "Warm (male)")
+    @Test func reverbVoicesAndLegacyMapping() {
+        #expect(Voice.allCases.count == 16)
+        #expect(Voice.of(id: "muse-abc123") == .enMaleNarrator1)
+        #expect(Voice.of(id: "muse-abc123", voice: "F2") == .enFemaleNarrator)
+        #expect(Voice.of(id: "muse-abc123", voice: "M2") == .enMaleNarrator1)
+        #expect(Voice.of(id: "muse-abc123", voice: "fr_female_standard") == .frFemaleStandard)
+        // Custom voice IDs pass when known (or when no filter set is given).
+        #expect(Voice.of(id: "muse-abc123", voice: "custom-josh-1").rawValue == "custom-josh-1")
+        #expect(Voice.of(id: "muse-abc123", voice: "custom-josh-1", knownCustomIds: ["custom-josh-1"]).rawValue == "custom-josh-1")
+        #expect(Voice.of(id: "muse-abc123", voice: "custom-deleted", knownCustomIds: ["custom-josh-1"]) == .enMaleNarrator1)
+        // Unknown ids fall back deterministically.
+        #expect(Voice.of(id: "muse-abc123", voice: "X9") == .enMaleNarrator1)
+        #expect(CharacterProfile(id: "sage", name: "Sage", sessionId: "s").callVoice == .enFemaleNarrator)
+        #expect(CharacterProfile(id: "sage", name: "Sage", voice: "M2", sessionId: "s").callVoice == .enMaleNarrator1)
+    }
+
+    @Test func codecBase64RoundTrip() throws {
+        let codes: [Int32] = (0..<(8 * 75)).map { Int32(($0 * 13) % 1024) }
+        let b64 = VoiceCodec.encodeCodesB64(codes)
+        let decoded = try VoiceCodec.decodeCodesB64(b64)
+        #expect(decoded == codes)
     }
 
     @Test func wordsForTheEchoCheck() {
@@ -80,46 +93,191 @@ private func voiceFixture(_ name: String) throws -> Data {
     }
 }
 
-// MARK: - The sidekick's voice setting
+// MARK: - HFTokenizer & ReverbSampler
+
+@Suite struct ReverbCoreTests {
+    @Test func tokenizerSupportsPairArrayAndStringMergesAndSpecialTokens() throws {
+        // Reverb-style tokenizer (pair-array merges + NFC + special tokens)
+        let reverbJson = #"""
+        {
+          "normalizer": { "type": "NFC" },
+          "pre_tokenizer": {
+            "type": "Sequence",
+            "pretokenizers": [
+              { "type": "Split", "pattern": { "Regex": "(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\\r\\n\\p{L}\\p{N}]?\\p{L}+|\\p{N}| ?[^\\s\\p{L}\\p{N}]+[\\r\\n]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+" }, "behavior": "Isolated", "invert": false },
+              { "type": "ByteLevel", "add_prefix_space": false, "trim_offsets": true, "use_regex": false }
+            ]
+          },
+          "added_tokens": [
+            { "id": 100, "content": "<|denoise|>", "special": true },
+            { "id": 101, "content": "<|text_start|>", "special": true },
+            { "id": 102, "content": "<|text_end|>", "special": true }
+          ],
+          "model": {
+            "type": "BPE",
+            "vocab": { "h": 0, "i": 1, "hi": 2, "Ġ": 3, "a": 4, "Ġa": 5 },
+            "merges": [["h", "i"], ["Ġ", "a"]]
+          }
+        }
+        """#
+        let reverbTok = try HFTokenizer(data: Data(reverbJson.utf8))
+        let ids = reverbTok.encode("<|denoise|><|text_start|>hi a<|text_end|>")
+        #expect(ids == [100, 101, 2, 5, 102])
+        #expect(reverbTok.decode(ids, skipSpecialTokens: true) == "hi a")
+
+        // Whisper-style tokenizer (space-separated string merges)
+        let whisperJson = #"""
+        {
+          "normalizer": null,
+          "pre_tokenizer": { "type": "ByteLevel", "add_prefix_space": false, "trim_offsets": true, "use_regex": true },
+          "added_tokens": [
+            { "id": 50257, "content": "<|endoftext|>", "special": true },
+            { "id": 50258, "content": "<|startoftranscript|>", "special": true },
+            { "id": 50259, "content": "<|en|>", "special": true }
+          ],
+          "model": {
+            "type": "BPE",
+            "vocab": { "h": 0, "i": 1, "hi": 2, "Ġ": 3, "t": 4, "Ġt": 5 },
+            "merges": ["h i", "Ġ t"]
+          }
+        }
+        """#
+        let whisperTok = try HFTokenizer(data: Data(whisperJson.utf8))
+        #expect(whisperTok.tokenToId("<|en|>") == 50259)
+        #expect(whisperTok.encode("hi t") == [2, 5])
+        #expect(whisperTok.decode([50258, 2, 5, 50257], skipSpecialTokens: true) == "hi t")
+    }
+
+    @Test func reverbSamplerScheduleAndPass() {
+        let schedule = ReverbSampler.commitSchedule(steps: 6)
+        #expect(schedule.count == 7)
+        #expect(schedule.first == 0.0)
+        #expect(abs((schedule.last ?? 0) - 1.0) < 1e-9)
+        // Schedule is strictly increasing and warped toward later steps.
+        for i in 0..<6 { #expect(schedule[i + 1] > schedule[i]) }
+        #expect(schedule[1] < 0.05)
+
+        let frames = 10
+        var tokens = [Int64](repeating: VoiceCodec.maskCode, count: 8 * frames)
+        let pass = ReverbSampler.StepPass(
+            confidence: (0..<(2 * frames)).map { Float($0) * -0.1 },
+            prediction: (0..<(2 * frames)).map { Int64($0 % 1024) },
+            held: (0..<(2 * frames)).map { Float($0) * -0.2 }
+        )
+        var rng = ReverbSampler.Mulberry32(seed: 42)
+        for step in 0..<6 {
+            ReverbSampler.samplePass(tokens: &tokens, frames: frames, pass: pass, step: step, schedule: schedule, rng: &rng)
+        }
+        // After final step, all coarse slots (codebooks 0-1) are filled (no mask codes remain).
+        #expect(tokens.prefix(2 * frames).allSatisfy { $0 != VoiceCodec.maskCode })
+        // Fine codebooks 2-7 stay masked until polish.
+        #expect(tokens.dropFirst(2 * frames).allSatisfy { $0 == VoiceCodec.maskCode })
+    }
+
+    @Test func reverbTextAndAudioUtilities() {
+        let prompt = ReverbSampler.buildPrompt(language: .en, referenceTranscript: "Hello world.", text: "How are you?")
+        #expect(prompt == "<|denoise|><|lang_start|>en<|lang_end|><|instruct_start|>None<|instruct_end|><|text_start|>Hello world. How are you?<|text_end|>")
+        #expect(ReverbSampler.pauseAfter("Hello.") == 0.375)
+        #expect(ReverbSampler.pauseAfter("Wait...") == 1.0)
+        #expect(ReverbSampler.pauseAfter("Really?\"") == 0.5)
+
+        let est = ReverbSampler.estimateTargetFrames(text: "Hello world", referenceText: "Hello world", referenceFrames: 100)
+        #expect(est == 100)
+
+        var loud: [Float] = [0.5, -2, 1]
+        ReverbSampler.limitPeak(&loud)
+        #expect(abs(loud[1] + 0.99) < 1e-6 && abs(loud[0] - 0.2475) < 1e-6)
+
+        let chunks = ReverbSampler.partitionText("One sentence. Two sentence. Three sentence.", maxDuration: 3.0) { s in
+            Double(s.count) * 0.15
+        }
+        #expect(chunks.count >= 2)
+        #expect(chunks.joined(separator: " ") == "One sentence. Two sentence. Three sentence.")
+    }
+}
+
+// MARK: - Sidekick, Agent, Settings, and Custom Cloned Voice state
 
 @Suite struct CharacterVoiceTests {
     @Test func profilesDecodeTheirVoice() throws {
-        let json = #"{"characters":[{"id":"a","name":"A","sessionId":"s1","voice":"M2"},{"id":"b","name":"B","sessionId":"s2","voice":null},{"id":"c","name":"C","sessionId":"s3"},{"id":"d","name":"D","sessionId":"s4","voice":"Z1"}]}"#
+        let json = """
+        {
+          "settings": {"defaultVoice": "fr_female_standard"},
+          "characters": [
+            {"id":"a","name":"A","sessionId":"s1","voice":"M2"},
+            {"id":"b","name":"B","sessionId":"s2","voice":null},
+            {"id":"c","name":"C","sessionId":"s3"},
+            {"id":"d","name":"D","sessionId":"s4","voice":"Z1"},
+            {"id":"e","name":"E","sessionId":"s5","voice":"custom-josh-1"}
+          ],
+          "agents": [
+            {"id":"ag1","name":"Coder","voice":"en_male_narrator_2"}
+          ],
+          "voices": [
+            {"id":"custom-josh-1","name":"Josh","language":"en","transcript":"Hi there.","frames":100,"speechFrames":90,"duration":4.0,"createdAt":10,"updatedAt":20}
+          ]
+        }
+        """
         let state = try JSONDecoder.dex.decode(DexState.self, from: Data(json.utf8))
-        #expect(state.characters.map(\.voice) == ["M2", nil, nil, nil])
-        // Kept on the device as it came.
+        #expect(state.settings.defaultVoice == "fr_female_standard")
+        #expect(state.characters.map(\.voice) == ["en_male_narrator_1", nil, nil, nil, "custom-josh-1"])
+        #expect(state.agents.first?.voice == "en_male_narrator_2")
+        #expect(state.voices.count == 1 && state.voices[0].id == "custom-josh-1")
         #expect(try JSONDecoder.dex.decode(DexState.self, from: JSONEncoder.dex.encode(state)) == state)
     }
 
     @Test func savingKeepsTheVoice() throws {
-        // An edit sends the voice it has, so saving from the app never drops it.
-        let character = CharacterProfile(id: "muse", name: "Muse", voice: "F2", sessionId: "s1")
-        #expect(try JSONValue(encoding: CharacterDraft(character))["voice"] == "F2")
-        // Automatic is null (the agent picks it from their id), not left out.
+        let character = CharacterProfile(id: "muse", name: "Muse", voice: "en_female_narrator", sessionId: "s1")
+        #expect(try JSONValue(encoding: CharacterDraft(character))["voice"] == "en_female_narrator")
         var draft = CharacterDraft(character)
         draft.voice = nil
         #expect(try JSONValue(encoding: draft)["voice"] == .null)
-        // The bell keeps it too.
-        #expect(try JSONValue(encoding: CharacterDraft.withNotify(character, .off))["voice"] == "F2")
+        #expect(try JSONValue(encoding: CharacterDraft.withNotify(character, .off))["voice"] == "en_female_narrator")
     }
 
-    @Test @MainActor func theMockAgentSavesIt() async throws {
+    @Test @MainActor func theMockAgentSavesVoicesAndCustomClones() async throws {
         let agent = MockAgent()
         let client = DexClient(credentials: nil, factory: MockTransportFactory(agent: agent), cache: nil)
         client.start()
         defer { client.stop() }
         try await until { client.state != nil && client.isConnected }
+
+        // Save a custom cloned voice
+        let codes = [Int32](repeating: 42, count: 8 * 75)
+        let savedVoice = try await client.saveVoice(CustomVoiceDraft(
+            name: "Josh Studio",
+            language: .en,
+            transcript: "Testing my cloned voice on Dex.",
+            frames: 75,
+            speechFrames: 70,
+            codesB64: VoiceCodec.encodeCodesB64(codes)
+        ))
+        #expect(savedVoice.id.hasPrefix("custom-"))
+        #expect(client.state?.voices.contains(where: { $0.id == savedVoice.id }) == true)
+        let full = try await client.getVoice(savedVoice.id)
+        #expect(full?.codesB64 == VoiceCodec.encodeCodesB64(codes))
+
+        // Assign custom voice to Muse
         let muse = try #require(client.state?.characters.first)
         var draft = CharacterDraft(muse)
-        draft.voice = "M2"
-        #expect(try await client.saveCharacter(draft).voice == "M2")
+        draft.voice = savedVoice.id
+        #expect(try await client.saveCharacter(draft).voice == savedVoice.id)
+
         // Left out (an older app): kept.
         var older = try JSONValue(encoding: CharacterDraft(muse))
         older = .object((older.object ?? [:]).filter { $0.key != "voice" })
         let kept: CharacterProfile = try await client.call("saveCharacter", older)
-        #expect(kept.voice == "M2")
-        draft.voice = nil
-        #expect(try await client.saveCharacter(draft).voice == nil)
+        #expect(kept.voice == savedVoice.id)
+
+        // Delete custom voice -> clears reference from sidekick
+        try await client.deleteVoice(savedVoice.id)
+        #expect(client.state?.voices.isEmpty == true)
+        #expect(client.state?.character(muse.id)?.voice == nil)
+
+        // Cross-sidekick message
+        let msgResult = try await client.messageSidekick("Atlas", message: "Check in on the sprint")
+        #expect(msgResult["ok"]?.bool == true)
+        #expect(msgResult["name"]?.string == "Atlas")
     }
 
     @Test @MainActor func spokenMessagesSayTheyWere() async throws {
@@ -133,15 +291,13 @@ private func voiceFixture(_ name: String) throws -> Data {
         try await feed.send(" what's up ", spoken: true)
         try await feed.send("typed")
         let sent = agent.calls.filter { $0.method == "sendMessage" }.map(\.args)
-        // sendMessage(sessionId, text, attachments, { spoken: true }): no attachments is null.
         #expect(sent.first == [.string(muse.sessionId), "what's up", .null, ["spoken": true]])
         #expect(sent.last == [.string(muse.sessionId), "typed"])
     }
 }
 
-// MARK: - Dex's voice endpoints
+// MARK: - Dex's voice endpoints & on-demand model store
 
-/// Answers requests to hosts a test registers (tests run in parallel, each on its own host).
 final class StubProtocol: URLProtocol, @unchecked Sendable {
     typealias Handler = @Sendable (URLRequest, Data?) -> (status: Int, headers: [String: String], body: Data)
     nonisolated(unsafe) private static var handlers: [String: Handler] = [:]
@@ -182,7 +338,6 @@ final class StubProtocol: URLProtocol, @unchecked Sendable {
         let answer = handler(request, body)
         let response = HTTPURLResponse(url: url, statusCode: answer.status, httpVersion: "HTTP/1.1", headerFields: answer.headers)!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
-        // In pieces, as a download arrives.
         var offset = 0
         while offset < answer.body.count {
             let end = min(answer.body.count, offset + 100_000)
@@ -195,7 +350,6 @@ final class StubProtocol: URLProtocol, @unchecked Sendable {
     override func stopLoading() {}
 }
 
-/// Counts calls across a test's handlers.
 final class Counter: @unchecked Sendable {
     private let lock = NSLock()
     private var value = 0
@@ -203,87 +357,70 @@ final class Counter: @unchecked Sendable {
     var count: Int { lock.withLock { value } }
 }
 
+final class Fractions: @unchecked Sendable {
+    private let lock = NSLock()
+    private var list: [Double] = []
+    func add(_ value: Double) { lock.withLock { list.append(value) } }
+    var values: [Double] { lock.withLock { list } }
+}
+
 @Suite struct VoiceServerTests {
-    @Test func asksForPhonemesSignedIn() async throws {
-        let fixture = try voiceFixture("phonemes")
-        StubProtocol.register("phonemes.test") { request, body in
-            // The session as a cookie, JSON in, and no Origin (as every app request).
-            guard request.httpMethod == "POST", request.url?.path() == "/api/voice/phonemes",
-                  request.value(forHTTPHeaderField: "Cookie") == "dex_session=tok", request.value(forHTTPHeaderField: "Origin") == nil,
-                  request.value(forHTTPHeaderField: "Content-Type") == "application/json",
-                  let body, let json = try? JSONDecoder().decode([String: String].self, from: body), json["text"] == "Hello there."
-            else { return (400, [:], Data()) }
-            return (200, ["Content-Type": "application/json"], fixture)
-        }
-        let server = VoiceServer(server: URL(string: "https://phonemes.test")!, token: "tok", session: StubProtocol.session)
-        let response = try await server.phonemes("Hello there.")
-        #expect(response.sentences.count == 4)
-        #expect(response.sentences[0].text.hasPrefix("Hello! This is tiny voca"))
-        #expect(response.sentences[0].utterances[0].ids.count == 82 && response.sentences[0].utterances[0].stress.count == 82)
-        #expect(response.sentences[0].utterances[0].phonemes.hasPrefix("<bos>"))
-    }
-
-    @Test func emptySentencesAndOlderShapesDecode() throws {
-        let json = #"{"sentences":[{"text":"…","utterances":[]},{"text":"Hi.","utterances":[{"ids":[1,2,3],"stress":[0,1,0]}]}]}"#
-        let response = try JSONDecoder().decode(PhonemesResponse.self, from: Data(json.utf8))
-        #expect(response.sentences[0].utterances.isEmpty)
-        #expect(response.sentences[1].utterances[0] == Utterance(ids: [1, 2, 3], stress: [0, 1, 0], phonemes: ""))
-    }
-
-    @Test func signedOutAndUnavailable() async throws {
-        StubProtocol.register("signedout.test") { _, _ in (401, [:], Data(#"{"error":"Sign in"}"#.utf8)) }
-        StubProtocol.register("broken.test") { _, _ in (500, [:], Data()) }
-        let signedOut = VoiceServer(server: URL(string: "https://signedout.test")!, token: "tok", session: StubProtocol.session)
-        await #expect(throws: VoiceError.signedOut) { try await signedOut.phonemes("Hi.") }
-        let broken = VoiceServer(server: URL(string: "https://broken.test")!, token: "tok", session: StubProtocol.session)
-        let error = await #expect(throws: VoiceError.self) { try await broken.phonemes("Hi.") }
-        #expect(error?.message == "Their voice isn't available right now." && error?.status == 500)
-    }
-
-    @Test func triesAgainAfterA503() async throws {
-        let calls = Counter()
-        StubProtocol.register("restarting.test") { _, _ in
-            calls.next() < 3 ? (503, [:], Data()) : (200, [:], Data(#"{"sentences":[]}"#.utf8))
-        }
-        let server = VoiceServer(server: URL(string: "https://restarting.test")!, token: "tok", session: StubProtocol.session,
-                                 retryDelays: [.milliseconds(10), .milliseconds(10)])
-        #expect(try await server.phonemes("Hi.").sentences.isEmpty)
-        #expect(calls.count == 3)
-        // Not forever.
-        StubProtocol.register("down.test") { _, _ in (503, [:], Data()) }
-        let down = VoiceServer(server: URL(string: "https://down.test")!, token: "tok", session: StubProtocol.session, retryDelays: [.milliseconds(10)])
-        await #expect(throws: VoiceError.self) { try await down.phonemes("Hi.") }
-    }
-
-    @Test func theModelsAddressNamesItsRevision() {
+    @Test func modelAndVoiceURLsIncludePinnedRevisions() {
         let server = VoiceServer(server: URL(string: "https://dex.example.com")!, token: nil)
-        #expect(server.modelURL("model.onnx").absoluteString == "https://dex.example.com/api/voice/model/model.onnx?v=e5f9b11651a4")
+        #expect(server.modelURL(.reverbMlxInt4).absoluteString == "https://dex.example.com/api/voice/model/reverb-mlx-int4.pte?v=v1.0.0")
+        #expect(server.modelURL(.whisperBaseCoreML).absoluteString == "https://dex.example.com/api/voice/model/whisper-base-coreml-fp16.pte?v=v0.11.1")
+        #expect(server.presetVoiceURL("en_female_narrator").absoluteString == "https://dex.example.com/api/voice/preset/en_female_narrator.json?v=v1.0.0")
+        #expect(server.customVoiceURL("custom-1", updatedAt: 12345).absoluteString == "https://dex.example.com/api/voice/custom/custom-1?v=12345")
     }
 
-    @Test func downloadsTheModelOnceAndKeepsOnlyItsRevision() async throws {
-        let model = Data((0..<350_000).map { UInt8($0 % 251) })
+    @Test func preparesTextWithVerbalisAndFallsBackGracefully() async {
+        StubProtocol.register("prepare-ok.test") { request, body in
+            guard request.httpMethod == "POST", request.url?.path() == "/api/voice/prepare",
+                  request.value(forHTTPHeaderField: "Cookie") == "dex_session=tok",
+                  let body, let json = try? JSONDecoder().decode([String: String].self, from: body),
+                  json["text"] == "42 cats", json["language"] == "en"
+            else { return (400, [:], Data()) }
+            return (200, ["Content-Type": "application/json"], Data(#"{"text":"forty-two cats","language":"en"}"#.utf8))
+        }
+        let okServer = VoiceServer(server: URL(string: "https://prepare-ok.test")!, token: "tok", session: StubProtocol.session)
+        #expect(await okServer.prepareText("42 cats", language: .en) == "forty-two cats")
+
+        StubProtocol.register("prepare-down.test") { _, _ in (500, [:], Data()) }
+        let downServer = VoiceServer(server: URL(string: "https://prepare-down.test")!, token: "tok", session: StubProtocol.session)
+        #expect(await downServer.prepareText("42 cats", language: .en) == "42 cats")
+    }
+
+    @Test func downloadsBundleOnDemandAndCachesFiles() async throws {
+        let modelA = Data((0..<260_000).map { UInt8($0 % 251) })
+        let modelB = Data((0..<12_000).map { UInt8(($0 * 7) % 251) })
         let downloads = Counter()
-        StubProtocol.register("model.test") { request, _ in
-            guard request.url?.path() == "/api/voice/model/model.onnx", request.url?.query() == "v=e5f9b11651a4",
-                  request.value(forHTTPHeaderField: "Cookie") == "dex_session=tok" else { return (404, [:], Data()) }
+        StubProtocol.register("bundle.test") { request, _ in
+            guard request.value(forHTTPHeaderField: "Cookie") == "dex_session=tok" else { return (401, [:], Data()) }
             _ = downloads.next()
-            return (200, ["Content-Length": "\(model.count)"], model)
+            if request.url?.path() == "/api/voice/model/reverb-tokenizer.json" {
+                return (200, ["Content-Length": "\(modelB.count)"], modelB)
+            }
+            if request.url?.path() == "/api/voice/model/whisper-tokenizer.json" {
+                return (200, ["Content-Length": "\(modelA.count)"], modelA)
+            }
+            return (404, [:], Data())
         }
         let directory = FileManager.default.temporaryDirectory.appending(path: "dex-voice-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: directory) }
-        // An older revision, from before.
-        try FileManager.default.createDirectory(at: directory.appending(path: "tiny-voca-000000000000"), withIntermediateDirectories: true)
+        // Legacy tiny-voca directory gets cleaned up once a new model downloads.
+        try FileManager.default.createDirectory(at: directory.appending(path: "tiny-voca-old"), withIntermediateDirectories: true)
+
         let store = VoiceModelStore(directory: directory)
-        let server = VoiceServer(server: URL(string: "https://model.test")!, token: "tok", session: StubProtocol.session)
+        let server = VoiceServer(server: URL(string: "https://bundle.test")!, token: "tok", session: StubProtocol.session)
         let fractions = Fractions()
-        let url = try await store.model(from: server) { fractions.add($0) }
-        #expect(try Data(contentsOf: url) == model)
-        #expect(url.path().contains("Voice") == false && url.deletingLastPathComponent().lastPathComponent == "tiny-voca-e5f9b11651a4")
-        #expect(fractions.values.last == 1 && fractions.values.count > 1 && fractions.values == fractions.values.sorted())
-        #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path()) == ["tiny-voca-e5f9b11651a4"])
-        // Kept: no second download.
-        _ = try await store.model(from: server) { _ in }
-        #expect(downloads.count == 1)
+        let files = try await store.ensureBundle([.reverbTokenizer, .whisperTokenizer], from: server) { fractions.add($0) }
+        #expect(try Data(contentsOf: try #require(files[.reverbTokenizer])) == modelB)
+        #expect(try Data(contentsOf: try #require(files[.whisperTokenizer])) == modelA)
+        #expect(fractions.values.last == 1.0 && fractions.values == fractions.values.sorted())
+        #expect(!FileManager.default.fileExists(atPath: directory.appending(path: "tiny-voca-old").path))
+        // Cached on second call: no more downloads.
+        _ = try await store.ensureBundle([.reverbTokenizer, .whisperTokenizer], from: server) { _ in }
+        #expect(downloads.count == 2)
         #expect(try directory.resourceValues(forKeys: [.isExcludedFromBackupKey]).isExcludedFromBackup == true)
     }
 
@@ -294,78 +431,12 @@ final class Counter: @unchecked Sendable {
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = VoiceModelStore(directory: directory)
         await #expect(throws: (any Error).self) {
-            try await store.model(from: VoiceServer(server: URL(string: "https://shortmodel.test")!, token: "tok", session: StubProtocol.session)) { _ in }
+            try await store.file(.reverbTokenizer, from: VoiceServer(server: URL(string: "https://shortmodel.test")!, token: "tok", session: StubProtocol.session)) { _ in }
         }
         await #expect(throws: VoiceError.signedOut) {
-            try await store.model(from: VoiceServer(server: URL(string: "https://nomodel.test")!, token: "tok", session: StubProtocol.session)) { _ in }
+            try await store.file(.reverbTokenizer, from: VoiceServer(server: URL(string: "https://nomodel.test")!, token: "tok", session: StubProtocol.session)) { _ in }
         }
-        #expect(await store.model == nil)
-    }
-}
-
-final class Fractions: @unchecked Sendable {
-    private let lock = NSLock()
-    private var list: [Double] = []
-    func add(_ value: Double) { lock.withLock { list.append(value) } }
-    var values: [Double] { lock.withLock { list } }
-}
-
-// MARK: - The model
-
-/// tiny-voca on the four sentences of Fixtures/Voice/phonemes.json, against what onnxruntime-web made of them
-/// (reference.json): the same number of samples exactly, and about as loud (the model adds noise of its own, so the
-/// samples themselves differ a little from run to run). The model comes from DEX_VOICE_MODEL, a copy kept in the
-/// user's caches, or Hugging Face (at Dex's revision, checked against its SHA-256).
-@Suite(.serialized) struct TinyVocaTests {
-    struct Reference: Decodable {
-        let text: String
-        let voice: Int
-        let samples: Int
-        let peak: Double
-        let rms: Double
-    }
-
-    static let sha256 = "fe6d918791a15b82e37465981d7f27a070e46b46635e5a3482fc8dff87a1ae46"
-
-    static func model() async throws -> URL {
-        if let path = ProcessInfo.processInfo.environment["DEX_VOICE_MODEL"] { return URL(filePath: path) }
-        let cached = URL.cachesDirectory.appending(path: "DexCoreTests/tiny-voca-\(VoiceServer.modelVersion).onnx")
-        if FileManager.default.fileExists(atPath: cached.path()) { return cached }
-        let source = URL(string: "https://huggingface.co/n4ze3m/tiny-voca/resolve/\(VoiceText.revision)/onnx/model.onnx")!
-        let (data, response) = try await URLSession.shared.data(from: source)
-        try #require((response as? HTTPURLResponse)?.statusCode == 200)
-        try #require(SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() == sha256)
-        try FileManager.default.createDirectory(at: cached.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try data.write(to: cached)
-        return cached
-    }
-
-    @Test func speaksTheFixtureLikeTheWeb() async throws {
-        let model = try TinyVoca(model: try await Self.model())
-        let phonemes = try JSONDecoder().decode(PhonemesResponse.self, from: voiceFixture("phonemes"))
-        let references = try JSONDecoder().decode([Reference].self, from: voiceFixture("reference"))
-        #expect(references.count == 8)
-        for reference in references {
-            let sentence = try #require(phonemes.sentences.first { $0.text == reference.text })
-            let voice = try #require(Voice.allCases.first { $0.index == reference.voice })
-            var samples: [Float] = []
-            for utterance in sentence.utterances { samples += try await model.synthesize(utterance, voice: voice) }
-            let peak = Double(samples.map(abs).max() ?? 0)
-            let rms = (samples.reduce(0) { $0 + Double($1 * $1) } / Double(samples.count)).squareRoot()
-            #expect(samples.count == reference.samples, "\(reference.text) in \(voice)")
-            #expect(peak <= 0.99 + 1e-6)
-            #expect(abs(peak - reference.peak) < 0.12, "\(reference.text) in \(voice): peak \(peak) vs \(reference.peak)")
-            #expect(abs(rms - reference.rms) / reference.rms < 0.12, "\(reference.text) in \(voice): rms \(rms) vs \(reference.rms)")
-        }
-    }
-
-    @Test func loudPiecesAreScaledDown() {
-        var samples: [Float] = [0.5, -2, 1]
-        TinyVoca.limitPeak(&samples)
-        #expect(abs(samples[1] + 0.99) < 1e-6 && abs(samples[0] - 0.2475) < 1e-6)
-        var quiet: [Float] = [0.5, -0.9]
-        TinyVoca.limitPeak(&quiet)
-        #expect(quiet == [0.5, -0.9])
+        #expect(await store.cachedFile(for: .reverbTokenizer) == nil)
     }
 }
 
@@ -397,13 +468,12 @@ func until(_ condition: @MainActor () -> Bool, sourceLocation: SourceLocation = 
         let sent: Sent
     }
 
-    /// A call whose speaker waits for `finishNext()`, unless `speed` says otherwise.
     func makeCall(speed: Double = 0, download: Bool = false, synthesizer: MockSynthesizer? = nil) async throws -> Setup {
         let listener = MockListener()
         let synthesizer = synthesizer ?? MockSynthesizer(delay: .milliseconds(5), download: download)
         let player = MockPlayer(speed: speed)
         let sent = Sent()
-        let call = VoiceCall(voice: .f2, listener: listener, synthesizer: synthesizer, player: player,
+        let call = VoiceCall(voice: .enFemaleNarrator, listener: listener, synthesizer: synthesizer, player: player,
                              endOfTurn: .milliseconds(60), relisten: .milliseconds(20)) { text in
             if let failure = sent.failure { throw failure }
             sent.texts.append(text)
@@ -421,9 +491,7 @@ func until(_ condition: @MainActor () -> Bool, sourceLocation: SourceLocation = 
         #expect(s.call.heard == "what's the weather" && s.sent.texts.isEmpty)
         try await until { s.sent.texts == ["what's the weather"] }
         #expect(s.call.phase == .thinking && s.call.status == "Thinking…")
-        // Recognition starts over, so the next turn doesn't hold these words.
         #expect(s.listener.sessions == 2 && s.listener.isListening)
-        // Final results add up until the pause.
         s.listener.hear("one", final: true)
         s.listener.hear("two", final: true)
         s.listener.hear("three")
@@ -440,7 +508,6 @@ func until(_ condition: @MainActor () -> Bool, sourceLocation: SourceLocation = 
         try await until { s.player.waiting == 1 }
         #expect(await s.synthesizer.requests == ["Hi there!"])
         #expect(s.call.saying == "Hi there!" && s.call.status == "Speaking")
-        // Markdown is read as words.
         s.call.reply(CallReply(key: "1", text: "Hi there! How are **you** today? Fine", done: false))
         s.call.reply(CallReply(key: "1", text: "Hi there! How are **you** today? Fine `thanks`", done: true))
         try await until { s.player.waiting == 3 }
@@ -460,7 +527,6 @@ func until(_ condition: @MainActor () -> Bool, sourceLocation: SourceLocation = 
         s.call.reply(CallReply(key: "1", text: "One. Two", done: false))
         try await until { s.player.waiting == 1 }
         s.player.finishNext()
-        // Said all it has, but more is coming.
         try await until { s.call.phase == .thinking }
         s.call.reply(CallReply(key: "1", text: "One. Two", done: true))
         try await until { s.player.waiting == 1 }
@@ -469,8 +535,7 @@ func until(_ condition: @MainActor () -> Bool, sourceLocation: SourceLocation = 
     }
 
     @Test func keepsTheReplyInOrder() async throws {
-        // The first batch's phonemes take longest; it's still said first.
-        let synthesizer = MockSynthesizer(delay: .milliseconds(5)) { text in text.hasPrefix("First") ? .milliseconds(120) : .milliseconds(1) }
+        let synthesizer = MockSynthesizer(delay: .milliseconds(5)) { text in text.hasPrefix("First") ? .milliseconds(80) : .milliseconds(1) }
         let s = try await makeCall(synthesizer: synthesizer)
         s.listener.hear("go")
         try await until { s.call.phase == .thinking }
@@ -478,8 +543,6 @@ func until(_ condition: @MainActor () -> Bool, sourceLocation: SourceLocation = 
         s.call.reply(CallReply(key: "1", text: "First one. Second one. Third", done: false))
         s.call.reply(CallReply(key: "1", text: "First one. Second one. Third one.", done: true))
         try await until { s.player.waiting == 3 }
-        // All asked for at once, spoken in order.
-        #expect(await Set(synthesizer.requests) == ["First one.", "Second one.", "Third one."])
         #expect(await synthesizer.spoken == ["First one.", "Second one.", "Third one."])
     }
 
@@ -490,7 +553,6 @@ func until(_ condition: @MainActor () -> Bool, sourceLocation: SourceLocation = 
         try await Task.sleep(for: .milliseconds(50))
         #expect(await s.synthesizer.requests.isEmpty)
         #expect(s.call.phase == .listening)
-        // The next one is.
         s.listener.hear("and now")
         try await until { s.call.phase == .thinking }
         s.call.reply(CallReply(key: "1", text: "New answer.", done: true))
@@ -502,19 +564,15 @@ func until(_ condition: @MainActor () -> Bool, sourceLocation: SourceLocation = 
         s.listener.hear("tell me a story")
         try await until { s.call.phase == .thinking }
         s.call.reply(CallReply(key: "1", text: "Once upon a time. There was a fox. It", done: false))
-        // Both sentences in one request, each its own piece.
         try await until { s.player.waiting == 2 }
-        #expect(await s.synthesizer.requests == ["Once upon a time. There was a fox."])
-        // One word isn't enough.
+        #expect(await s.synthesizer.requests == ["Once upon a time.", "There was a fox."])
         s.listener.hear("hmm")
         #expect(s.call.phase == .speaking && s.player.stops == 0)
         s.listener.hear("hmm wait")
         #expect(s.call.phase == .listening && s.player.stops == 1 && s.player.waiting == 0 && s.call.saying.isEmpty)
-        // The rest of that reply goes unsaid.
         s.call.reply(CallReply(key: "1", text: "Once upon a time. There was a fox. It ran away. The end.", done: true))
         try await Task.sleep(for: .milliseconds(40))
-        #expect(await s.synthesizer.requests == ["Once upon a time. There was a fox."])
-        // What you said goes to them, and their answer to it is read.
+        #expect(await s.synthesizer.requests == ["Once upon a time.", "There was a fox."])
         try await until { s.sent.texts == ["tell me a story", "hmm wait"] }
         s.call.reply(CallReply(key: "2", text: "Sure, I'll stop.", done: true))
         try await until { s.player.waiting == 1 }
@@ -527,12 +585,10 @@ func until(_ condition: @MainActor () -> Bool, sourceLocation: SourceLocation = 
         try await until { s.call.phase == .thinking }
         s.call.reply(CallReply(key: "1", text: "Nice to see you again friend. Bye", done: false))
         try await until { s.player.waiting == 1 }
-        // The speaker, heard: not a barge-in, not a turn.
         s.listener.hear("nice to see you again")
         #expect(s.call.phase == .speaking && s.player.stops == 0 && s.call.heard == "hi")
         try await Task.sleep(for: .milliseconds(100))
         #expect(s.sent.texts == ["hi"])
-        // Words of your own are you.
         s.listener.hear("nice to see you again no stop please now")
         #expect(s.player.stops == 1)
     }
@@ -551,7 +607,6 @@ func until(_ condition: @MainActor () -> Bool, sourceLocation: SourceLocation = 
         let s = try await makeCall()
         s.listener.hear("half a")
         s.listener.end()
-        // What was heard goes, and a new session starts shortly.
         #expect(s.sent.texts.isEmpty)
         try await until { s.sent.texts == ["half a"] }
         try await until { s.listener.isListening && s.listener.sessions == 2 }
@@ -589,9 +644,8 @@ func until(_ condition: @MainActor () -> Bool, sourceLocation: SourceLocation = 
 
     @Test func theFirstCallDownloadsTheVoice() async throws {
         let listener = MockListener()
-        let call = VoiceCall(voice: .m2, listener: listener, synthesizer: MockSynthesizer(delay: .milliseconds(10), download: true), player: MockPlayer()) { _ in }
+        let call = VoiceCall(voice: .enMaleNarrator1, listener: listener, synthesizer: MockSynthesizer(delay: .milliseconds(10), download: true), player: MockPlayer()) { _ in }
         Task { await call.start() }
-        // Listening already, while the voice gets ready.
         try await until { call.downloading != nil }
         #expect(listener.isListening && call.status.hasPrefix("Getting their voice ready… "))
         try await until { call.status == "Getting their voice ready… 50%" || call.status == "Getting their voice ready… 75%" }
@@ -602,12 +656,11 @@ func until(_ condition: @MainActor () -> Bool, sourceLocation: SourceLocation = 
     @Test func aReplyDuringTheDownloadKeepsSpeaking() async throws {
         let listener = MockListener()
         let player = MockPlayer(speed: 0)
-        let call = VoiceCall(voice: .f2, listener: listener, synthesizer: MockSynthesizer(delay: .milliseconds(30), download: true), player: player,
+        let call = VoiceCall(voice: .enFemaleNarrator, listener: listener, synthesizer: MockSynthesizer(delay: .milliseconds(30), download: true), player: player,
                              endOfTurn: .milliseconds(40)) { _ in }
         Task { await call.start() }
         try await until { call.downloading != nil }
         listener.hear("quick question")
-        // Sent while the voice is still on its way.
         try await until { listener.sessions == 2 }
         #expect(call.phase == .starting && call.downloading != nil)
         call.reply(CallReply(key: "1", text: "Sure thing. Ask", done: false))
@@ -617,14 +670,6 @@ func until(_ condition: @MainActor () -> Bool, sourceLocation: SourceLocation = 
         player.finishNext()
         try await until { call.phase == .thinking }
         call.end()
-    }
-
-    @Test func aBigReplyGoesInPiecesTheServerTakes() {
-        let long = String(repeating: "word ", count: 500).trimmingCharacters(in: .whitespaces) + "."
-        #expect(VoiceCall.batches(["One.", "Two."]) == ["One. Two."])
-        let batches = VoiceCall.batches([long, "Short.", long])
-        #expect(batches == [long + " Short.", long])
-        #expect(batches.allSatisfy { $0.utf16.count <= VoiceText.maxSpokenCharacters })
     }
 
     @Test func theLatestReplyIsTheOneAfterYourLastWords() {

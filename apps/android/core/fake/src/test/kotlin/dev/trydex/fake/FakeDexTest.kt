@@ -475,11 +475,24 @@ class FakeDexTest {
         connection.start()
         withTimeout(5_000) { connection.status.first { it == ConnectionStatus.Connected } }
         connection.send(ClientMessages.subscribe("chat-muse"))
-        // A sidekick's voice: none chosen is the one from their id; saving one keeps it, and null goes back.
+        // A sidekick's voice: none chosen is the one from their id; saving one keeps it (legacy M2 normalizes to Reverb), and null goes back.
         assertThat(connection.state.value!!.character("muse")!!.voice).isNull()
         val muse = connection.state.value!!.character("muse")!!
-        assertThat(api.saveCharacter(DexApi.characterDraft(muse.copy(voice = "M2"), picture = false)).voice).isEqualTo("M2")
+        assertThat(api.saveCharacter(DexApi.characterDraft(muse.copy(voice = "M2"), picture = false)).voice).isEqualTo("en_male_narrator_1")
+        assertThat(api.saveCharacter(DexApi.characterDraft(muse.copy(voice = "en_female_whisper"), picture = false)).voice).isEqualTo("en_female_whisper")
         assertThat(api.saveCharacter(DexApi.characterDraft(muse.copy(voice = null), picture = false)).voice).isNull()
+
+        // Custom cloned voice CRUD & cross-sidekick messaging.
+        val codes = dev.trydex.core.model.VoiceCodec.encodeCodesB64(IntArray(dev.trydex.core.model.VoiceCodec.CODEBOOKS * dev.trydex.core.model.VoiceCodec.MIN_FRAMES) { it % 1024 })
+        val savedVoice = api.saveVoice(dev.trydex.core.model.CustomVoiceDraft(name = "Studio", language = dev.trydex.core.model.ReverbLanguage.En, transcript = "Testing one two three.", frames = dev.trydex.core.model.VoiceCodec.MIN_FRAMES, speechFrames = 70, codesB64 = codes))
+        assertThat(savedVoice.id).startsWith("custom-")
+        assertThat(api.listVoices().map { it.id }).contains(savedVoice.id)
+        assertThat(api.getVoice(savedVoice.id)?.codesB64).isEqualTo(codes)
+        assertThat(api.saveCharacter(DexApi.characterDraft(muse.copy(voice = savedVoice.id), picture = false)).voice).isEqualTo(savedVoice.id)
+        api.deleteVoice(savedVoice.id)
+        assertThat(api.listVoices()).isEmpty()
+        val relay = api.messageSidekick("atlas", "Check the release checklist")?.toString().orEmpty()
+        assertThat(relay).contains("atlas")
 
         // Spoken words get a spoken reply, every sentence of which the fake's phonemes endpoint can say.
         api.sendMessage("chat-muse", "what are we making", spoken = true)

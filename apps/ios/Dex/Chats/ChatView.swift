@@ -17,8 +17,8 @@ struct ChatView: View {
     @State private var links = LinkOpener()
     @State private var renaming = false
     @State private var draft = ""
-    /// A voice call with this chat's sidekick, over the whole screen while it lasts.
-    @State private var call: VoiceCall?
+    /// A voice call in this chat (sidekick, agent, or regular chat), over the whole screen while it lasts.
+    @State private var activeCall: (call: VoiceCall, target: CallTarget)?
 
     init(sessionId: String) {
         self.sessionId = sessionId
@@ -102,14 +102,25 @@ struct ChatView: View {
                 }
                 .toolbar {
                     ChatToolbar(feed: feed, session: session, character: character, space: space) {
-                        // Their current conversation only (an earlier one is history).
-                        guard let character, character.sessionId == sessionId, call == nil else { return }
-                        call = Calls.start(with: character, feed: feed, client: client)
+                        guard activeCall == nil else { return }
+                        if let character {
+                            // Their current conversation only (an earlier one is history).
+                            guard character.sessionId == sessionId else { return }
+                            let target = CallTarget.character(character, state: client.state)
+                            activeCall = (Calls.start(target: target, feed: feed, client: client), target)
+                        } else if let session {
+                            let target: CallTarget = if let agent = client.state?.agent(session.agentId) {
+                                .agent(agent, state: client.state)
+                            } else {
+                                .chat(session, state: client.state)
+                            }
+                            activeCall = (Calls.start(target: target, feed: feed, client: client), target)
+                        }
                     }
                 }
-                .fullScreenCover(isPresented: Binding(get: { call != nil }, set: { if !$0 { call?.end(); call = nil } })) {
-                    if let call, let character {
-                        CallView(call: call, character: character, feed: feed) { self.call = nil }
+                .fullScreenCover(isPresented: Binding(get: { activeCall != nil }, set: { if !$0 { activeCall?.call.end(); activeCall = nil } })) {
+                    if let activeCall {
+                        CallView(call: activeCall.call, target: activeCall.target, feed: feed) { self.activeCall = nil }
                     }
                 }
                 .alert("Rename Chat", isPresented: $renaming) {
@@ -290,7 +301,7 @@ struct ChatToolbar: ToolbarContent {
                 } else if let space {
                     SpaceChatMenu(feed: feed, session: session, space: space, compact: sizeClass == .compact)
                 } else {
-                    ChatMenu(feed: feed, session: session, includeMute: sizeClass == .compact || !showsMute, compact: sizeClass == .compact)
+                    ChatMenu(feed: feed, session: session, includeMute: sizeClass == .compact || !showsMute, compact: sizeClass == .compact, startCall: call)
                 }
             }
         }
@@ -397,11 +408,18 @@ struct ChatMenu: View {
     var includeMute = true
     /// iPhone: the menu also holds the machine and Settle.
     var compact = false
+    var startCall: (() -> Void)? = nil
     @State private var confirmDelete = false
 
     var body: some View {
         let place = Inbox.place(of: session)
         Menu {
+            if let startCall {
+                Button(action: startCall) { Label("Voice Call", systemImage: "phone") }
+                    .disabled(!client.isConnected)
+                    .accessibilityIdentifier("chat.menu.call")
+                Divider()
+            }
             if compact, let vm = client.state?.vm(session.id), client.state?.vmConfigured == true {
                 Button { router.openMachine(session.id) } label: {
                     Label("Machine", systemImage: "desktopcomputer")

@@ -3,28 +3,105 @@ import DexVoice
 import Foundation
 import Observation
 
-/// Where calls get their ear, voice, and speaker: the device's speech recognition, tiny-voca, and the call's audio
-/// engine, or, in mock mode (the demo and UI tests), MockVoice's (a scripted line heard, a hum that plays silently).
+/// Who you're on a voice call with: a sidekick, an agent, or Dex in a regular chat.
+struct CallTarget: Sendable, Hashable {
+    enum Kind: Sendable, Hashable {
+        case character(CharacterProfile)
+        case agent(AgentProfile)
+        case chat(title: String)
+    }
+
+    let kind: Kind
+    let name: String
+    let color: String
+    let voice: Voice
+    let voiceUpdatedAt: Double?
+    let language: ReverbLanguage?
+
+    static func character(_ character: CharacterProfile, state: DexState?) -> CallTarget {
+        let voice = character.callVoice(knownCustomIds: state?.customVoiceIds)
+        let custom = state?.voice(voice.rawValue)
+        return CallTarget(
+            kind: .character(character),
+            name: character.name,
+            color: character.color,
+            voice: voice,
+            voiceUpdatedAt: custom?.updatedAt,
+            language: custom?.language ?? voice.presetInfo?.language
+        )
+    }
+
+    static func agent(_ agent: AgentProfile, state: DexState?) -> CallTarget {
+        let voice = agent.callVoice(defaultVoice: state?.settings.defaultVoice, knownCustomIds: state?.customVoiceIds)
+        let custom = state?.voice(voice.rawValue)
+        return CallTarget(
+            kind: .agent(agent),
+            name: agent.name,
+            color: agent.color,
+            voice: voice,
+            voiceUpdatedAt: custom?.updatedAt,
+            language: custom?.language ?? voice.presetInfo?.language
+        )
+    }
+
+    static func chat(_ session: SessionMeta, state: DexState?) -> CallTarget {
+        let voice = Voice.of(id: session.id, voice: state?.settings.defaultVoice, knownCustomIds: state?.customVoiceIds)
+        let custom = state?.voice(voice.rawValue)
+        return CallTarget(
+            kind: .chat(title: session.title),
+            name: "Dex",
+            color: "emerald",
+            voice: voice,
+            voiceUpdatedAt: custom?.updatedAt,
+            language: custom?.language ?? voice.presetInfo?.language
+        )
+    }
+}
+
+/// Where calls and Voice Cloning get their ear, Reverb-TTS voice engine, Whisper transcriber, and speaker.
+/// Keeps loaded ExecuTorch models alive between calls and previews.
 enum Calls {
-    /// The voice for a server, kept between calls (and previews) so the model stays loaded.
-    private static var synthesizers: [String: VoiceSynthesizing] = [:]
+    private static var reverbEngines: [String: ReverbSynthesizer] = [:]
+    private static var whisperEngines: [String: WhisperTranscriber] = [:]
+
+    private static let mockSynthesizer = MockSynthesizer(delay: .milliseconds(LaunchOptions.current.fastReplies ? 40 : 120), download: true)
+    private static let mockStudio = MockVoiceStudio()
+
+    private static func serverKey(for client: DexClient) -> (key: String, server: VoiceServer) {
+        let url = client.server ?? URL(string: "https://localhost")!
+        let token = client.credentials?.token
+        return ("\(url.absoluteString) \(token ?? "")", VoiceServer(server: url, token: token))
+    }
+
+    private static func reverb(for client: DexClient) -> ReverbSynthesizer {
+        let (key, server) = serverKey(for: client)
+        if let existing = reverbEngines[key] { return existing }
+        let engine = ReverbSynthesizer(server: server)
+        reverbEngines = [key: engine]
+        return engine
+    }
 
     static func synthesizer(for client: DexClient) -> VoiceSynthesizing {
         if LaunchOptions.current.mock { return mockSynthesizer }
-        let server = client.server ?? URL(string: "https://localhost")!
-        let token = client.credentials?.token
-        let key = "\(server.absoluteString) \(token ?? "")"
-        if let synthesizer = synthesizers[key] { return synthesizer }
-        let synthesizer = TinyVocaSynthesizer(server: VoiceServer(server: server, token: token))
-        synthesizers = [key: synthesizer]
-        return synthesizer
+        return reverb(for: client)
     }
 
-    /// The demo's voice: its first call shows the download.
-    private static let mockSynthesizer = MockSynthesizer(delay: .milliseconds(LaunchOptions.current.fastReplies ? 40 : 120), download: true)
+    static func cloner(for client: DexClient) -> VoiceCloning {
+        if LaunchOptions.current.mock { return mockStudio }
+        return reverb(for: client)
+    }
 
-    /// A call with a sidekick: what you say goes to their conversation, marked as spoken.
-    static func start(with character: CharacterProfile, feed: ChatFeed, client: DexClient) -> VoiceCall {
+    static func transcriber(for client: DexClient) -> VoiceTranscribing {
+        if LaunchOptions.current.mock { return mockStudio }
+        let (key, server) = serverKey(for: client)
+        if let existing = whisperEngines[key] { return existing }
+        let engine = WhisperTranscriber(server: server)
+        whisperEngines = [key: engine]
+        return engine
+    }
+
+    /// Starts a voice call with a sidekick, agent, or chat: what you say goes to the conversation marked as spoken.
+    static func start(target: CallTarget, feed: ChatFeed, client: DexClient) -> VoiceCall {
         let listener: SpeechListening
         let player: VoicePlaying
         if LaunchOptions.current.mock {
@@ -35,16 +112,27 @@ enum Calls {
             listener = SpeechRecognizer(audio: audio)
             player = EnginePlayer(audio: audio)
         }
-        let call = VoiceCall(voice: character.callVoice, listener: listener, synthesizer: synthesizer(for: client), player: player) { [weak feed] text in
+        let call = VoiceCall(
+            voice: target.voice,
+            voiceUpdatedAt: target.voiceUpdatedAt,
+            language: target.language,
+            listener: listener,
+            synthesizer: synthesizer(for: client),
+            player: player
+        ) { [weak feed] text in
             try await feed?.send(text, spoken: true)
         }
         Task { await call.start() }
         return call
     }
+
+    static func start(with character: CharacterProfile, feed: ChatFeed, client: DexClient) -> VoiceCall {
+        start(target: .character(character, state: client.state), feed: feed, client: client)
+    }
 }
 
-/// Says one line in a voice, for trying voices out (a sidekick's page): which voice is speaking, the first download's
-/// progress, and what went wrong.
+/// Says one line in a voice, for trying voices out (sidekick, agent, settings): tracks which voice is speaking,
+/// on-demand model download progress, and any error.
 @MainActor
 @Observable
 final class VoicePreview {
@@ -53,35 +141,36 @@ final class VoicePreview {
     private(set) var error: String?
     @ObservationIgnored private var task: Task<Void, Never>?
     @ObservationIgnored private var player: VoicePlaying?
-    /// Pieces of the line still to be heard.
-    @ObservationIgnored private var unheard = 0
 
     func play(_ line: String, in voice: Voice, client: DexClient) {
         stop()
         error = nil
         speaking = voice
         let synthesizer = Calls.synthesizer(for: client)
+        let custom = client.state?.voice(voice.rawValue)
+        let language = custom?.language ?? voice.presetInfo?.language
+        let updatedAt = custom?.updatedAt
         let player: VoicePlaying = LaunchOptions.current.mock ? MockPlayer() : EnginePlayer(audio: CallAudio(listens: false))
         self.player = player
         task = Task { [weak self] in
             do {
-                async let phonemes = synthesizer.phonemes(line)
                 try await synthesizer.prepare { fraction in
-                    Task { @MainActor in if self?.speaking == voice, self?.task != nil { self?.progress = fraction < 1 ? fraction : nil } }
-                }
-                self?.progress = nil
-                let utterances = try await phonemes.sentences.flatMap(\.utterances)
-                for utterance in utterances {
-                    let samples = try await synthesizer.audio(for: utterance, voice: voice)
-                    guard !Task.isCancelled, let self else { return }
-                    self.unheard += 1
-                    player.play(samples) { [weak self] in
-                        guard let self else { return }
-                        self.unheard -= 1
-                        if self.unheard == 0 { self.finished(voice) }
+                    Task { @MainActor in
+                        if self?.speaking == voice, self?.task != nil {
+                            self?.progress = fraction < 1 ? fraction : nil
+                        }
                     }
                 }
-                if utterances.isEmpty { self?.finished(voice) }
+                self?.progress = nil
+                let samples = try await synthesizer.synthesize(line, voice: voice, language: language, updatedAt: updatedAt)
+                guard !Task.isCancelled, let self else { return }
+                if samples.isEmpty {
+                    self.finished(voice)
+                    return
+                }
+                player.play(samples) { [weak self] in
+                    self?.finished(voice)
+                }
             } catch {
                 guard !Task.isCancelled else { return }
                 self?.error = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
@@ -100,7 +189,6 @@ final class VoicePreview {
         task = nil
         player?.close()
         player = nil
-        unheard = 0
         speaking = nil
         progress = nil
     }

@@ -1,0 +1,139 @@
+package dev.trydex.core.voice
+
+import com.google.common.truth.Truth.assertThat
+import dev.trydex.core.model.ReverbLanguage
+import dev.trydex.core.model.Voice
+import dev.trydex.core.model.VoiceCodec
+import dev.trydex.core.model.Voices
+import org.junit.Test
+import kotlin.math.abs
+import kotlin.math.sin
+
+class ReverbCoreTest {
+    @Test fun voiceCodecRoundTrip() {
+        val frames = VoiceCodec.MIN_FRAMES
+        val codes = IntArray(VoiceCodec.CODEBOOKS * frames) { (it * 37) % VoiceCodec.CODES }
+        val encoded = VoiceCodec.encodeCodesB64(codes)
+        val decoded = VoiceCodec.decodeCodesB64(encoded)
+        assertThat(decoded).isEqualTo(codes)
+    }
+
+    @Test fun legacyVoiceIdsNormalize() {
+        assertThat(Voice.normalize("F2")).isEqualTo("en_female_narrator")
+        assertThat(Voice.normalize("M2")).isEqualTo("en_male_narrator_1")
+        assertThat(Voice.normalize("en_female_whisper")).isEqualTo("en_female_whisper")
+        assertThat(Voice.normalize("custom-abc", setOf("custom-abc"))).isEqualTo("custom-abc")
+        assertThat(Voice.normalize("custom-missing", setOf("custom-abc"))).isNull()
+        assertThat(Voice.normalize("unknown")).isNull()
+    }
+
+    @Test fun hfTokenizerSupportsPairMergesAndAddedTokens() {
+        // Reverb-style Qwen2 BPE tokenizer with pair-array merges and special tokens.
+        val json = """
+        {
+          "normalizer": { "type": "NFC" },
+          "pre_tokenizer": {
+            "type": "Sequence",
+            "pretokenizers": [
+              { "type": "Split", "pattern": { "Regex": "(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\\r\\n\\p{L}\\p{N}]?\\p{L}+|\\p{N}| ?[^\\s\\p{L}\\p{N}]+[\\r\\n]*|\\s*[\\r\\n]+|\\s+(?!\\S)|\\s+" } },
+              { "type": "ByteLevel", "add_prefix_space": false, "use_regex": false }
+            ]
+          },
+          "added_tokens": [
+            { "id": 100, "content": "<|denoise|>", "special": true },
+            { "id": 101, "content": "<|text_start|>", "special": true }
+          ],
+          "model": {
+            "type": "BPE",
+            "vocab": { "h": 0, "i": 1, "hi": 2, "Ġ": 3, "a": 4, "Ġa": 5 },
+            "merges": [["h", "i"], ["Ġ", "a"]]
+          }
+        }
+        """.trimIndent()
+        val tok = HFTokenizer.fromJson(json)
+        assertThat(tok.tokenToId("<|denoise|>")).isEqualTo(100)
+        val ids = tok.encode("<|denoise|><|text_start|>hi a")
+        assertThat(ids.toList()).containsExactly(100, 101, 2, 5).inOrder()
+        assertThat(tok.decode(ids, skipSpecialTokens = true)).isEqualTo("hi a")
+    }
+
+    @Test fun hfTokenizerSupportsStringMergesForWhisper() {
+        val json = """
+        {
+          "normalizer": null,
+          "pre_tokenizer": { "type": "ByteLevel", "add_prefix_space": false, "use_regex": true },
+          "added_tokens": [
+            { "id": 50257, "content": "<|endoftext|>", "special": true },
+            { "id": 50258, "content": "<|startoftranscript|>", "special": true }
+          ],
+          "model": {
+            "type": "BPE",
+            "vocab": { "o": 0, "k": 1, "ok": 2, "Ġ": 3, "g": 4, "Ġg": 5 },
+            "merges": ["o k", "Ġ g"]
+          }
+        }
+        """.trimIndent()
+        val tok = HFTokenizer.fromJson(json)
+        val ids = tok.encode("<|startoftranscript|>ok g<|endoftext|>")
+        assertThat(ids.toList()).containsExactly(50258, 2, 5, 50257).inOrder()
+        assertThat(tok.decode(ids, skipSpecialTokens = true)).isEqualTo("ok g")
+    }
+
+    @Test fun commitScheduleAndSamplerCompleteAllCoarseSlots() {
+        val schedule = ReverbSampler.commitSchedule(ReverbSampler.DEFAULT_STEPS)
+        assertThat(schedule.first()).isEqualTo(0.0)
+        assertThat(schedule.last()).isWithin(1e-9).of(1.0)
+        val frames = 12
+        val tokens = LongArray(VoiceCodec.CODEBOOKS * frames) { VoiceCodec.MASK_CODE }
+        val rng = ReverbSampler.Mulberry32(42u)
+        val pass = ReverbSampler.StepPass(
+            confidence = FloatArray(2 * frames) { 0.8f - (it * 0.01f) },
+            prediction = LongArray(2 * frames) { (it % 512).toLong() },
+            held = FloatArray(2 * frames) { 0.5f + (it * 0.01f) },
+        )
+        for (step in 0 until ReverbSampler.DEFAULT_STEPS) {
+            ReverbSampler.samplePass(tokens, frames, pass, step, schedule, ReverbSampler.DEFAULT_REMASK_RATIO, rng)
+        }
+        // Every coarse slot (codebooks 0-1) must be committed after the final pass.
+        for (i in 0 until 2 * frames) {
+            assertThat(tokens[i]).isNotEqualTo(VoiceCodec.MASK_CODE)
+        }
+    }
+
+    @Test fun promptDurationAndPostprocessing() {
+        val prompt = ReverbSampler.buildPrompt(ReverbLanguage.En, "Hello world.", "How are you?")
+        assertThat(prompt).isEqualTo(
+            "<|denoise|><|lang_start|>en<|lang_end|><|instruct_start|>None<|instruct_end|><|text_start|>Hello world. How are you?<|text_end|>"
+        )
+        assertThat(ReverbSampler.roundHalfEven(2.5)).isEqualTo(2)
+        assertThat(ReverbSampler.roundHalfEven(3.5)).isEqualTo(4)
+        assertThat(ReverbSampler.pauseAfter("Wait...")).isWithin(1e-6).of(1.0)
+        assertThat(ReverbSampler.pauseAfter("Ready?")).isWithin(1e-6).of(0.5)
+        assertThat(ReverbSampler.pauseAfter("Done.\"")).isWithin(1e-6).of(0.375)
+
+        // Generate 1.5s of audio with 0.3s leading silence, 0.8s tone, 0.4s trailing silence.
+        val sr = Voices.SAMPLE_RATE
+        val audio = FloatArray((1.5 * sr).toInt())
+        for (i in (0.3 * sr).toInt() until (1.1 * sr).toInt()) {
+            audio[i] = (0.5 * sin(2.0 * Math.PI * 440.0 * i / sr)).toFloat()
+        }
+        val speechFrames = ReverbSampler.speechFrames(audio, sr)
+        assertThat(speechFrames).isAtLeast(15)
+        assertThat(speechFrames).isAtMost(35)
+
+        val trimmed = ReverbSampler.postprocess(audio, sr)
+        assertThat(trimmed.size).isGreaterThan(0)
+        assertThat(trimmed.size).isLessThan(audio.size)
+        assertThat(trimmed.maxOf { abs(it) }).isAtMost(ReverbSampler.PEAK_LIMIT)
+    }
+
+    @Test fun partitionTextRespectsMaxDurationAndBoundaries() {
+        val text = "First sentence here. Second sentence here. Third sentence here."
+        val chunks = ReverbSampler.partitionText(
+            text = text,
+            maxDuration = 4.0,
+            duration = { it.length * 0.12 },
+        )
+        assertThat(chunks).containsExactly("First sentence here.", "Second sentence here.", "Third sentence here.").inOrder()
+    }
+}

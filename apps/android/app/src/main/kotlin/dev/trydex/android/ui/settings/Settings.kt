@@ -79,6 +79,9 @@ import dev.trydex.android.data.SignedOutReason
 import dev.trydex.android.ui.LocalApp
 import dev.trydex.android.ui.LocalOpenInBrowser
 import dev.trydex.android.ui.chat.ModelPicker
+import dev.trydex.android.ui.chat.VoicePicker
+import dev.trydex.core.model.Voice
+import kotlinx.serialization.json.JsonNull
 import dev.trydex.android.ui.components.BoneRows
 import dev.trydex.android.ui.components.InfoTip
 import dev.trydex.android.ui.components.PageColumn
@@ -318,6 +321,24 @@ fun GeneralSettingsScreen() {
                     })
                 }
                 Instructions(current.settings.instructions)
+            }
+            SectionCard(title = "Voice", info = "Default voice for calls with Dex and agents without their own voice. Clone your own voice from a 3–20 second clip.") {
+                VoicePicker(
+                    selected = Voice.fromId(current.settings.defaultVoice, current.customVoiceIds),
+                    customVoices = current.voices,
+                    allowDefault = true,
+                    defaultLabel = "Automatic (Narrator)",
+                    line = "Hello! This is your default voice in Dex.",
+                    onPick = { picked ->
+                        scope.launch {
+                            runCatching {
+                                repository.api.updateSettings(buildJsonObject {
+                                    if (picked == null) put("defaultVoice", JsonNull) else put("defaultVoice", picked.id)
+                                })
+                            }
+                        }
+                    },
+                )
             }
             SectionCard(title = "Scheduled prompts", info = "Things Dex will do later. Ask Dex in any chat to schedule something.") { ScheduledPrompts() }
             SectionCard(contentPadding = false) { Account() }

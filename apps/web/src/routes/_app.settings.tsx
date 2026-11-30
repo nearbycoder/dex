@@ -11,11 +11,13 @@ import { GitHubConnect } from "~/client/components/github-connect"
 import { InstallApp } from "~/client/components/install-app"
 import { ModelPicker } from "~/client/components/model-picker"
 import { RowsSkeleton, SettingsSkeleton } from "~/client/components/skeleton"
+import { VoicePicker } from "~/client/components/voice-picker"
 import { useCachedFetch } from "~/client/lib/cache"
 import { Field, inputClass, Page, Row, Section, Switch } from "~/client/components/ui"
 import { forgetSavedState, useDex } from "~/client/lib/dex"
 import { hapticsEnabled, hapticsSupported, onHapticsChange, setHapticsEnabled } from "~/client/lib/haptics"
 import type { ScheduledPrompt } from "~/shared/protocol"
+import { voiceOf } from "~/shared/voice"
 import { ask } from "~/client/components/confirm-dialog"
 
 export const Route = createFileRoute("/_app/settings")({ component: SettingsPage })
@@ -85,6 +87,14 @@ function SettingsPage() {
 
       <Section title="GitHub" info="Lets chats' VMs clone private repos, push branches, and open pull requests.">
         <GitHubConnect />
+      </Section>
+
+      <Section title="Voice & cloning" info="Reverb-TTS voice for calls (default for regular chats), plus your cloned voices synced across Web, iOS, and Android.">
+        <VoicePicker
+          voice={voiceOf({ id: "dex-default", voice: state.settings.defaultVoice })}
+          line="Hey! I'm Dex, ready whenever you want to talk."
+          onChange={(defaultVoice) => void stub.updateSettings({ defaultVoice })}
+        />
       </Section>
 
       <Section title="New chats" info="Defaults for chats you start. Each chat can change its model and thinking level.">

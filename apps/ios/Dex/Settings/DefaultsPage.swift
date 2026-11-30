@@ -85,6 +85,19 @@ struct DefaultsPage: View {
                     Text("Dex's long-term memory, a file in its workspace added to every chat. Edit it like any file.")
                 }
 
+                VoicePickerSection(
+                    selected: state.settings.defaultVoice.flatMap(Voice.init(rawValue:)),
+                    effectiveVoice: Voice.of(id: "default", voice: state.settings.defaultVoice, knownCustomIds: state.customVoiceIds),
+                    sampleLine: "Hello! This is your default voice on Dex.",
+                    allowDefault: true,
+                    defaultLabel: "Automatic",
+                    idPrefix: "defaults.voice",
+                    footer: "Default voice for regular chats and agents without their own voice. Cloned voices sync across Web, iOS, and Android."
+                ) { picked in
+                    let val: JSONValue = picked.map { .string($0.rawValue) } ?? .null
+                    client.perform { try await client.run("updateSettings", ["defaultVoice": val]) }
+                }
+
                 Section {
                     if let schedules {
                         if schedules.isEmpty {

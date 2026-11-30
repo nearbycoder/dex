@@ -817,6 +817,14 @@ export function SettingsSkeleton() {
           <LineBone size="sm" width="60%" />
           <Bone className="mt-3 h-[42px] w-full rounded-lg" />
         </SectionBones>
+        <SectionBones title={108}>
+          <div className="grid gap-2 sm:grid-cols-2">
+            <Bone className="h-[52px] w-full rounded-lg" />
+            <Bone className="h-[52px] w-full rounded-lg" />
+            <Bone className="h-[52px] w-full rounded-lg" />
+            <Bone className="h-[52px] w-full rounded-lg" />
+          </div>
+        </SectionBones>
         <SectionBones title={76}>
           <div className="flex gap-1.5">
             <Bone className="h-8 w-24 rounded-lg" />

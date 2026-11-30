@@ -9,12 +9,13 @@ let package = Package(
     platforms: [.iOS(.v26), .macOS(.v26)],
     products: [
         .library(name: "DexCore", targets: ["DexCore"]),
-        // Calls' voice (tiny-voca on ONNX Runtime): the app only.
+        // Calls' voice (Reverb-TTS + Whisper on ExecuTorch): the app only.
         .library(name: "DexVoice", targets: ["DexVoice"])
     ],
     dependencies: [
-        // Runs tiny-voca, the voice of calls with sidekicks (DexVoice). Pinned to an exact release.
-        .package(url: "https://github.com/microsoft/onnxruntime-swift-package-manager", exact: "1.24.2")
+        // Runs Reverb-TTS (MLX + CoreML) and Whisper (CoreML/MLX) on-device via ExecuTorch.
+        // Pinned to an exact SwiftPM release commit (swiftpm-1.6.0.20261130) with MLX + CoreML + XNNPACK delegates.
+        .package(url: "https://github.com/pytorch/executorch", revision: "75dee83109eab7200ead7684c77b1fcea38307b9")
     ],
     targets: [
         .target(
@@ -24,7 +25,16 @@ let package = Package(
         ),
         .target(
             name: "DexVoice",
-            dependencies: ["DexCore", .product(name: "onnxruntime", package: "onnxruntime-swift-package-manager")]
+            dependencies: [
+                "DexCore",
+                .product(name: "executorch", package: "executorch"),
+                .product(name: "backend_mlx", package: "executorch"),
+                .product(name: "backend_coreml", package: "executorch"),
+                .product(name: "backend_xnnpack", package: "executorch"),
+                .product(name: "kernels_optimized", package: "executorch"),
+                .product(name: "kernels_quantized", package: "executorch"),
+                .product(name: "kernels_llm", package: "executorch")
+            ]
         ),
         .testTarget(
             name: "DexCoreTests",

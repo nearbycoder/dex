@@ -1,20 +1,24 @@
 package dev.trydex.android.testing
 
 import dev.trydex.android.voice.CallDevices
-import dev.trydex.core.model.PhonemesResponse
-import dev.trydex.core.model.Utterance
+import dev.trydex.core.model.ClonedVoiceResult
+import dev.trydex.core.model.ReverbLanguage
 import dev.trydex.core.model.Voice
+import dev.trydex.core.model.VoiceCodec
+import dev.trydex.core.model.WhisperResult
+import dev.trydex.core.model.WhisperTask
 import dev.trydex.core.voice.CallPlayer
 import dev.trydex.core.voice.Recognition
 import dev.trydex.core.voice.RecognitionEvent
 import dev.trydex.core.voice.Speech
+import dev.trydex.core.voice.VoiceCloner
+import dev.trydex.core.voice.VoiceTranscriber
 
 /**
- * Calls without a microphone or the model: tests say what recognition hears, phonemes come from FakeDex's endpoint
- * ([phonemes], set by the harness), each utterance "plays" as one sample, and the speaker finishes when told.
+ * Calls and voice cloning without a microphone or ExecuTorch models: tests drive recognition events,
+ * each synthesized sentence "plays" as one sample, and the speaker finishes when told.
  */
 class FakeCallDevices : CallDevices {
-    var phonemes: suspend (String) -> PhonemesResponse = { PhonemesResponse() }
     var unavailableReason: String? = null
     val recognitions = mutableListOf<FakeRecognition>()
     val players = mutableListOf<FakePlayer>()
@@ -24,10 +28,50 @@ class FakeCallDevices : CallDevices {
 
     override val speech = object : Speech {
         override suspend fun load(onProgress: (Float) -> Unit) = onProgress(1f)
-        override suspend fun phonemes(text: String) = phonemes.invoke(text)
-        override suspend fun synthesize(utterance: Utterance, voice: Voice): FloatArray {
-            synthesized += utterance.phonemes to voice
+        override suspend fun synthesize(
+            text: String,
+            voice: Voice,
+            language: ReverbLanguage?,
+            updatedAt: Long?,
+        ): FloatArray {
+            synthesized += text to voice
             return floatArrayOf(0.5f)
+        }
+    }
+
+    override val cloner = object : VoiceCloner {
+        override suspend fun cloneVoice(
+            samples24k: FloatArray,
+            transcript: String,
+            language: ReverbLanguage,
+            onProgress: (Float) -> Unit,
+        ): ClonedVoiceResult {
+            onProgress(1f)
+            val frames = VoiceCodec.MIN_FRAMES
+            val codes = IntArray(VoiceCodec.CODEBOOKS * frames) { it % VoiceCodec.CODES }
+            return ClonedVoiceResult(
+                codesB64 = VoiceCodec.encodeCodesB64(codes),
+                frames = frames,
+                speechFrames = frames,
+                duration = frames.toDouble() / VoiceCodec.FRAME_RATE,
+                language = language,
+                transcript = transcript,
+            )
+        }
+    }
+
+    override val transcriber = object : VoiceTranscriber {
+        override suspend fun transcribe(
+            samples16k: FloatArray,
+            language: ReverbLanguage?,
+            task: WhisperTask,
+            onProgress: (Float) -> Unit,
+        ): WhisperResult {
+            onProgress(1f)
+            return WhisperResult(
+                text = if (task == WhisperTask.Translate) "Translated sample text." else "Transcribed sample text.",
+                language = if (task == WhisperTask.Translate) ReverbLanguage.En else (language ?: ReverbLanguage.En),
+            )
         }
     }
 

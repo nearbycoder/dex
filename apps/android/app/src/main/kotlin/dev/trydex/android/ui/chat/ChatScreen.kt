@@ -175,9 +175,11 @@ fun ChatScreen(id: String) {
     // The first sidekick you open is when the app asks whether it may notify you.
     AskForNotificationsOnce(character?.id)
 
-    // A voice call with the sidekick, in their current conversation: what you say is sent marked as spoken.
+    // A voice call: sidekicks get a dedicated Call button in the bar; agents & ordinary chats get Voice call in the menu.
+    val agent = state?.agent(session?.agentId)
     val chatCall = rememberChatCall(id, snackbar, model::sendSpoken)
     val callable = character != null && character.sessionId == id
+    val canMenuCall = connected && session != null && !callable && character == null && chatCall.call == null
 
     Box(Modifier.fillMaxSize()) {
         Scaffold(
@@ -194,7 +196,7 @@ fun ChatScreen(id: String) {
                     onMenu = { menu = true },
                     actions = actions,
                     scroll = scroll,
-                    call = { if (callable && character != null) CallButton(character, chatCall, enabled = connected) },
+                    call = { if (callable && character != null) CallButton(character, state, chatCall, enabled = connected) },
                 )
             },
             snackbarHost = { SnackbarHost(snackbar) },
@@ -263,10 +265,25 @@ fun ChatScreen(id: String) {
             }
         }
         val call = chatCall.call
-        if (call != null && character != null) VoiceCallScreen(call, character, model.transcript, onClose = chatCall::end)
+        val callTarget = chatCall.activeTarget
+        if (call != null && callTarget != null) VoiceCallScreen(call, callTarget, model.transcript, onClose = chatCall::end)
     }
 
-    if (menu && session != null) ChatMenuSheet(session, actions, onDismiss = { menu = false }, showMute = true, character = character, showFiles = vm != null && narrowBar(), space = space ?: inSpace)
+    if (menu && session != null) {
+        val voiceDevices = app.graph.voice
+        ChatMenuSheet(
+            session = session,
+            actions = actions,
+            onDismiss = { menu = false },
+            showMute = true,
+            character = character,
+            showFiles = vm != null && narrowBar(),
+            space = space ?: inSpace,
+            onVoiceCall = if (canMenuCall) {
+                { chatCall.request(context, voiceDevices.unavailable(), CallTarget.forChat(session, state, character, agent)) }
+            } else null,
+        )
+    }
     if (renaming && session != null) RenameDialog(session, onDismiss = { renaming = false }) { title -> model.rename(title) }
 }
 

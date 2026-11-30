@@ -7,19 +7,24 @@ import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.os.Build
 import dev.trydex.core.client.DexSession
-import dev.trydex.core.client.DexVoice
-import dev.trydex.core.client.VoiceException
 import dev.trydex.core.voice.CallPlayer
 import dev.trydex.core.voice.Recognition
 import dev.trydex.core.voice.Speech
-import dev.trydex.core.voice.TinyVoca
+import dev.trydex.core.voice.VoiceCloner
+import dev.trydex.core.voice.VoiceTranscriber
 import okhttp3.OkHttpClient
 import java.io.File
 
-/** What a call uses of the device: its ears, its speaker, and their voice. Tests stand in fakes. */
+/** What voice calls and voice cloning use of the device: ears, speaker, Reverb-TTS, and Whisper. Tests stand in fakes. */
 interface CallDevices {
-    /** Their voice, shared by every call and preview (the model stays loaded between calls). */
+    /** On-device Reverb-TTS synthesizer, shared across calls and previews (loaded lazily on first use). */
     val speech: Speech
+
+    /** On-device Higgs Audio v2 voice cloner (codec encoder downloaded lazily only when cloning). */
+    val cloner: VoiceCloner
+
+    /** On-device Whisper speech-to-text & translator (downloaded lazily only when transcribing a clip). */
+    val transcriber: VoiceTranscriber
 
     /** Why this device can't do calls, or null when it can. */
     fun unavailable(): String?
@@ -37,15 +42,14 @@ class AndroidCallDevices(
     private val context: Context,
     http: OkHttpClient,
     session: () -> DexSession?,
-    /** Where the model is kept: the app's files (not its cache, which Android may clear), by revision. */
+    /** Where models are kept: the app's files (not its cache, which Android may clear), by revision. */
     dir: File = File(context.filesDir, "voice"),
 ) : CallDevices {
-    override val speech: Speech = TinyVoca(
-        model = { progress -> DexVoice.model(http, session() ?: throw signedOut(), dir, progress) },
-        phonemesOf = { text -> DexVoice.phonemes(http, session() ?: throw signedOut(), text) },
-    )
+    private val reverb = ReverbExecuTorchEngine(http, session, dir)
 
-    private fun signedOut() = VoiceException("Sign in again to use calls.", 401)
+    override val speech: Speech = reverb
+    override val cloner: VoiceCloner = reverb
+    override val transcriber: VoiceTranscriber = WhisperExecuTorchEngine(http, session, dir)
 
     override fun unavailable(): String? =
         if (AndroidRecognition.available(context)) null else "This device has no speech recognition, which calls need. Install or turn on a speech service (like Google's) in Settings."

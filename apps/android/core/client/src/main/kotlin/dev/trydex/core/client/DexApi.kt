@@ -10,6 +10,9 @@ import dev.trydex.core.model.ChatGPTSignInStart
 import dev.trydex.core.model.CommandResult
 import dev.trydex.core.model.ConnectResult
 import dev.trydex.core.model.CreatedAccessToken
+import dev.trydex.core.model.CustomVoiceData
+import dev.trydex.core.model.CustomVoiceDraft
+import dev.trydex.core.model.CustomVoiceSummary
 import dev.trydex.core.model.DexJson
 import dev.trydex.core.model.DirectorySkill
 import dev.trydex.core.model.GitHubAccess
@@ -227,6 +230,21 @@ class DexApi(private val rpc: AgentRpc) {
     /** Replaces their memory; empty clears it. */
     suspend fun saveCharacterMemory(id: String, text: String) { raw("saveCharacterMemory", id, text) }
 
+    /** Sends a message to another sidekick by id, name, or sessionId, optionally relaying their reply back. */
+    suspend fun messageSidekick(target: String, message: String, waitForReply: Boolean = false, fromSessionId: String? = null): JsonElement? =
+        raw("messageSidekick", target, message, buildJsonObject {
+            put("waitForReply", waitForReply)
+            fromSessionId?.let { put("fromSessionId", it) }
+        })
+
+    // ── Voices (custom Reverb-TTS clones) ───────────────────────────────────
+
+    suspend fun listVoices(): List<CustomVoiceSummary> = typed(ListSerializer(CustomVoiceSummary.serializer()), "listVoices")
+    suspend fun getVoice(id: String): CustomVoiceData? = nullable(CustomVoiceData.serializer(), "getVoice", id)
+    suspend fun saveVoice(draft: CustomVoiceDraft): CustomVoiceSummary =
+        typed(CustomVoiceSummary.serializer(), "saveVoice", DexJson.encodeToJsonElement(CustomVoiceDraft.serializer(), draft))
+    suspend fun deleteVoice(id: String) { raw("deleteVoice", id) }
+
     // ── Spaces ───────────────────────────────────────────────────────────────
 
     /** Creates (no id) or updates a space; creating opens its coordinator's chat (`sessionId`). */
@@ -388,12 +406,13 @@ class DexApi(private val rpc: AgentRpc) {
             put("projectId", projectId?.let(::JsonPrimitive) ?: JsonNull)
         }
 
-        /** An agent as `saveAgent` takes it: no id when new (blank), no timestamps. */
+        /** An agent as `saveAgent` takes it: no id when new (blank), no timestamps, and explicit voice (null clears). */
         fun agentDraft(agent: AgentProfile): JsonObject {
             val json = draft(AgentProfile.serializer(), agent).toMutableMap()
             json.remove("createdAt")
             json.remove("updatedAt")
             if (agent.id.isEmpty()) json.remove("id")
+            json["voice"] = agent.voice?.let(::JsonPrimitive) ?: JsonNull
             return JsonObject(json)
         }
     }

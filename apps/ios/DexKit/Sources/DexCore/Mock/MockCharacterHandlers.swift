@@ -40,7 +40,7 @@ extension MockAgent {
                 // Left out, the setting stays.
                 notify: draft.notify.flatMap(SidekickNotify.init(rawValue:))?.rawValue ?? existing?.notify ?? SidekickNotify.all.rawValue,
                 // Left out, the voice stays; null (or one it doesn't know) goes back to the one picked from their id.
-                voice: args.value(0).object?["voice"] == nil ? existing?.voice : draft.voice.flatMap(Voice.init(rawValue:))?.rawValue,
+                voice: args.value(0).object?["voice"] == nil ? existing?.voice : Voice.normalize(draft.voice, knownCustomIds: self.state.customVoiceIds),
                 sessionId: existing?.sessionId ?? "",
                 createdAt: existing?.createdAt ?? now, updatedAt: now
             )
@@ -83,6 +83,87 @@ extension MockAgent {
             let text = String((args.string(1) ?? "").prefix(64_000))
             self.store["memory:\(id)"] = text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : .string(text)
             return .null
+        }
+
+        register("listVoices") { [unowned self] _, _ in
+            try JSONValue(encoding: self.state.voices)
+        }
+
+        register("getVoice") { [unowned self] args, _ in
+            guard let id = args.string(0), let stored = self.store["voice:\(id)"] else { return .null }
+            return stored
+        }
+
+        register("saveVoice") { [unowned self] args, _ in
+            let draft = try args.value(0).decode(CustomVoiceDraft.self)
+            let name = String(draft.name.trimmingCharacters(in: .whitespacesAndNewlines).prefix(VoiceCodec.maxNameChars))
+            guard !name.isEmpty else { throw AgentError.remote("Give this voice a name.") }
+            let transcript = String(draft.transcript.trimmingCharacters(in: .whitespacesAndNewlines).prefix(VoiceCodec.maxTranscriptChars))
+            guard !transcript.isEmpty else { throw AgentError.remote("Enter a transcript for the reference recording.") }
+            let now = Double.nowMs
+            if let id = draft.id, let existingIdx = self.state.voices.firstIndex(where: { $0.id == id }) {
+                var summary = self.state.voices[existingIdx]
+                summary.name = name
+                summary.language = draft.language
+                summary.transcript = transcript
+                summary.updatedAt = now
+                if let b64 = draft.codesB64, let frames = draft.frames {
+                    summary.frames = frames
+                    summary.speechFrames = draft.speechFrames ?? frames
+                    summary.duration = Double(frames) / Double(VoiceCodec.frameRate)
+                    let full = CustomVoiceData(id: summary.id, name: summary.name, language: summary.language, transcript: summary.transcript,
+                                               frames: summary.frames, speechFrames: summary.speechFrames, duration: summary.duration,
+                                               createdAt: summary.createdAt, updatedAt: summary.updatedAt, codesB64: b64)
+                    self.store["voice:\(id)"] = try JSONValue(encoding: full)
+                } else if let prev = try? self.store["voice:\(id)"]?.decode(CustomVoiceData.self) {
+                    let full = CustomVoiceData(id: summary.id, name: summary.name, language: summary.language, transcript: summary.transcript,
+                                               frames: summary.frames, speechFrames: summary.speechFrames, duration: summary.duration,
+                                               createdAt: summary.createdAt, updatedAt: summary.updatedAt, codesB64: prev.codesB64)
+                    self.store["voice:\(id)"] = try JSONValue(encoding: full)
+                }
+                self.state.voices[existingIdx] = summary
+                self.publish()
+                return try JSONValue(encoding: summary)
+            }
+            guard let b64 = draft.codesB64, let frames = draft.frames, frames >= VoiceCodec.minFrames, frames <= VoiceCodec.maxFrames else {
+                throw AgentError.remote("Voice recording must be between \(VoiceCodec.minSeconds) and \(VoiceCodec.maxSeconds) seconds.")
+            }
+            let codes = try VoiceCodec.decodeCodesB64(b64)
+            guard codes.count == frames * VoiceCodec.codebooks else {
+                throw AgentError.remote("Voice codec frames do not match payload size.")
+            }
+            let id = "\(Voice.customPrefix)\(Skills.slug(name).prefix(20))-\(UUID().uuidString.prefix(6).lowercased())"
+            let speechFrames = draft.speechFrames ?? frames
+            let duration = Double(frames) / Double(VoiceCodec.frameRate)
+            let full = CustomVoiceData(id: id, name: name, language: draft.language, transcript: transcript, frames: frames,
+                                       speechFrames: speechFrames, duration: duration, createdAt: now, updatedAt: now, codesB64: b64)
+            self.store["voice:\(id)"] = try JSONValue(encoding: full)
+            self.state.voices.insert(full.summary, at: 0)
+            self.publish()
+            return try JSONValue(encoding: full.summary)
+        }
+
+        register("deleteVoice") { [unowned self] args, _ in
+            guard let id = args.string(0) else { return .null }
+            self.state.voices.removeAll { $0.id == id }
+            self.store["voice:\(id)"] = nil
+            for i in self.state.characters.indices where self.state.characters[i].voice == id { self.state.characters[i].voice = nil }
+            for i in self.state.agents.indices where self.state.agents[i].voice == id { self.state.agents[i].voice = nil }
+            if self.state.settings.defaultVoice == id { self.state.settings.defaultVoice = nil }
+            self.publish()
+            return .null
+        }
+
+        register("messageSidekick") { [unowned self] args, _ in
+            let target = (args.string(0) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let message = (args.string(1) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !message.isEmpty else { throw AgentError.remote("Say something to the sidekick.") }
+            guard let sidekick = self.state.characters.first(where: {
+                $0.id == target || $0.sessionId == target || $0.name.caseInsensitiveCompare(target) == .orderedSame
+            }) else {
+                throw AgentError.remote("No sidekick named \"\(target)\".")
+            }
+            return ["ok": true, "sidekickId": .string(sidekick.id), "name": .string(sidekick.name), "sessionId": .string(sidekick.sessionId)]
         }
     }
 

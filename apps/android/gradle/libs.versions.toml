@@ -24,7 +24,7 @@ googleServices = "4.6.0"
 okhttp = "5.5.1"
 coil = "3.6.3"
 commonmark = "0.33.0"
-onnxruntime = "1.32.0"
+executorch = "1.5.1"
 junit = "4.13.2"
 truth = "1.4.5"
 turbine = "1.2.1"
@@ -92,10 +92,8 @@ coil-compose = { module = "io.coil-kt.coil3:coil-compose", version.ref = "coil" 
 coil-network-okhttp = { module = "io.coil-kt.coil3:coil-network-okhttp", version.ref = "coil" }
 coil-svg = { module = "io.coil-kt.coil3:coil-svg", version.ref = "coil" }
 commonmark = { module = "org.commonmark:commonmark", version.ref = "commonmark" }
-# tiny-voca, the voice of calls. The app runs Android's build; core/voice compiles against the same API from the JVM
-# build, which its tests run the model with.
-onnxruntime-android = { module = "com.microsoft.onnxruntime:onnxruntime-android", version.ref = "onnxruntime" }
-onnxruntime-jvm = { module = "com.microsoft.onnxruntime:onnxruntime", version.ref = "onnxruntime" }
+# Reverb-TTS + Higgs Audio v2 codec + Whisper on-device via ExecuTorch (Vulkan GPU + XNNPACK CPU).
+executorch-android-vulkan = { module = "org.pytorch:executorch-android-vulkan", version.ref = "executorch" }
 commonmark-gfm-tables = { module = "org.commonmark:commonmark-ext-gfm-tables", version.ref = "commonmark" }
 commonmark-gfm-strikethrough = { module = "org.commonmark:commonmark-ext-gfm-strikethrough", version.ref = "commonmark" }
 commonmark-autolink = { module = "org.commonmark:commonmark-ext-autolink", version.ref = "commonmark" }

@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.AccountTree
 import androidx.compose.material.icons.outlined.AutoAwesome
+import androidx.compose.material.icons.outlined.Call
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Workspaces
@@ -172,6 +173,8 @@ fun ChatMenuSheet(
     showFiles: Boolean = false,
     /** The space this chat coordinates, or (for one of its threads) works in. */
     space: SpaceProfile? = null,
+    /** Starts a voice call for an agent or ordinary chat. */
+    onVoiceCall: (() -> Unit)? = null,
 ) {
     val app = LocalApp.current
     val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -199,6 +202,7 @@ fun ChatMenuSheet(
             }
             // On a phone the chat's bar has no room for Files: it's here.
             if (showFiles && !picking) item(Icons.Outlined.FolderOpen, "Files", "Browse and diff the files on this chat's VM", null) { app.navigator.open(ChatFiles(session.id)) }
+            if (onVoiceCall != null && !picking) item(Icons.Outlined.Call, "Voice call", "Talk out loud with Reverb-TTS", null) { onVoiceCall() }
             if (character != null) {
                 // A character's conversation isn't in the inbox: no settling or snoozing, and its title is their name.
                 item(Icons.Outlined.Face, "About ${character.name}", "Their profile, memory, and conversations", null) {

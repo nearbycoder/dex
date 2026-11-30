@@ -48,11 +48,6 @@ class Harness(chunkMs: Long = 0, val pushTokens: FakePushTokens = FakePushTokens
 
     val session = DexSession(server.toString(), fake.token, DexUser(FakeData.USER_ID, FakeData.LOGIN, "Mona Octocat"), System.currentTimeMillis() + 30L * 86_400_000)
 
-    init {
-        // Calls' phonemes from the fake's endpoint, as the app would get them.
-        voice.phonemes = { text -> dev.trydex.core.client.DexVoice.phonemes(graph.http, session, text) }
-    }
-
     fun signIn() {
         graph.repository.setVisible(true)
         graph.repository.signIn(session)

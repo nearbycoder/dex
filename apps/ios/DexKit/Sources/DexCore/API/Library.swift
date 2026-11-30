@@ -17,20 +17,33 @@ public struct AgentDraft: Codable, Sendable, Hashable {
     public var model: String
     public var thinking: ThinkingLevel
     public var mcpServers: [String]
+    /// Voice on calls (Reverb preset or custom cloned voice id); nil uses default voice. Always sent (null too).
+    public var voice: String?
 
     public init(id: String? = nil, name: String = "", description: String = "", icon: String = "bot", color: String = "emerald", instructions: String = "",
-                starter: String = "", model: String, thinking: ThinkingLevel, mcpServers: [String] = []) {
+                starter: String = "", model: String, thinking: ThinkingLevel, mcpServers: [String] = [], voice: String? = nil) {
         self.id = id; self.name = name; self.description = description; self.icon = icon; self.color = color; self.instructions = instructions
-        self.starter = starter; self.model = model; self.thinking = thinking; self.mcpServers = mcpServers
+        self.starter = starter; self.model = model; self.thinking = thinking; self.mcpServers = mcpServers; self.voice = voice
     }
 
     public init(_ agent: AgentProfile) {
         self.init(id: agent.id, name: agent.name, description: agent.description, icon: agent.icon, color: agent.color, instructions: agent.instructions,
-                  starter: agent.starter, model: agent.model, thinking: agent.thinking, mcpServers: agent.mcpServers)
+                  starter: agent.starter, model: agent.model, thinking: agent.thinking, mcpServers: agent.mcpServers, voice: agent.voice)
     }
 
     /// The agent's name is required (the server trims it).
     public var isValid: Bool { !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+    enum CodingKeys: String, CodingKey { case id, name, description, icon, color, instructions, starter, model, thinking, mcpServers, voice }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encodeIfPresent(id, forKey: .id)
+        try c.encode(name, forKey: .name); try c.encode(description, forKey: .description); try c.encode(icon, forKey: .icon)
+        try c.encode(color, forKey: .color); try c.encode(instructions, forKey: .instructions); try c.encode(starter, forKey: .starter)
+        try c.encode(model, forKey: .model); try c.encode(thinking, forKey: .thinking); try c.encode(mcpServers, forKey: .mcpServers)
+        if let voice { try c.encode(voice, forKey: .voice) } else { try c.encodeNil(forKey: .voice) }
+    }
 }
 
 // MARK: - Projects

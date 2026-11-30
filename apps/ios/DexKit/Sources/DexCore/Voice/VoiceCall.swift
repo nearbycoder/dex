@@ -1,10 +1,9 @@
 import Foundation
 import Observation
 
-// One voice call with a sidekick (the web's client/voice/call.ts): speech recognition hears you, what you say goes to
-// their conversation (`send`), and their reply, fed in with `reply(_:)` as it streams, is spoken a sentence at a time.
-// Talking over them stops them. The ear, the voice, and the speaker are injected (the app's are AVFoundation and
-// tiny-voca; tests and the demo use MockVoice's).
+// One voice call with a sidekick, agent, or chat (mirrors apps/web/src/client/voice/call.ts): speech recognition hears
+// you, what you say goes to the conversation (`send`), and the reply, fed in with `reply(_:)` as it streams, is spoken
+// a sentence at a time via Reverb-TTS on-device. Talking over them stops them.
 
 /// What a call hears through: speech recognition on the microphone.
 @MainActor
@@ -81,7 +80,7 @@ public final class VoiceCall {
     /// The sentence they're saying.
     public private(set) var saying = ""
     public private(set) var muted = false
-    /// The voice's first download, 0 to 1, while it's under way.
+    /// The voice model's first download, 0 to 1, while it's under way.
     public private(set) var downloading: Double?
     public private(set) var error: String?
 
@@ -101,6 +100,8 @@ public final class VoiceCall {
     }
 
     public let voice: Voice
+    public let voiceUpdatedAt: Double?
+    public let language: ReverbLanguage?
     @ObservationIgnored private let send: (String) async throws -> Void
     @ObservationIgnored private let listener: SpeechListening
     @ObservationIgnored private let synthesizer: VoiceSynthesizing
@@ -119,7 +120,7 @@ public final class VoiceCall {
     /// Bumped when they're cut off: work for an older reply is dropped.
     @ObservationIgnored private var generation = 0
     @ObservationIgnored private var speech: Task<Void, Never>?
-    /// Batches of this reply waiting to be spoken (older generations' aren't counted).
+    /// Sentences of this reply waiting to be spoken (older generations' aren't counted).
     @ObservationIgnored private var pending = 0
     @ObservationIgnored private var playing: Set<Int> = []
     @ObservationIgnored private var nextPiece = 0
@@ -132,14 +133,17 @@ public final class VoiceCall {
     @ObservationIgnored private var recentlySaid: [(words: [String], at: Date)] = []
 
     /// `endOfTurn`: how long after your last words a pause counts as the end of what you're saying.
-    public init(voice: Voice, listener: SpeechListening, synthesizer: VoiceSynthesizing, player: VoicePlaying,
-                endOfTurn: Duration = .milliseconds(900), relisten: Duration = .milliseconds(250), now: @escaping () -> Date = Date.init,
+    public init(voice: Voice, voiceUpdatedAt: Double? = nil, language: ReverbLanguage? = nil,
+                listener: SpeechListening, synthesizer: VoiceSynthesizing, player: VoicePlaying,
+                endOfTurn: Duration = .milliseconds(900), relisten: Duration = .milliseconds(250),
+                now: @escaping () -> Date = Date.init,
                 send: @escaping (String) async throws -> Void) {
-        self.voice = voice; self.listener = listener; self.synthesizer = synthesizer; self.player = player
+        self.voice = voice; self.voiceUpdatedAt = voiceUpdatedAt; self.language = language
+        self.listener = listener; self.synthesizer = synthesizer; self.player = player
         self.endOfTurn = endOfTurn; self.relisten = relisten; self.now = now; self.send = send
     }
 
-    /// Starts the call: listening at once, and the voice gets ready meanwhile.
+    /// Starts the call: listening at once, and the voice model gets ready meanwhile on demand.
     public func start() async {
         listen()
         do {
@@ -328,15 +332,18 @@ public final class VoiceCall {
 
     private var speaking: Bool { !playing.isEmpty || pending > 0 }
 
-    /// Reads sentences out after whatever is already queued: their phonemes are asked for now, and each batch is
-    /// spoken in order.
+    /// Reads sentences out in order through Reverb-TTS, synthesizing each sentence on-device and playing it as soon as ready.
     private func say(_ sentences: [String]) {
-        for batch in Self.batches(sentences) {
+        for sentence in sentences {
+            let trimmed = sentence.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { continue }
             let generation = generation
             pending += 1
             setPhase(.speaking)
             let synthesizer = synthesizer
-            let phonemes = Task { try await synthesizer.phonemes(batch) }
+            let voice = voice
+            let language = language
+            let updatedAt = voiceUpdatedAt
             let previous = speech
             speech = Task { [weak self] in
                 await previous?.value
@@ -345,25 +352,23 @@ public final class VoiceCall {
                     if generation == self.generation { self.pending -= 1 }
                     self.settle()
                 }
-                guard generation == self.generation, !Task.isCancelled else {
-                    phonemes.cancel()
-                    return
-                }
+                guard generation == self.generation, !Task.isCancelled else { return }
                 do {
-                    let response = try await phonemes.value
-                    for sentence in response.sentences {
-                        guard generation == self.generation else { return }
-                        guard !sentence.utterances.isEmpty else { continue }
-                        await self.speak(sentence, generation: generation)
-                    }
+                    let samples = try await synthesizer.synthesize(trimmed, voice: voice, language: language, updatedAt: updatedAt)
+                    guard generation == self.generation, !Task.isCancelled else { return }
+                    self.recentlySaid.append((VoiceText.words(trimmed), self.now()))
+                    self.saying = trimmed
+                    self.play(samples)
                 } catch {
-                    if generation == self.generation, !(error is CancellationError) { self.error = Self.message(error) }
+                    if generation == self.generation, !(error is CancellationError) {
+                        self.error = Self.message(error)
+                    }
                 }
             }
         }
     }
 
-    /// Sentences joined into requests no longer than the phonemes endpoint takes.
+    /// Sentences joined into chunks no longer than `VoiceText.maxSpokenCharacters` (kept for tests/helpers).
     static func batches(_ sentences: [String]) -> [String] {
         var batches: [String] = []
         var current = ""
@@ -378,22 +383,6 @@ public final class VoiceCall {
         }
         if !current.isEmpty { batches.append(current) }
         return batches
-    }
-
-    /// One sentence through the model, each piece played as it's made.
-    private func speak(_ sentence: PhonemesResponse.Sentence, generation: Int) async {
-        for utterance in sentence.utterances {
-            do {
-                let samples = try await synthesizer.audio(for: utterance, voice: voice)
-                guard generation == self.generation else { return }
-                recentlySaid.append((VoiceText.words(sentence.text), now()))
-                saying = sentence.text
-                play(samples)
-            } catch {
-                if generation == self.generation { self.error = Self.message(error) }
-                return
-            }
-        }
     }
 
     private func play(_ samples: [Float]) {
@@ -417,7 +406,6 @@ public final class VoiceCall {
         guard speaking else { return }
         generation += 1
         silence()
-        // Cancel in-flight phoneme requests and synthesis so the old reply stops using network and CPU immediately.
         pending = 0
         speech?.cancel()
         speech = nil

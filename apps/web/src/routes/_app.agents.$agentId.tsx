@@ -5,10 +5,12 @@ import { McpServerChips } from "~/client/components/mcp-picker"
 import { ModelPicker } from "~/client/components/model-picker"
 import { EditorSkeleton } from "~/client/components/skeleton"
 import { ColorPicker, EditorMissing, Field, FormBar, IconPicker, inputClass, useDraftEditor } from "~/client/components/ui"
+import { VoicePicker } from "~/client/components/voice-picker"
 import { useDex } from "~/client/lib/dex"
 import type { AgentDraft } from "~/shared/agents"
 import { DEFAULT_MODEL_ID, DEFAULT_THINKING } from "~/shared/models"
 import { ask } from "~/client/components/confirm-dialog"
+import { voiceOf } from "~/shared/voice"
 
 export const Route = createFileRoute("/_app/agents/$agentId")({ component: AgentEditorPage })
 
@@ -97,6 +99,14 @@ function AgentEditor() {
 
           <Field as="div" label="Color">
             <ColorPicker value={draft.color} onChange={(color) => update({ color })} />
+          </Field>
+
+          <Field as="div" label="Voice" info="How this agent sounds on voice calls. Pick a Reverb preset or clone your own voice.">
+            <VoicePicker
+              voice={voiceOf({ id: existing?.id ?? draft.name, voice: draft.voice })}
+              line={`Hi, I'm ${draft.name || "your agent"}. Ready whenever you are.`}
+              onChange={(voice) => update({ voice })}
+            />
           </Field>
 
           <Field as="div" label="Model and thinking" info="New chats with this agent start with these; you can still change them per chat.">

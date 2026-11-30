@@ -1909,102 +1909,102 @@
   {
    "id": "",
    "voice": null,
-   "output": "F2"
+   "output": "en_female_narrator"
   },
   {
    "id": "a",
    "voice": null,
-   "output": "M2"
+   "output": "en_male_narrator_1"
   },
   {
    "id": "atlas",
    "voice": null,
-   "output": "M2"
+   "output": "en_male_narrator_1"
   },
   {
    "id": "muse",
    "voice": null,
-   "output": "F2"
+   "output": "en_female_narrator"
   },
   {
    "id": "rex",
    "voice": null,
-   "output": "M2"
+   "output": "en_male_narrator_1"
   },
   {
    "id": "nova",
    "voice": null,
-   "output": "F2"
+   "output": "en_female_narrator"
   },
   {
    "id": "sidekick-1",
    "voice": null,
-   "output": "M2"
+   "output": "en_male_narrator_1"
   },
   {
    "id": "8f14e45f-ceea-467f-a2a6-2c3b1d2e9f00",
    "voice": null,
-   "output": "M2"
+   "output": "en_male_narrator_1"
   },
   {
    "id": "Mona's helper",
    "voice": null,
-   "output": "M2"
+   "output": "en_male_narrator_1"
   },
   {
    "id": "Émile",
    "voice": null,
-   "output": "F2"
+   "output": "en_female_narrator"
   },
   {
    "id": "日本語",
    "voice": null,
-   "output": "M2"
+   "output": "en_male_narrator_1"
   },
   {
    "id": "😀grin",
    "voice": null,
-   "output": "M2"
+   "output": "en_male_narrator_1"
   },
   {
    "id": "a😀b🎉c",
    "voice": null,
-   "output": "M2"
+   "output": "en_male_narrator_1"
   },
   {
    "id": "\ud83d",
    "voice": null,
-   "output": "M2"
+   "output": "en_male_narrator_1"
   },
   {
    "id": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
    "voice": null,
-   "output": "F2"
+   "output": "en_female_narrator"
   },
   {
    "id": "The quick brown fox jumps over the lazy dog",
    "voice": null,
-   "output": "M2"
+   "output": "en_male_narrator_1"
   },
   {
    "id": "atlas",
    "voice": "M2",
-   "output": "M2"
+   "output": "en_male_narrator_1"
   },
   {
    "id": "atlas",
    "voice": "F2",
-   "output": "F2"
+   "output": "en_female_narrator"
   },
   {
    "id": "atlas",
    "voice": "X9",
-   "output": "M2"
+   "output": "en_male_narrator_1"
   },
   {
    "id": "muse",
    "voice": "",
-   "output": "F2"
+   "output": "en_female_narrator"
   }
  ]
 }

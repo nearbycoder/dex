@@ -11,6 +11,7 @@ import type { PushStatus } from "./notifications"
 import type { ProjectProfile } from "./projects"
 import type { SpaceProfile } from "./spaces"
 import type { ThinkingLevel } from "./models"
+import type { CustomVoiceSummary } from "./voice"
 import type { WebhookInfo } from "./webhooks"
 
 /** Durable Object binding / class name; the client addresses it as `DexAgent`. */
@@ -112,6 +113,8 @@ export interface DexSettings {
   readonly vmSize: VmSize
   /** The VM stops (keeping its disk) after this many minutes with no commands running and no one in control. */
   readonly vmMinutes: number
+  /** Default Reverb voice (preset id or custom cloned voice id) for voice calls in chats without a sidekick/agent voice. */
+  readonly defaultVoice?: string | null
 }
 
 export type VmSize = "small" | "default" | "large"
@@ -221,6 +224,7 @@ export const withStateDefaults = (state: DexState): DexState => ({
   agents: (state.agents ?? []).map((agent) => ({ ...agent, mcpServers: agent.mcpServers ?? [] })),
   characters: state.characters ?? [],
   spaces: state.spaces ?? [],
+  voices: state.voices ?? [],
   mcp: state.mcp ?? [],
   access: state.access ?? NO_ACCESS,
   skills: state.skills ?? [],
@@ -282,6 +286,8 @@ export interface DexState {
   readonly characters: ReadonlyArray<CharacterProfile>
   /** Spaces, in the sidebar, each a coordinator chat with threads of its own. Missing in state an older agent saved. */
   readonly spaces?: ReadonlyArray<SpaceProfile>
+  /** User-cloned Reverb voices (metadata only; codec codes load via getVoice / /api/voice/custom/<id>). Missing from older agents. */
+  readonly voices?: ReadonlyArray<CustomVoiceSummary>
   /** Helper agents (vm_agents) working on chats' VMs, the newest per VM. Absent from agents before them. */
   readonly vmHelpers?: ReadonlyArray<VmHelperInfo>
   readonly mcp: ReadonlyArray<McpServerInfo>

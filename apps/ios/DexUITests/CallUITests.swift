@@ -95,14 +95,15 @@ final class CallUITests: ChatTestCase {
         more.tap()
         element("chat.menu.about").tap()
         XCTAssertTrue(element("character.name").waitForExistence(timeout: 10), "her page opens")
-        let warm = element("character.voice.M2")
-        let bright = element("character.voice.F2")
+        let warm = element("character.voice.en_male_narrator_1")
+        let bright = element("character.voice.en_female_narrator")
         var tries = 0
         while !(warm.exists && warm.isHittable) && tries < 12 {
             app.collectionViews.allElementsBoundByIndex.last { $0.isHittable }?.swipeUp(velocity: .slow)
             tries += 1
         }
         XCTAssertTrue(warm.isHittable && bright.exists)
+        XCTAssertTrue(element("character.voice.clone").exists, "Clone a Voice action is shown")
         // Muse's own (picked from her id) is selected to start with.
         XCTAssertTrue(bright.isSelected != warm.isSelected, "one voice is hers")
         let other = bright.isSelected ? warm : bright

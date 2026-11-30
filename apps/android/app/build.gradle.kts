@@ -129,8 +129,8 @@ dependencies {
     implementation(project(":core:client"))
     implementation(project(":core:openui"))
     implementation(project(":core:voice"))
-    // tiny-voca, the voice of calls, on the CPU (core/voice compiles against the same API).
-    implementation(libs.onnxruntime.android)
+    // Reverb-TTS + Whisper on-device via ExecuTorch (Vulkan GPU + XNNPACK CPU).
+    implementation(libs.executorch.android.vulkan)
 
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)

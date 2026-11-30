@@ -8,6 +8,9 @@ extension MockAgent {
             let patch = args.value(0)
             if let model = patch["defaultModel"]?.string { self.state.settings.defaultModel = model }
             if let thinking = patch["defaultThinking"]?.string { self.state.settings.defaultThinking = thinking }
+            if patch.object?.keys.contains("defaultVoice") == true {
+                self.state.settings.defaultVoice = patch["defaultVoice"]?.string.flatMap { Voice.normalize($0, knownCustomIds: self.state.customVoiceIds) }
+            }
             if let instructions = patch["instructions"]?.string { self.state.settings.instructions = instructions }
             if let size = patch["vmSize"]?.string { self.state.settings.vmSize = size }
             if let minutes = patch["vmMinutes"]?.int { self.state.settings.vmMinutes = minutes }

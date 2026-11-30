@@ -1,23 +1,22 @@
 import DexCore
 import SwiftUI
 
-/// A call in progress, over the whole screen (the web's VoiceCallPanel): their face, which moves with their voice,
-/// what they're doing, the sentence they're saying or what you just said, and Mute and End. It feeds the chat's latest
-/// reply to the call as it streams; closing it ends the call.
+/// A call in progress, over the whole screen (the web's VoiceCallPanel): their face (or agent/Dex icon), which moves
+/// with their voice, what they're doing, the sentence they're saying or what you just said, and Mute and End.
 struct CallView: View {
     let call: VoiceCall
-    let character: CharacterProfile
+    let target: CallTarget
     let feed: ChatFeed
     let close: () -> Void
 
     var body: some View {
-        let tint = AgentColors.color(character.color)
+        let tint = AgentColors.color(target.color)
         VStack(spacing: 0) {
             Spacer(minLength: 24)
             VStack(spacing: 24) {
                 face
                 VStack(spacing: 6) {
-                    Text(character.name)
+                    Text(target.name)
                         .font(.title2.weight(.semibold))
                         .foregroundStyle(.white)
                     Text(call.status)
@@ -59,9 +58,9 @@ struct CallView: View {
     private var face: some View {
         TimelineView(.animation(paused: call.phase != .speaking)) { _ in
             let level = call.level
-            CharacterAvatar(character, size: 168, live: true)
+            avatarView
                 .scaleEffect(1 + level * 0.12)
-                .shadow(color: AgentColors.color(character.color).opacity(0.25 + level * 0.5), radius: 24 + level * 30)
+                .shadow(color: AgentColors.color(target.color).opacity(0.25 + level * 0.5), radius: 24 + level * 30)
                 .animation(.linear(duration: 0.08), value: level)
         }
         .overlay {
@@ -73,6 +72,25 @@ struct CallView: View {
             }
         }
         .accessibilityHidden(true)
+    }
+
+    @ViewBuilder
+    private var avatarView: some View {
+        switch target.kind {
+        case .character(let character):
+            CharacterAvatar(character, size: 168, live: true)
+        case .agent(let agent):
+            AgentAvatar(icon: agent.icon, color: agent.color, size: 148)
+        case .chat:
+            ZStack {
+                Circle()
+                    .fill(AgentColors.color(target.color).opacity(0.24))
+                    .frame(width: 148, height: 148)
+                Image(systemName: "waveform")
+                    .font(.system(size: 56, weight: .semibold))
+                    .foregroundStyle(.white)
+            }
+        }
     }
 
     @ViewBuilder

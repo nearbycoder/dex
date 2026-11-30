@@ -277,6 +277,18 @@ struct AgentEditor: View {
                 Text("Prefilled in the message box when you pick this agent.")
             }
 
+            VoicePickerSection(
+                selected: value.voice.flatMap(Voice.init(rawValue:)),
+                effectiveVoice: Voice.of(id: existing?.id ?? value.name, voice: value.voice ?? client.state?.settings.defaultVoice, knownCustomIds: client.state?.customVoiceIds),
+                sampleLine: "Hi, I'm \(value.name.isEmpty ? "your agent" : value.name). How can I help?",
+                allowDefault: true,
+                defaultLabel: "Default Voice",
+                idPrefix: "agent.voice",
+                footer: "Voice used on calls in chats with this agent. Tap any voice to hear a preview."
+            ) { picked in
+                draft.wrappedValue.voice = picked?.rawValue
+            }
+
             if let error {
                 Section { FieldProblem(text: error) }
             }

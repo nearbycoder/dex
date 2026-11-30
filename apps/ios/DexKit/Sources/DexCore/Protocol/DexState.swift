@@ -135,19 +135,21 @@ public struct ClineStatus: Codable, Sendable, Hashable {
 public struct DexSettings: Codable, Sendable, Hashable {
     public var defaultModel: String
     public var defaultThinking: ThinkingLevel
+    public var defaultVoice: String?
     public var instructions: String
     public var vmSize: String
     public var vmMinutes: Int
 
-    public init(defaultModel: String = "cline-pass/glm-5.3", defaultThinking: ThinkingLevel = "low", instructions: String = "", vmSize: String = "small", vmMinutes: Int = 5) {
-        self.defaultModel = defaultModel; self.defaultThinking = defaultThinking; self.instructions = instructions; self.vmSize = vmSize; self.vmMinutes = vmMinutes
+    public init(defaultModel: String = "cline-pass/glm-5.3", defaultThinking: ThinkingLevel = "low", defaultVoice: String? = nil, instructions: String = "", vmSize: String = "small", vmMinutes: Int = 5) {
+        self.defaultModel = defaultModel; self.defaultThinking = defaultThinking; self.defaultVoice = defaultVoice; self.instructions = instructions; self.vmSize = vmSize; self.vmMinutes = vmMinutes
     }
 
-    enum CodingKeys: String, CodingKey { case defaultModel, defaultThinking, instructions, vmSize, vmMinutes }
+    enum CodingKeys: String, CodingKey { case defaultModel, defaultThinking, defaultVoice, instructions, vmSize, vmMinutes }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         defaultModel = c.value(.defaultModel, default: "cline-pass/glm-5.3")
         defaultThinking = c.value(.defaultThinking, default: "low")
+        defaultVoice = c.value(.defaultVoice, default: String?.none).flatMap { Voice.normalize($0) }
         instructions = c.value(.instructions, default: "")
         vmSize = c.value(.vmSize, default: "small")
         vmMinutes = c.value(.vmMinutes, default: 5)
@@ -308,15 +310,17 @@ public struct AgentProfile: Codable, Sendable, Hashable, Identifiable {
     public var model: String
     public var thinking: ThinkingLevel
     public var mcpServers: [String]
+    /// Voice on calls (Reverb preset id or `custom-...` cloned voice id); nil uses default voice.
+    public var voice: String?
     public var createdAt: Double
     public var updatedAt: Double
 
-    public init(id: String, name: String, description: String = "", icon: String = "bot", color: String = "emerald", instructions: String = "", starter: String = "", model: String = "", thinking: ThinkingLevel = "low", mcpServers: [String] = [], createdAt: Double = 0, updatedAt: Double = 0) {
+    public init(id: String, name: String, description: String = "", icon: String = "bot", color: String = "emerald", instructions: String = "", starter: String = "", model: String = "", thinking: ThinkingLevel = "low", mcpServers: [String] = [], voice: String? = nil, createdAt: Double = 0, updatedAt: Double = 0) {
         self.id = id; self.name = name; self.description = description; self.icon = icon; self.color = color; self.instructions = instructions
-        self.starter = starter; self.model = model; self.thinking = thinking; self.mcpServers = mcpServers; self.createdAt = createdAt; self.updatedAt = updatedAt
+        self.starter = starter; self.model = model; self.thinking = thinking; self.mcpServers = mcpServers; self.voice = voice; self.createdAt = createdAt; self.updatedAt = updatedAt
     }
 
-    enum CodingKeys: String, CodingKey { case id, name, description, icon, color, instructions, starter, model, thinking, mcpServers, createdAt, updatedAt }
+    enum CodingKeys: String, CodingKey { case id, name, description, icon, color, instructions, starter, model, thinking, mcpServers, voice, createdAt, updatedAt }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decode(String.self, forKey: .id)
@@ -329,6 +333,7 @@ public struct AgentProfile: Codable, Sendable, Hashable, Identifiable {
         model = c.value(.model, default: "")
         thinking = c.value(.thinking, default: "low")
         mcpServers = c.value(.mcpServers, default: [])
+        voice = c.value(.voice, default: String?.none).flatMap { Voice.normalize($0) }
         createdAt = c.value(.createdAt, default: 0)
         updatedAt = c.value(.updatedAt, default: 0)
     }
@@ -685,6 +690,8 @@ public struct DexState: Codable, Sendable, Hashable {
     /// Spaces, listed with the sidekicks: each a coordinator chat with threads of its own. Missing in state an older
     /// agent saved.
     public var spaces: [SpaceProfile]
+    /// User-cloned Reverb voices synced across devices (metadata only; codec codes fetch on demand).
+    public var voices: [CustomVoiceSummary]
     public var mcp: [McpServerInfo]
     public var access: AccessState
     public var secrets: [SavedSecret]
@@ -694,14 +701,14 @@ public struct DexState: Codable, Sendable, Hashable {
 
     public init(cline: ClineStatus = .init(), opencode: ClineStatus = .init(), chatgpt: ClineStatus = .init(), commandcode: ClineStatus = .init(), openrouter: ClineStatus = .init(), boat: BoatStatus = .init(), settings: DexSettings = .init(),
                 sessions: [SessionMeta] = [], vms: [VmInfo] = [], vmConfigured: Bool = false, projects: [ProjectProfile] = [],
-                github: GitHubStatus = .init(), push: PushStatus = .init(), agents: [AgentProfile] = [], characters: [CharacterProfile] = [], spaces: [SpaceProfile] = [], mcp: [McpServerInfo] = [],
+                github: GitHubStatus = .init(), push: PushStatus = .init(), agents: [AgentProfile] = [], characters: [CharacterProfile] = [], spaces: [SpaceProfile] = [], voices: [CustomVoiceSummary] = [], mcp: [McpServerInfo] = [],
                 access: AccessState = .init(), secrets: [SavedSecret] = [], skills: [SkillInfo] = [], build: String? = nil, models: ModelListVersion? = nil) {
         self.cline = cline; self.opencode = opencode; self.chatgpt = chatgpt; self.commandcode = commandcode; self.openrouter = openrouter; self.boat = boat; self.settings = settings; self.sessions = sessions; self.vms = vms
-        self.vmConfigured = vmConfigured; self.projects = projects; self.github = github; self.push = push; self.agents = agents; self.characters = characters; self.spaces = spaces; self.mcp = mcp
+        self.vmConfigured = vmConfigured; self.projects = projects; self.github = github; self.push = push; self.agents = agents; self.characters = characters; self.spaces = spaces; self.voices = voices; self.mcp = mcp
         self.access = access; self.secrets = secrets; self.skills = skills; self.build = build; self.models = models
     }
 
-    enum CodingKeys: String, CodingKey { case cline, opencode, chatgpt, commandcode, openrouter, boat, settings, sessions, vms, vmConfigured, projects, github, push, agents, characters, spaces, mcp, access, secrets, skills, build, models }
+    enum CodingKeys: String, CodingKey { case cline, opencode, chatgpt, commandcode, openrouter, boat, settings, sessions, vms, vmConfigured, projects, github, push, agents, characters, spaces, voices, mcp, access, secrets, skills, build, models }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         cline = c.value(.cline, default: .init())
@@ -720,6 +727,7 @@ public struct DexState: Codable, Sendable, Hashable {
         agents = c.value(.agents, default: [])
         characters = c.value(.characters, default: [])
         spaces = c.value(.spaces, default: [])
+        voices = c.value(.voices, default: [])
         mcp = c.value(.mcp, default: [])
         access = c.value(.access, default: .init())
         secrets = c.value(.secrets, default: [])
@@ -742,6 +750,8 @@ public struct DexState: Codable, Sendable, Hashable {
     public func agent(_ id: String?) -> AgentProfile? { id.flatMap { id in agents.first { $0.id == id } } }
     public func project(_ id: String?) -> ProjectProfile? { id.flatMap { id in projects.first { $0.id == id } } }
     public func character(_ id: String?) -> CharacterProfile? { id.flatMap { id in characters.first { $0.id == id } } }
+    public func voice(_ id: String?) -> CustomVoiceSummary? { id.flatMap { id in voices.first { $0.id == id } } }
+    public var customVoiceIds: Set<String> { Set(voices.map(\.id)) }
 
     public func space(_ id: String?) -> SpaceProfile? { id.flatMap { id in spaces.first { $0.id == id } } }
     /// The space whose coordinator this chat is, if it is one.

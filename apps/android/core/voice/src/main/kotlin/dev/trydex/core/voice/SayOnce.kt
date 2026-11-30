@@ -1,23 +1,31 @@
 package dev.trydex.core.voice
 
+import dev.trydex.core.model.ReverbLanguage
 import dev.trydex.core.model.Voice
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
+import dev.trydex.core.model.Voices
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlin.coroutines.resume
 
 /**
- * Says one line in a voice, for trying voices out (a sidekick's page; call.ts `sayOnce`): the model loads while the
- * phonemes come, each piece plays as it's made, and it returns once the last has played. Cancelling cuts it short.
- * [player] is this line's alone: it's closed at the end.
+ * Says one line in a voice, for trying voices out (sidekicks, agents, settings; call.ts `sayOnce`): loads the
+ * on-device Reverb-TTS model (reporting download progress), synthesizes each sentence and plays it, and returns
+ * once the last piece has played. Cancelling cuts it short. [player] is this line's alone: it's closed at the end.
  */
-suspend fun sayOnce(speech: Speech, player: CallPlayer, text: String, voice: Voice, onProgress: (Float) -> Unit = {}) {
+suspend fun sayOnce(
+    speech: Speech,
+    player: CallPlayer,
+    text: String,
+    voice: Voice,
+    language: ReverbLanguage? = null,
+    updatedAt: Long? = null,
+    onProgress: (Float) -> Unit = {},
+) {
     try {
-        coroutineScope {
-            val loading = async { speech.load(onProgress) }
-            val response = speech.phonemes(text)
-            loading.await()
-            for (utterance in response.sentences.flatMap { it.utterances }) player.play(speech.synthesize(utterance, voice))
+        speech.load(onProgress)
+        val sentences = Voices.sentences(text).ifEmpty { listOf(text.trim()).filter { it.isNotEmpty() } }
+        for (sentence in sentences) {
+            val samples = speech.synthesize(sentence, voice, language, updatedAt)
+            if (samples.isNotEmpty()) player.play(samples)
         }
         // Until the last piece has played.
         suspendCancellableCoroutine { done ->

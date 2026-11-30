@@ -33,7 +33,7 @@ export interface CharacterProfile {
   readonly mcpServers: ReadonlyArray<string>
   /** Which of their messages notify you: all of them, only ones they start themselves (check-ins), or none. */
   readonly notify?: SidekickNotify
-  /** Their voice on calls (tiny-voca's F2 or M2). Missing picks one from their id (shared/voice.ts `voiceOf`). */
+  /** Their voice on calls (a Reverb preset id or a cloned custom voice id). Missing picks one from their id (shared/voice.ts `voiceOf`). */
   readonly voice?: Voice | null
   /** Their conversation now; Start over replaces it and the old one stays readable. */
   readonly sessionId: string

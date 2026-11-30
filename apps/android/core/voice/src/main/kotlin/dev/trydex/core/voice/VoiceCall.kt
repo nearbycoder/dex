@@ -1,11 +1,13 @@
 package dev.trydex.core.voice
 
 import dev.trydex.core.model.CallReply
-import dev.trydex.core.model.PhonemesResponse
+import dev.trydex.core.model.ClonedVoiceResult
+import dev.trydex.core.model.ReverbLanguage
 import dev.trydex.core.model.SentenceStream
-import dev.trydex.core.model.Utterance
 import dev.trydex.core.model.Voice
 import dev.trydex.core.model.Voices
+import dev.trydex.core.model.WhisperResult
+import dev.trydex.core.model.WhisperTask
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
@@ -21,9 +23,9 @@ import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 /**
- * One voice call with a sidekick (apps/web/src/client/voice/call.ts): speech recognition hears you, what you say goes
- * to their conversation ([send]), and their reply, fed in with [reply] as it streams, is spoken a sentence at a time
- * by tiny-voca. Talking over them stops them.
+ * One voice call (apps/web/src/client/voice/call.ts): speech recognition hears you, what you say goes
+ * to the conversation ([send]), and the reply, fed in with [reply] as it streams, is spoken a sentence at a time
+ * on-device by Reverb-TTS. Talking over them stops them.
  *
  * Everything runs on [scope]'s thread (the main thread in the app, where Android's recognizer lives): the recognizer's
  * events come there, and the model and the network work off it inside [Speech].
@@ -35,6 +37,8 @@ class VoiceCall(
     private val speech: Speech,
     private val player: CallPlayer,
     scope: CoroutineScope,
+    private val voiceUpdatedAt: Long? = null,
+    private val language: ReverbLanguage? = null,
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
     private val job = SupervisorJob(scope.coroutineContext[Job])
@@ -104,7 +108,7 @@ class VoiceCall(
         replyDone = reply.done
         val sentences = if (reply.done) stream.take(reply.text) + stream.rest(reply.text) else stream.take(reply.text)
         if (sentences.isNotEmpty() || reply.done) waitingForReply = false
-        if (sentences.isNotEmpty()) say(sentences.joinToString(" "))
+        for (sentence in sentences) say(sentence)
         settle()
     }
 
@@ -242,11 +246,13 @@ class VoiceCall(
 
     private fun speaking() = player.busy || pending > 0
 
-    /** Reads text out after whatever is already queued; the next batch's phonemes come while this one plays. */
+    /** Reads a sentence out after whatever is already queued; the next sentence synthesizes while this one plays. */
     private fun say(text: String) {
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return
         pending++
         update { copy(phase = CallPhase.Speaking) }
-        batches.trySend(Batch(text, generation))
+        batches.trySend(Batch(trimmed, generation))
         if (speaker == null) {
             val queue = batches
             speaker = work.launch { for (batch in queue) speak(batch) }
@@ -255,16 +261,13 @@ class VoiceCall(
 
     private suspend fun speak(batch: Batch) {
         try {
-            if (batch.generation != generation) return
-            val response: PhonemesResponse = speech.phonemes(batch.text)
-            for (sentence in response.sentences) {
-                for (utterance in sentence.utterances) {
-                    val samples = speech.synthesize(utterance, voice)
-                    if (batch.generation != generation || over) return
-                    recentlySaid += Said(Voices.words(sentence.text), clock())
-                    // The caption follows the voice: it changes when this piece starts playing.
-                    player.play(samples) { work.launch { if (batch.generation == generation) update { copy(saying = sentence.text) } } }
-                }
+            if (batch.generation != generation || over) return
+            val samples = speech.synthesize(batch.text, voice, language, voiceUpdatedAt)
+            if (batch.generation != generation || over) return
+            if (samples.isNotEmpty()) {
+                recentlySaid += Said(Voices.words(batch.text), clock())
+                // The caption follows the voice: it changes when this piece starts playing.
+                player.play(samples) { work.launch { if (batch.generation == generation) update { copy(saying = batch.text) } } }
             }
         } catch (error: CancellationException) {
             throw error
@@ -362,13 +365,37 @@ interface Recognition {
     fun close()
 }
 
-/** Their voice: text to phonemes (Dex's endpoint) and phonemes to audio (the model). */
+/** On-device Reverb-TTS speech synthesizer (lazy model download on first use). */
 interface Speech {
-    /** Gets the model ready, downloading it the first time ([onProgress] from 0 to 1). */
+    /** Gets the TTS model ready, downloading it the first time ([onProgress] from 0 to 1). */
     suspend fun load(onProgress: (Float) -> Unit = {})
-    suspend fun phonemes(text: String): PhonemesResponse
-    /** One utterance as 24 kHz mono samples. */
-    suspend fun synthesize(utterance: Utterance, voice: Voice): FloatArray
+    /** Synthesizes [text] in [voice] as 24 kHz mono float PCM samples. */
+    suspend fun synthesize(
+        text: String,
+        voice: Voice,
+        language: ReverbLanguage? = null,
+        updatedAt: Long? = null,
+    ): FloatArray
+}
+
+/** On-device Whisper speech-to-text & translation (lazy model download only when transcribing a voice clip). */
+interface VoiceTranscriber {
+    suspend fun transcribe(
+        samples16k: FloatArray,
+        language: ReverbLanguage? = null,
+        task: WhisperTask = WhisperTask.Transcribe,
+        onProgress: (Float) -> Unit = {},
+    ): WhisperResult
+}
+
+/** On-device Higgs Audio v2 voice encoder for zero-shot voice cloning (lazy encoder download only when cloning). */
+interface VoiceCloner {
+    suspend fun cloneVoice(
+        samples24k: FloatArray,
+        transcript: String,
+        language: ReverbLanguage,
+        onProgress: (Float) -> Unit = {},
+    ): ClonedVoiceResult
 }
 
 /** Plays their voice: each piece right after the one before, without gaps. */

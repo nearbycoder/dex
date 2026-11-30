@@ -1,6 +1,15 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { finished, sentences, sentenceStream, speakable, voiceOf } from "../src/shared/voice.ts"
+import {
+  decodeVoiceCodesB64,
+  encodeVoiceCodesB64,
+  finished,
+  normalizeVoiceId,
+  sentences,
+  sentenceStream,
+  speakable,
+  voiceOf
+} from "../src/shared/voice.ts"
 
 const reply = `Sure! Here's the **plan**:\n\n1. Wake up at 7 a.m. and stretch.\n2. Read [the docs](https://x.y) for Dr. Smith.\n\n\`\`\`js\nconsole.log(1)\n\`\`\`\n| a | b |\n|---|---|\nThat's it. See https://example.com for more`
 
@@ -34,9 +43,20 @@ test("a streamed reply is cut into the same sentences as the whole one, each onc
   }
 })
 
-test("voiceOf keeps a chosen voice and picks one from the id otherwise", () => {
-  assert.equal(voiceOf({ id: "anything", voice: "F2" }), "F2")
+test("voiceOf maps legacy tiny-voca ids, keeps Reverb presets and custom voices, and hashes deterministically", () => {
+  assert.equal(voiceOf({ id: "anything", voice: "F2" }), "en_female_narrator")
+  assert.equal(voiceOf({ id: "anything", voice: "M2" }), "en_male_narrator_1")
+  assert.equal(voiceOf({ id: "anything", voice: "en_male_narrator_2" }), "en_male_narrator_2")
+  assert.equal(voiceOf({ id: "anything", voice: "custom-josh-123456" }), "custom-josh-123456")
+  assert.equal(normalizeVoiceId("custom-missing-000000", new Set(["custom-josh-123456"])), null)
   assert.equal(voiceOf({ id: "muse-abc123" }), voiceOf({ id: "muse-abc123", voice: null }))
   const picked = new Set(Array.from({ length: 20 }, (_, index) => voiceOf({ id: `sidekick-${index}` })))
-  assert.deepEqual([...picked].sort(), ["F2", "M2"])
+  assert.deepEqual([...picked].sort(), ["en_female_narrator", "en_male_narrator_1"])
+})
+
+test("encodeVoiceCodesB64 / decodeVoiceCodesB64 round-trips codec codes cleanly", () => {
+  const original = Int32Array.from({ length: 8 * 100 }, (_, i) => (i * 37) % 1024)
+  const encoded = encodeVoiceCodesB64(original)
+  const decoded = decodeVoiceCodesB64(encoded)
+  assert.deepEqual([...decoded], [...original])
 })

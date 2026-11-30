@@ -1,10 +1,12 @@
-import { type PhonemesResponse, sentenceStream, type Voice, VOICE_SAMPLE_RATE } from "~/shared/voice"
-import type { TtsReply, TtsRequest } from "./tts.worker"
+import { finished, type ReverbLanguage, sentences, sentenceStream, type Voice, VOICE_SAMPLE_RATE } from "~/shared/voice"
+import type { ReverbReply, ReverbRequest } from "./reverb.worker"
+import type { WhisperReply, WhisperRequest, WhisperTask } from "./whisper.worker"
 
 /**
- * One voice call with a sidekick, in the browser: speech recognition hears you, what you say goes to their
- * conversation (`send`), and their reply, fed in with `reply()` as it streams, is spoken a sentence at a time by
- * tiny-voca in a worker. Talking over them stops them. See shared/voice.ts for the whole picture.
+ * Voice calls, voice cloning, and Whisper transcription in the browser:
+ * - Speech synthesis runs Reverb-TTS on WebGPU via ruNNtime + Verbalis in `reverb.worker.ts` (cached in OPFS).
+ * - Voice cloning encodes a 3–20 s recording with Reverb's Higgs Audio v2 encoder on demand in `reverb.worker.ts`.
+ * - Whisper (`whisper.worker.ts`) transcribes or translates uploaded/recorded voice clips on demand (WebGPU/WASM).
  */
 export type CallPhase = "starting" | "listening" | "thinking" | "speaking" | "ended" | "failed"
 
@@ -15,7 +17,7 @@ export interface CallSnapshot {
   /** The sentence they're saying. */
   readonly saying: string
   readonly muted: boolean
-  /** The voice's first download, 0 to 1, while it's under way. */
+  /** The voice model's on-demand download, 0 to 1, while it's under way. */
   readonly downloading: number | null
   readonly error: string | null
 }
@@ -25,6 +27,15 @@ export interface CallReply {
   readonly key: string
   readonly text: string
   readonly done: boolean
+}
+
+export interface ClonedVoiceEncoded {
+  readonly codesB64: string
+  readonly frames: number
+  readonly speechFrames: number
+  readonly duration: number
+  readonly language: ReverbLanguage
+  readonly transcript: string
 }
 
 // The Web Speech API's recognition, which TypeScript's DOM types leave out (Chrome and Safari prefix it).
@@ -48,52 +59,174 @@ const recognitionClass = (): RecognitionClass | undefined => {
   return scope.SpeechRecognition ?? scope.webkitSpeechRecognition
 }
 
-/** Whether this browser can hear you (Chrome, Edge, and Safari can; Firefox can't). */
-export const canCall = () => Boolean(recognitionClass()) && typeof Worker !== "undefined" && typeof AudioContext !== "undefined"
+export const hasWebGpu = () => typeof navigator !== "undefined" && "gpu" in navigator
+
+/** Whether this browser can run voice calls (speech recognition + WebGPU Reverb-TTS + AudioContext). */
+export const canCall = () => Boolean(recognitionClass()) && typeof Worker !== "undefined" && typeof AudioContext !== "undefined" && hasWebGpu()
+
+/** Whether this browser can run Reverb-TTS voice synthesis / cloning (WebGPU + Worker). */
+export const canUseReverb = () => typeof Worker !== "undefined" && typeof AudioContext !== "undefined" && hasWebGpu()
 
 /** How long after your last words a pause counts as the end of what you're saying. */
 const END_OF_TURN_MS = 900
 const words = (text: string) => text.toLowerCase().match(/[\p{L}\p{N}']+/gu) ?? []
 
-let worker: Worker | undefined
-let ready: Promise<void> | undefined
-const listeners = new Set<(reply: TtsReply) => void>()
+// ── Shared Reverb Web Worker ──────────────────────────────────────────────────
 
-/** The speech worker, shared by every call on the page and kept between calls (the model stays loaded). */
-const speechWorker = (onProgress: (fraction: number) => void) => {
-  if (!worker) {
-    const next = new Worker(new URL("./tts.worker.ts", import.meta.url), { type: "module" })
-    next.onmessage = ({ data }: MessageEvent<TtsReply>) => {
-      for (const listener of listeners) listener(data)
+let reverbWorker: Worker | undefined
+let reverbTtsReady: Promise<void> | undefined
+const reverbListeners = new Set<(reply: ReverbReply) => void>()
+
+const ensureReverbWorker = () => {
+  if (!reverbWorker) {
+    const next = new Worker(new URL("./reverb.worker.ts", import.meta.url), { type: "module" })
+    next.onmessage = ({ data }: MessageEvent<ReverbReply>) => {
+      for (const listener of reverbListeners) listener(data)
     }
     next.onerror = (event) => {
-      const message = event.message || "The speech engine crashed."
-      for (const listener of [...listeners]) listener({ type: "error", message })
+      const message = event.message || "The Reverb voice engine crashed."
+      for (const listener of [...reverbListeners]) listener({ type: "error", message })
       next.terminate()
-      if (worker === next) {
-        worker = undefined
-        ready = undefined
+      if (reverbWorker === next) {
+        reverbWorker = undefined
+        reverbTtsReady = undefined
       }
     }
-    worker = next
+    reverbWorker = next
   }
-  ready ??= new Promise<void>((resolve, reject) => {
-    const listener = (reply: TtsReply) => {
-      if (reply.type === "progress" && reply.total) onProgress(reply.loaded / reply.total)
+  return reverbWorker
+}
+
+/** Shared Reverb TTS worker, loaded lazily on demand and kept warm between calls. */
+const speechWorker = (onProgress: (fraction: number) => void) => {
+  const worker = ensureReverbWorker()
+  reverbTtsReady ??= new Promise<void>((resolve, reject) => {
+    const listener = (reply: ReverbReply) => {
+      if (reply.type === "progress" && reply.stage === "tts" && reply.total) onProgress(Math.min(1, reply.loaded / reply.total))
       if (reply.type === "ready") resolve()
       if (reply.type === "error" && reply.id === undefined) reject(new Error(reply.message))
-      if (reply.type === "ready" || (reply.type === "error" && reply.id === undefined)) listeners.delete(listener)
+      if (reply.type === "ready" || (reply.type === "error" && reply.id === undefined)) reverbListeners.delete(listener)
     }
-    listeners.add(listener)
-    worker!.postMessage({ type: "load" } satisfies TtsRequest)
+    reverbListeners.add(listener)
+    worker.postMessage({ type: "load-tts" } satisfies ReverbRequest)
   }).catch((error: unknown) => {
-    ready = undefined
+    reverbTtsReady = undefined
     throw error
   })
-  return { worker, ready }
+  return { worker, ready: reverbTtsReady }
+}
+
+// ── Shared Whisper Web Worker ─────────────────────────────────────────────────
+
+let whisperWorker: Worker | undefined
+const whisperListeners = new Set<(reply: WhisperReply) => void>()
+
+const ensureWhisperWorker = () => {
+  if (!whisperWorker) {
+    const next = new Worker(new URL("./whisper.worker.ts", import.meta.url), { type: "module" })
+    next.onmessage = ({ data }: MessageEvent<WhisperReply>) => {
+      for (const listener of whisperListeners) listener(data)
+    }
+    next.onerror = (event) => {
+      const message = event.message || "The Whisper transcription engine crashed."
+      for (const listener of [...whisperListeners]) listener({ type: "error", message })
+      next.terminate()
+      if (whisperWorker === next) whisperWorker = undefined
+    }
+    whisperWorker = next
+  }
+  return whisperWorker
 }
 
 let nextRequest = 1
+
+/**
+ * Transcribes or translates a 16 kHz mono audio clip on-device with Whisper.
+ * Downloads Whisper ONNX weights on demand through Dex's proxy and caches them in the browser.
+ */
+export function transcribeWithWhisper(
+  samples16k: Float32Array,
+  options: { language?: ReverbLanguage | "auto"; task?: WhisperTask } = {},
+  onProgress: (fraction: number) => void = () => undefined
+): Promise<{ text: string; language?: string }> {
+  const worker = ensureWhisperWorker()
+  const id = nextRequest++
+  const copy = new Float32Array(samples16k)
+  return new Promise((resolve, reject) => {
+    const listener = (reply: WhisperReply) => {
+      if (reply.type === "progress" && reply.total > 0) {
+        onProgress(Math.min(1, reply.loaded / reply.total))
+        return
+      }
+      if (reply.type === "error" && (reply.id === undefined || reply.id === id)) {
+        whisperListeners.delete(listener)
+        reject(new Error(reply.message))
+        return
+      }
+      if (reply.type === "result" && reply.id === id) {
+        whisperListeners.delete(listener)
+        resolve({ text: reply.text, language: reply.language })
+      }
+    }
+    whisperListeners.add(listener)
+    worker.postMessage(
+      {
+        type: "transcribe",
+        id,
+        samples16k: copy,
+        language: options.language ?? "auto",
+        task: options.task ?? "transcribe"
+      } satisfies WhisperRequest,
+      [copy.buffer]
+    )
+  })
+}
+
+/**
+ * Encodes a 3–20 s 24 kHz mono recording + transcript into compact Reverb codec codes on-device.
+ * Downloads Reverb's Higgs Audio v2 encoder on demand and caches it in OPFS.
+ */
+export function cloneVoiceWithReverb(
+  samples24k: Float32Array,
+  transcript: string,
+  language: ReverbLanguage,
+  onProgress: (fraction: number) => void = () => undefined
+): Promise<ClonedVoiceEncoded> {
+  const worker = ensureReverbWorker()
+  const id = nextRequest++
+  const copy = new Float32Array(samples24k)
+  return new Promise((resolve, reject) => {
+    const listener = (reply: ReverbReply) => {
+      if (reply.type === "progress" && reply.stage === "encoder" && reply.total > 0) {
+        onProgress(Math.min(1, reply.loaded / reply.total))
+        return
+      }
+      if (reply.type === "error" && (reply.id === undefined || reply.id === id)) {
+        reverbListeners.delete(listener)
+        reject(new Error(reply.message))
+        return
+      }
+      if (reply.type === "cloned" && reply.id === id) {
+        reverbListeners.delete(listener)
+        resolve({
+          codesB64: reply.codesB64,
+          frames: reply.frames,
+          speechFrames: reply.speechFrames,
+          duration: reply.duration,
+          language: reply.language,
+          transcript: reply.transcript
+        })
+      }
+    }
+    reverbListeners.add(listener)
+    worker.postMessage(
+      { type: "clone", id, samples24k: copy, transcript, language } satisfies ReverbRequest,
+      [copy.buffer]
+    )
+  })
+}
+
+// ── Live Voice Call ───────────────────────────────────────────────────────────
 
 export class VoiceCall {
   private snapshot: CallSnapshot = { phase: "starting", heard: "", saying: "", muted: false, downloading: null, error: null }
@@ -108,7 +241,6 @@ export class VoiceCall {
   private turnTimer: ReturnType<typeof setTimeout> | undefined
   /** Bumped when they're cut off: work for an older reply is dropped. */
   private generation = 0
-  private fetchAbort: AbortController | null = null
   private readonly captionTimers = new Set<ReturnType<typeof setTimeout>>()
   private speech = Promise.resolve()
   private pending = 0
@@ -126,6 +258,8 @@ export class VoiceCall {
   constructor(
     private readonly options: {
       readonly voice: Voice
+      readonly voiceUpdatedAt?: number
+      readonly language?: ReverbLanguage
       readonly send: (text: string) => Promise<void>
     }
   ) {
@@ -169,7 +303,6 @@ export class VoiceCall {
     const first = !this.seenChat
     this.seenChat = true
     if (!reply) return
-    // One you cut off (or the one there when the call began) stays unsaid, however much more of it streams in.
     if (reply.key === this.unsaid) return
     if (reply.key !== this.replyKey) {
       this.replyKey = reply.key
@@ -180,9 +313,9 @@ export class VoiceCall {
       }
     }
     this.replyDone = reply.done
-    const sentences = reply.done ? [...this.stream.take(reply.text), ...this.stream.rest(reply.text)] : this.stream.take(reply.text)
-    if (sentences.length || reply.done) this.waitingForReply = false
-    if (sentences.length) this.say(sentences.join(" "))
+    const nextSentences = reply.done ? [...this.stream.take(reply.text), ...this.stream.rest(reply.text)] : this.stream.take(reply.text)
+    if (nextSentences.length || reply.done) this.waitingForReply = false
+    for (const sentence of nextSentences) this.say(sentence)
     this.settle()
   }
 
@@ -205,8 +338,6 @@ export class VoiceCall {
   end() {
     this.update({ phase: "ended" })
     this.generation++
-    this.fetchAbort?.abort()
-    this.fetchAbort = null
     clearTimeout(this.turnTimer)
     this.silence()
     const recognition = this.recognition
@@ -225,7 +356,6 @@ export class VoiceCall {
   }
 
   private update(patch: Partial<CallSnapshot>) {
-    // An ended call can still say why it failed, but never starts again.
     if ((this.snapshot.phase === "ended" || this.snapshot.phase === "failed") && patch.phase !== undefined && patch.phase !== "failed") return
     this.snapshot = { ...this.snapshot, ...patch }
     for (const listener of this.listeners) listener(this.snapshot)
@@ -259,7 +389,6 @@ export class VoiceCall {
       this.interim = this.isEcho(interim) ? "" : interim.trim()
       const heard = `${this.finalText} ${this.interim}`.trim()
       if (!heard) return
-      // You talking over them: they stop.
       if (this.speaking() && words(heard).length >= 2) this.cutOff()
       this.update({ heard })
       clearTimeout(this.turnTimer)
@@ -268,9 +397,7 @@ export class VoiceCall {
     recognition.onerror = (event) => {
       if (event.error === "not-allowed" || event.error === "service-not-allowed") this.fail("Dex needs the microphone for calls. Allow it in the browser's site settings.")
       else if (event.error === "audio-capture") this.fail("No microphone was found.")
-      // "no-speech", "aborted", "network": recognition ends and starts again below.
     }
-    // Recognition stops on its own now and then (after a silence, or a minute); keep it going for the whole call.
     recognition.onend = () => {
       if (this.recognition !== recognition) return
       this.recognition = null
@@ -303,7 +430,6 @@ export class VoiceCall {
     this.finalText = ""
     this.interim = ""
     if (!text || this.isOver()) return
-    // Recognition may still deliver these words as a final result; a fresh session keeps them from being sent twice.
     const recognition = this.recognition
     this.recognition = null
     recognition?.abort()
@@ -318,42 +444,29 @@ export class VoiceCall {
     })
   }
 
-  // ── Their voice ─────────────────────────────────────────────────────────────
+  // ── Their voice (Reverb-TTS) ────────────────────────────────────────────────
 
   private speaking() {
     return this.playing.size > 0 || this.pending > 0
   }
 
-  /** Reads text out after whatever is already queued. */
+  /** Reads one sentence through Reverb-TTS after whatever is already queued. */
   private say(text: string) {
+    const cleaned = finished(text.trim())
+    if (!cleaned) return
     const generation = this.generation
     this.pending++
     this.update({ phase: "speaking" })
     this.speech = this.speech
       .then(async () => {
         if (generation !== this.generation) return
-        const abort = new AbortController()
-        this.fetchAbort = abort
-        let response: Response
-        try {
-          response = await fetch("/api/voice/phonemes", {
-            method: "POST",
-            credentials: "same-origin",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({ text }),
-            signal: abort.signal
-          })
-        } finally {
-          if (this.fetchAbort === abort) this.fetchAbort = null
-        }
+        const { ready } = speechWorker((fraction) => {
+          if (generation === this.generation) this.update({ downloading: fraction })
+        })
+        await ready
         if (generation !== this.generation) return
-        if (!response.ok) throw new Error(response.status === 401 ? "Sign in again to use calls." : "Their voice isn't available right now.")
-        const { sentences } = (await response.json()) as PhonemesResponse
-        for (const sentence of sentences) {
-          if (generation !== this.generation) return
-          if (!sentence.utterances.length) continue
-          await this.speak(sentence.text, sentence.utterances, generation)
-        }
+        if (this.snapshot.downloading !== null) this.update({ downloading: null })
+        await this.speakSentence(cleaned, generation)
       })
       .catch((error: unknown) => {
         if (generation === this.generation) this.update({ error: error instanceof Error ? error.message : String(error) })
@@ -364,14 +477,13 @@ export class VoiceCall {
       })
   }
 
-  /** One sentence through the model, each piece played as it's made. */
-  private speak(text: string, utterances: PhonemesResponse["sentences"][number]["utterances"], generation: number) {
-    const { worker } = speechWorker(() => undefined)
+  private speakSentence(text: string, generation: number) {
+    const worker = ensureReverbWorker()
     const id = nextRequest++
     return new Promise<void>((resolve) => {
-      const listener = (reply: TtsReply) => {
+      const listener = (reply: ReverbReply) => {
         if (reply.type === "error" && reply.id === undefined) {
-          listeners.delete(listener)
+          reverbListeners.delete(listener)
           this.update({ error: reply.message })
           resolve()
           return
@@ -379,7 +491,6 @@ export class VoiceCall {
         if (!("id" in reply) || reply.id !== id) return
         if (reply.type === "audio" && generation === this.generation) {
           this.recentlySaid.push({ words: words(text), at: Date.now() })
-          // The caption changes when the sentence starts playing, not when it's made (synthesis runs ahead).
           const delay = this.play(reply.samples)
           const timer = setTimeout(() => {
             this.captionTimers.delete(timer)
@@ -388,13 +499,20 @@ export class VoiceCall {
           this.captionTimers.add(timer)
         }
         if (reply.type === "done" || reply.type === "error") {
-          listeners.delete(listener)
+          reverbListeners.delete(listener)
           if (reply.type === "error") this.update({ error: reply.message })
           resolve()
         }
       }
-      listeners.add(listener)
-      worker.postMessage({ type: "speak", id, utterances, voice: this.options.voice } satisfies TtsRequest)
+      reverbListeners.add(listener)
+      worker.postMessage({
+        type: "speak",
+        id,
+        text,
+        voiceId: this.options.voice,
+        voiceUpdatedAt: this.options.voiceUpdatedAt,
+        language: this.options.language
+      } satisfies ReverbRequest)
     })
   }
 
@@ -410,12 +528,10 @@ export class VoiceCall {
       this.playing.delete(source)
       this.settle()
     }
-    // A little lead, so a piece with nothing before it doesn't start late and overlap the next.
     const when = Math.max(this.playAt, this.audio.currentTime + 0.05)
     source.start(when)
     this.playAt = when + buffer.duration
     this.playing.add(source)
-    // Milliseconds until it starts.
     return Math.max(0, (when - this.audio.currentTime) * 1000)
   }
 
@@ -436,8 +552,6 @@ export class VoiceCall {
   private cutOff() {
     if (!this.speaking()) return
     this.generation++
-    this.fetchAbort?.abort()
-    this.fetchAbort = null
     this.silence()
     this.unsaid = this.replyKey
     this.replyDone = true
@@ -457,78 +571,76 @@ export class VoiceCall {
 }
 
 /**
- * Says one line in a voice, for trying voices out (a sidekick's page). Resolves when it's done; `stop` cuts it
- * short. Call it from a tap.
+ * Says one line in a Reverb preset or custom cloned voice (for voice pickers). Resolves when playback finishes;
+ * `stop` cuts it short. Call it from a tap.
  */
-export function sayOnce(text: string, voice: Voice, onProgress: (fraction: number) => void = () => undefined) {
+export function sayOnce(
+  text: string,
+  voice: Voice,
+  onProgress: (fraction: number) => void = () => undefined,
+  options: { voiceUpdatedAt?: number; language?: ReverbLanguage } = {}
+) {
   const audio = new AudioContext({ sampleRate: VOICE_SAMPLE_RATE })
   void audio.resume()
   let stopped = false
-  const abort = new AbortController()
   const sources: AudioBufferSourceNode[] = []
-  let activeListener: ((reply: TtsReply) => void) | null = null
+  let activeListener: ((reply: ReverbReply) => void) | null = null
   let resolveWait: (() => void) | null = null
   let waitTimer: ReturnType<typeof setTimeout> | undefined
 
   const done = (async () => {
     const { worker, ready } = speechWorker(onProgress)
-    let response: Response
-    try {
-      ;[response] = await Promise.all([
-        fetch("/api/voice/phonemes", {
-          method: "POST",
-          credentials: "same-origin",
-          headers: { "content-type": "application/json" },
-          body: JSON.stringify({ text }),
-          signal: abort.signal
-        }),
-        ready
-      ])
-    } catch (error) {
+    await ready
+    if (stopped) return
+    const parts = sentences(finished(text.trim()))
+    if (!parts.length) return
+    let at = audio.currentTime + 0.05
+    for (const part of parts) {
       if (stopped) return
-      throw error
+      const id = nextRequest++
+      await new Promise<void>((resolve, reject) => {
+        resolveWait = resolve
+        const listener = (reply: ReverbReply) => {
+          if (reply.type === "error" && reply.id === undefined) {
+            reverbListeners.delete(listener)
+            activeListener = null
+            resolveWait = null
+            reject(new Error(reply.message))
+            return
+          }
+          if (!("id" in reply) || reply.id !== id) return
+          if (reply.type === "audio" && !stopped) {
+            const buffer = audio.createBuffer(1, reply.samples.length, VOICE_SAMPLE_RATE)
+            buffer.getChannelData(0).set(reply.samples)
+            const source = audio.createBufferSource()
+            source.buffer = buffer
+            source.connect(audio.destination)
+            const when = Math.max(at, audio.currentTime + 0.05)
+            source.start(when)
+            at = when + buffer.duration
+            sources.push(source)
+          }
+          if (reply.type === "done" || reply.type === "error") {
+            reverbListeners.delete(listener)
+            activeListener = null
+            resolveWait = null
+            if (reply.type === "error") reject(new Error(reply.message))
+            else resolve()
+          }
+        }
+        activeListener = listener
+        reverbListeners.add(listener)
+        worker.postMessage({
+          type: "speak",
+          id,
+          text: part,
+          voiceId: voice,
+          voiceUpdatedAt: options.voiceUpdatedAt,
+          language: options.language
+        } satisfies ReverbRequest)
+      })
     }
     if (stopped) return
-    if (!response.ok) throw new Error("Their voice isn't available right now.")
-    const utterances = ((await response.json()) as PhonemesResponse).sentences.flatMap((sentence) => sentence.utterances)
-    if (stopped || !utterances.length) return
-    const id = nextRequest++
-    let at = audio.currentTime + 0.05
-    await new Promise<void>((resolve, reject) => {
-      resolveWait = resolve
-      const listener = (reply: TtsReply) => {
-        if (reply.type === "error" && reply.id === undefined) {
-          listeners.delete(listener)
-          activeListener = null
-          resolveWait = null
-          reject(new Error(reply.message))
-          return
-        }
-        if (!("id" in reply) || reply.id !== id) return
-        if (reply.type === "audio" && !stopped) {
-          const buffer = audio.createBuffer(1, reply.samples.length, VOICE_SAMPLE_RATE)
-          buffer.getChannelData(0).set(reply.samples)
-          const source = audio.createBufferSource()
-          source.buffer = buffer
-          source.connect(audio.destination)
-          source.start(at)
-          at += buffer.duration
-          sources.push(source)
-        }
-        if (reply.type === "done" || reply.type === "error") {
-          listeners.delete(listener)
-          activeListener = null
-          resolveWait = null
-          if (reply.type === "error") reject(new Error(reply.message))
-          else resolve()
-        }
-      }
-      activeListener = listener
-      listeners.add(listener)
-      worker.postMessage({ type: "speak", id, utterances, voice } satisfies TtsRequest)
-    })
-    if (stopped) return
-    // Until the last piece has played.
     await new Promise<void>((resolve) => {
       resolveWait = resolve
       waitTimer = setTimeout(() => {
@@ -538,16 +650,16 @@ export function sayOnce(text: string, voice: Voice, onProgress: (fraction: numbe
       }, Math.max(0, (at - audio.currentTime) * 1000))
     })
   })().finally(() => void audio.close().catch(() => undefined))
+
   return {
     done,
     stop() {
       if (stopped) return
       stopped = true
-      abort.abort()
       clearTimeout(waitTimer)
       waitTimer = undefined
       if (activeListener) {
-        listeners.delete(activeListener)
+        reverbListeners.delete(activeListener)
         activeListener = null
       }
       for (const source of sources) {

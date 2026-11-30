@@ -30,6 +30,8 @@ data class DexState(
     val characters: List<CharacterProfile> = emptyList(),
     /** Spaces, listed above the chats, each a coordinator chat with threads of its own. Missing in state an older agent saved. */
     val spaces: List<SpaceProfile> = emptyList(),
+    /** User-cloned Reverb voices synced across devices (metadata only; codec codes fetch on demand). */
+    val voices: List<CustomVoiceSummary> = emptyList(),
     val mcp: List<McpServerInfo> = emptyList(),
     val access: AccessState = AccessState(),
     val secrets: List<SavedSecret> = emptyList(),
@@ -54,6 +56,8 @@ data class DexState(
     fun project(id: String?): ProjectProfile? = id?.let { key -> projects.firstOrNull { it.id == key } }
     fun character(id: String?): CharacterProfile? = id?.let { key -> characters.firstOrNull { it.id == key } }
     fun space(id: String?): SpaceProfile? = id?.let { key -> spaces.firstOrNull { it.id == key } }
+    fun voice(id: String?): CustomVoiceSummary? = id?.let { key -> voices.firstOrNull { it.id == key } }
+    val customVoiceIds: Set<String> get() = voices.mapTo(HashSet()) { it.id }
 
     /** The space whose coordinator this chat is, if it is one. */
     fun coordinatedSpace(session: SessionMeta?): SpaceProfile? = space(session?.spaceId)?.takeIf { it.sessionId == session?.id }
@@ -124,6 +128,7 @@ data class GitHubStatus(
 data class DexSettings(
     val defaultModel: String = DEFAULT_MODEL_ID,
     val defaultThinking: ThinkingLevel = DEFAULT_THINKING,
+    val defaultVoice: String? = null,
     val instructions: String = "",
     val vmSize: String = "small",
     val vmMinutes: Int = 5,
@@ -277,6 +282,7 @@ data class AgentProfile(
     val mcpServers: List<String> = emptyList(),
     val createdAt: Long = 0,
     val updatedAt: Long = 0,
+    val voice: String? = null,
 )
 
 @Serializable

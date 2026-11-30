@@ -26,7 +26,14 @@ export default defineConfig({
         replacement: fileURLToPath(new URL("./src/client/openui/shims/syntax-styles.ts", import.meta.url))
       },
       // react-day-picker only reads `enUS` from the barrel; aliasing avoids pulling all ~90 date-fns locales.
-      { find: /^date-fns\/locale$/, replacement: "date-fns/locale/en-US" }
+      { find: /^date-fns\/locale$/, replacement: "date-fns/locale/en-US" },
+      // @huggingface/transformers imports `onnxruntime-web/webgpu`, whose default bundle statically references
+      // the 25.6 MiB asyncify WASM (over Cloudflare Workers' 25 MiB asset cap). Point it at the extern-wasm build
+      // so whisper.worker.ts serves the 14 MiB standard SIMD WASM instead.
+      {
+        find: /^onnxruntime-web\/webgpu$/,
+        replacement: fileURLToPath(new URL("../../node_modules/onnxruntime-web/dist/ort.wasm.min.mjs", import.meta.url))
+      }
     ]
   },
   plugins: [

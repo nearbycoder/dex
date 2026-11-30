@@ -3,11 +3,8 @@ package dev.trydex.core.voice
 import com.google.common.truth.Truth.assertThat
 import dev.trydex.core.client.VoiceException
 import dev.trydex.core.model.CallReply
-import dev.trydex.core.model.PhonemesResponse
-import dev.trydex.core.model.SpokenSentence
-import dev.trydex.core.model.Utterance
+import dev.trydex.core.model.ReverbLanguage
 import dev.trydex.core.model.Voice
-import dev.trydex.core.model.Voices
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
@@ -39,7 +36,7 @@ class VoiceCallTest {
         fun hear(event: RecognitionEvent) = listener!!.invoke(event)
     }
 
-    /** Each sentence is one utterance; its audio is one sample, the sentence's number, so what played can be read back. */
+    /** Each sentence is synthesized directly; its audio is one sample, the sentence's number, so what played can be read back. */
     private class FakeSpeech : Speech {
         val requests = mutableListOf<String>()
         val synthesized = mutableListOf<Pair<String, Voice>>()
@@ -51,13 +48,15 @@ class VoiceCallTest {
             load.await()
             loadError?.let { throw it }
         }
-        override suspend fun phonemes(text: String): PhonemesResponse {
+        override suspend fun synthesize(
+            text: String,
+            voice: Voice,
+            language: ReverbLanguage?,
+            updatedAt: Long?,
+        ): FloatArray {
             requests += text
             gates[text]?.await()
-            return PhonemesResponse(Voices.sentences(text).map { SpokenSentence(it, listOf(Utterance(listOf(1, 2), listOf(0, 0), it))) })
-        }
-        override suspend fun synthesize(utterance: Utterance, voice: Voice): FloatArray {
-            synthesized += utterance.phonemes to voice
+            synthesized += text to voice
             return floatArrayOf(synthesized.size.toFloat())
         }
     }

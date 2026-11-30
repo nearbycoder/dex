@@ -1,7 +1,7 @@
 import Foundation
 
-// A call without a microphone, a server, or a speaker: for unit tests (driven by hand) and the demo and UI tests (a
-// scripted line heard a moment after the call starts).
+// A call and voice cloning studio without a microphone, a server, or a speaker: for unit tests (driven by hand) and
+// the demo and UI tests (a scripted line heard a moment after the call starts).
 
 /// Speech recognition that hears what it's told: `hear(_:)` by hand, or `script`'s lines, said word by word.
 @MainActor
@@ -57,17 +57,18 @@ public final class MockListener: SpeechListening {
     public func failure(_ message: String) { events?(.failed(message)) }
 }
 
-/// A voice that needs no server or model: each sentence one utterance, its audio a quiet hum as long as reading it
-/// would take. Records what it was asked.
+/// A Reverb-TTS mock that needs no server or model: synthesizes a quiet hum proportional to text length,
+/// recording every spoken sentence and voice id.
 public actor MockSynthesizer: VoiceSynthesizing {
     public private(set) var requests: [String] = []
     public private(set) var spoken: [String] = []
+    public private(set) var voices: [Voice] = []
     private let delay: Duration
     private let download: Bool
     private let requestDelay: (@Sendable (String) -> Duration)?
     private var prepared = false
 
-    /// `delay`: how long each request and each utterance takes (`requestDelay`, when given, says it per request).
+    /// `delay`: how long each synthesis takes (`requestDelay`, when given, says it per sentence).
     /// `download`: the first `prepare` reports progress.
     public init(delay: Duration = .milliseconds(20), download: Bool = false, requestDelay: (@Sendable (String) -> Duration)? = nil) {
         self.delay = delay
@@ -86,20 +87,64 @@ public actor MockSynthesizer: VoiceSynthesizing {
         prepared = true
     }
 
-    public func phonemes(_ text: String) async throws -> PhonemesResponse {
+    public func synthesize(_ text: String, voice: Voice, language: ReverbLanguage?, updatedAt: Double?) async throws -> [Float] {
         requests.append(text)
+        voices.append(voice)
         try await Task.sleep(for: requestDelay?(text) ?? delay)
-        return PhonemesResponse(sentences: VoiceText.sentences(text).map { sentence in
-            PhonemesResponse.Sentence(text: sentence, utterances: [Utterance(ids: Array(sentence.utf8.prefix(500)).map(Int.init), stress: [], phonemes: sentence)])
-        })
+        spoken.append(text)
+        // About 14 characters a second at 24 kHz.
+        let count = max(1, text.utf8.count) * VoiceText.sampleRate / 14
+        return (0..<count).map { Float(sin(Double($0) * 0.05) * 0.1) }
+    }
+}
+
+/// Mock Whisper transcriber + Reverb voice cloner for previews, demo mode, and unit/UI tests.
+public actor MockVoiceStudio: VoiceTranscribing, VoiceCloning {
+    private let delay: Duration
+
+    public init(delay: Duration = .milliseconds(40)) {
+        self.delay = delay
     }
 
-    public func audio(for utterance: Utterance, voice: Voice) async throws -> [Float] {
+    public func transcribe(
+        samples16k: [Float],
+        language: ReverbLanguage?,
+        task: WhisperTask,
+        progress: @escaping @Sendable (Double) -> Void
+    ) async throws -> WhisperResult {
+        progress(0.25)
         try await Task.sleep(for: delay)
-        spoken.append(utterance.phonemes)
-        // About 14 characters a second.
-        let count = max(1, utterance.ids.count) * VoiceText.sampleRate / 14
-        return (0..<count).map { Float(sin(Double($0) * 0.05) * 0.1) }
+        progress(0.75)
+        try await Task.sleep(for: delay)
+        progress(1.0)
+        let lang = task == .translate ? .en : (language ?? .en)
+        return WhisperResult(
+            text: "Hello, this is my cloned voice ready to talk on Dex.",
+            language: lang
+        )
+    }
+
+    public func cloneVoice(
+        samples24k: [Float],
+        transcript: String,
+        language: ReverbLanguage,
+        progress: @escaping @Sendable (Double) -> Void
+    ) async throws -> ClonedVoiceResult {
+        let frames = min(max(samples24k.count / VoiceCodec.frameSamples, VoiceCodec.minFrames), VoiceCodec.maxFrames)
+        progress(0.3)
+        try await Task.sleep(for: delay)
+        progress(0.8)
+        try await Task.sleep(for: delay)
+        progress(1.0)
+        let codes = (0..<(frames * VoiceCodec.codebooks)).map { Int32(($0 * 17) % VoiceCodec.codes) }
+        return ClonedVoiceResult(
+            codesB64: VoiceCodec.encodeCodesB64(codes),
+            frames: frames,
+            speechFrames: frames,
+            duration: Double(frames) / Double(VoiceCodec.frameRate),
+            language: language,
+            transcript: transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+        )
     }
 }
 

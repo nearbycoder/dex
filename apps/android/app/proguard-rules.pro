@@ -7,5 +7,7 @@
 -dontwarn org.commonmark.**
 -dontwarn okhttp3.internal.**
 
-# ONNX Runtime (calls' voice) reaches its Java classes from native code by name.
--keep class ai.onnxruntime.** { *; }
+# ExecuTorch (Reverb-TTS & Whisper) reaches its Java/Kotlin classes from native JNI code by name.
+-keep class org.pytorch.executorch.** { *; }
+-keep class com.facebook.jni.** { *; }
+-keep class com.facebook.soloader.** { *; }

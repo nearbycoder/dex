@@ -12,7 +12,7 @@ import { NOTIFY_KINDS, type NotifyKind } from "~/shared/notifications"
 import { githubFullName, normalizeRepoUrl, type ProjectProfile, type ProjectRepo } from "~/shared/projects"
 import { chatOfVm, connectedProviders, type DexState, type VmSize, VM_SIZES, vmNumber } from "~/shared/protocol"
 import { USAGE_RANGES, type UsageRange } from "~/shared/usage"
-import { type Voice, VOICE_LABELS, VOICES } from "~/shared/voice"
+import { MAX_VOICE_NAME_CHARS, MAX_VOICE_TRANSCRIPT_CHARS, PRESET_VOICE_LIST, PRESET_VOICES, REVERB_LANGUAGES, type ReverbLanguage, type Voice } from "~/shared/voice"
 import { VM_PEEK_VIEWS } from "./vm-peek"
 import type { DexAgent } from "./dex-agent"
 
@@ -72,6 +72,12 @@ export type OperationHost = Pick<
   | "restartCharacter"
   | "characterMemory"
   | "saveCharacterMemory"
+  | "messageSidekick"
+  | "registerReplyRelay"
+  | "listVoices"
+  | "getVoice"
+  | "saveVoice"
+  | "deleteVoice"
   | "saveProject"
   | "projectImageCandidates"
   | "deleteProject"
@@ -199,6 +205,13 @@ const icon = Type.Optional(Type.Union(AGENT_ICONS.map((value) => Type.Literal(va
 const color = Type.Optional(Type.Union(Object.keys(AGENT_COLORS).map((value) => Type.Literal(value)), { description: "Accent color." }))
 const vmKey = Type.String({ minLength: 1, maxLength: 64, description: "The VM's key (from app_list_vms): its chat's id, or `<chat id>~N` for the chat's VM number N." })
 
+const voiceId = Type.Union(
+  [Type.String({ minLength: 1, maxLength: 80 }), Type.Null()],
+  {
+    description: `Voice on calls: a Reverb preset id (${PRESET_VOICES.join(", ")}), a custom cloned voice id from app_list_voices (e.g. custom-...), or null to pick one automatically.`
+  }
+)
+
 const agentFields = {
   name: Type.String({ minLength: 1, maxLength: 60 }),
   description: Type.Optional(Type.String({ maxLength: 200 })),
@@ -208,6 +221,7 @@ const agentFields = {
   thinking: Type.Optional(thinking),
   mcp_servers: Type.Optional(Type.Array(id("MCP server id"), { maxItems: 20 })),
   max_turns: Type.Optional(Type.Union([Type.Integer({ minimum: 1, maximum: 100 }), Type.Null()], { description: "Optional cap on tool rounds per run." })),
+  voice: Type.Optional(voiceId),
   icon,
   color
 }
@@ -275,11 +289,7 @@ const characterFields = {
       description: "Which of their messages notify the user: all, reachouts (only ones they start themselves, like check-ins), or off."
     })
   ),
-  voice: Type.Optional(
-    Type.Union([...VOICES.map((value) => Type.Literal(value)), Type.Null()], {
-      description: `Their voice on voice calls: ${VOICES.map((value) => `${value} ${VOICE_LABELS[value].toLowerCase()}`).join(", ")}; null picks one for them.`
-    })
-  ),
+  voice: Type.Optional(voiceId),
   color
 }
 
@@ -350,6 +360,7 @@ const agentDraft = (args: Static<typeof createAgentParams>, existing?: AgentProf
   thinking: (args.thinking ?? existing?.thinking ?? "medium") as ThinkingLevel,
   mcpServers: args.mcp_servers ?? existing?.mcpServers ?? [],
   ...(args.max_turns !== undefined ? { maxTurns: args.max_turns } : existing?.maxTurns !== undefined ? { maxTurns: existing.maxTurns } : {}),
+  ...(args.voice !== undefined ? { voice: args.voice as Voice | null } : existing?.voice !== undefined ? { voice: existing.voice } : {}),
   icon: (args.icon ?? existing?.icon ?? "bot") as AgentProfile["icon"],
   color: (args.color ?? existing?.color ?? "emerald") as AgentProfile["color"]
 })
@@ -448,7 +459,7 @@ export const OPERATIONS: ReadonlyArray<Operation> = [
   // Overview and reading
   define({
     name: "app_overview",
-    description: "A summary of this Dex: counts of chats, agents, sidekicks, projects, MCP servers, and VMs; what's connected; and the settings.",
+    description: "A summary of this Dex: chats, agents, sidekicks, spaces, projects, custom cloned voices, MCP servers, VMs, what's connected, and settings.",
     risk: "read",
     parameters: Type.Object({}),
     covers: [],
@@ -457,9 +468,11 @@ export const OPERATIONS: ReadonlyArray<Operation> = [
       const state = host.appState()
       return {
         chats: { total: state.sessions.length, busy: state.sessions.filter((session) => session.busy).length },
-        agents: state.agents.length,
-        sidekicks: state.characters.map((character) => ({ id: character.id, name: character.name, session_id: character.sessionId })),
-        projects: state.projects.length,
+        agents: state.agents.map((agent) => ({ id: agent.id, name: agent.name, voice: agent.voice ?? null })),
+        sidekicks: state.characters.map((character) => ({ id: character.id, name: character.name, tagline: character.tagline, session_id: character.sessionId, voice: character.voice ?? null })),
+        spaces: (state.spaces ?? []).map((space) => ({ id: space.id, name: space.name, session_id: space.sessionId })),
+        projects: state.projects.map((project) => ({ id: project.id, name: project.name })),
+        voices: (state.voices ?? []).map((voice) => ({ id: voice.id, name: voice.name, language: voice.language, duration: voice.duration })),
         mcpServers: state.mcp.map((server) => ({ id: server.id, name: server.name, status: server.status })),
         vms: { configured: state.vmConfigured, running: state.vms.filter((vm) => vm.status === "running").length, total: state.vms.length },
         connected: { clinePass: state.cline.connected, openCodeGo: state.opencode.connected, chatGPT: state.chatgpt.connected, commandCode: state.commandcode.connected, openRouter: state.openrouter.connected, github: state.github.connected ? state.github.login : null },
@@ -877,9 +890,8 @@ export const OPERATIONS: ReadonlyArray<Operation> = [
   }),
   define({
     name: "app_list_schedules",
-    description: "List scheduled prompts.",
+    description: "List all scheduled prompts across Dex (every chat and sidekick).",
     risk: "read",
-    inChats: false,
     parameters: Type.Object({}),
     covers: ["listScheduledPrompts"],
     summarize: () => "List scheduled prompts",
@@ -959,16 +971,23 @@ export const OPERATIONS: ReadonlyArray<Operation> = [
   }),
   define({
     name: "app_send_message",
-    description: "Send a message to another chat. If it is busy, the message is queued and runs after the current one.",
+    description:
+      "Send a message to another chat or space. If it is busy, the message is queued and runs after the current one. " +
+      "Set wait_for_reply to true (when called from a chat or sidekick) to automatically receive their reply back in this chat once they finish.",
     risk: "write",
-    parameters: Type.Object({ session_id: id("The chat's id."), text: Type.String({ minLength: 1, maxLength: 50_000 }) }),
+    parameters: Type.Object({
+      session_id: id("The chat's id."),
+      text: Type.String({ minLength: 1, maxLength: 50_000 }),
+      wait_for_reply: Type.Optional(Type.Boolean({ description: "If true, relay the target chat's finished reply back to this chat automatically." }))
+    }),
     covers: ["sendMessage"],
     summarize: (args, state) => `Message ${quote(chatTitle(state, args.session_id))}: ${quote(args.text, 80)}`,
     run: async (host, args, caller) => {
       if (caller.kind === "chat" && caller.sessionId === args.session_id) throw new Error("A chat can't message itself; just keep working.")
       if (!host.appState().sessions.some((session) => session.id === args.session_id)) throw new Error(`No chat ${args.session_id}.`)
+      const willRelayReply = caller.kind === "chat" && args.wait_for_reply === true && host.registerReplyRelay(caller.sessionId, args.session_id)
       await host.sendMessage(args.session_id, args.text)
-      return { sent: true }
+      return { sent: true, willRelayReply }
     }
   }),
   define({
@@ -1100,12 +1119,33 @@ export const OPERATIONS: ReadonlyArray<Operation> = [
   define({
     name: "app_list_sidekicks",
     description:
-      "List sidekicks: named companions pinned in the user's sidebar, each with a persona, instructions, and one long conversation of their own. Message one with app_send_message on its session_id.",
+      "List sidekicks: named companions pinned in the user's sidebar, each with a persona, instructions, voice, and one long conversation of their own. Message one with app_message_sidekick.",
     risk: "read",
     parameters: Type.Object({}),
     covers: [],
     summarize: () => "List sidekicks",
     run: async (host) => host.appState().characters.map(characterSummary)
+  }),
+  define({
+    name: "app_message_sidekick",
+    description:
+      "Send a message to another sidekick by id, name, or session_id. Attributes you as the sender and (by default when called from a chat or sidekick) automatically relays their reply back to this chat once they finish.",
+    risk: "write",
+    parameters: Type.Object({
+      sidekick: Type.String({ minLength: 1, maxLength: 120, description: "The target sidekick's name, id, or session_id (from app_list_sidekicks)." }),
+      message: Type.String({ minLength: 1, maxLength: 50_000, description: "What to ask or tell the sidekick." }),
+      wait_for_reply: Type.Optional(Type.Boolean({ description: "Default true for chats/sidekicks: automatically relay their reply back to this chat when they finish." }))
+    }),
+    covers: ["messageSidekick"],
+    summarize: (args, state) => {
+      const target = state.characters.find((c) => c.id === args.sidekick || c.name.toLowerCase() === args.sidekick.toLowerCase() || c.sessionId === args.sidekick)
+      return `Message sidekick ${quote(target?.name ?? args.sidekick)}: ${quote(args.message, 80)}`
+    },
+    run: async (host, args, caller) =>
+      host.messageSidekick(args.sidekick, args.message, {
+        waitForReply: args.wait_for_reply ?? caller.kind === "chat",
+        fromSessionId: caller.kind === "chat" ? caller.sessionId : null
+      })
   }),
   define({
     name: "app_create_sidekick",
@@ -1260,6 +1300,66 @@ export const OPERATIONS: ReadonlyArray<Operation> = [
     }
   }),
 
+  // Voices (Reverb-TTS presets + user-cloned custom voices)
+  define({
+    name: "app_list_voices",
+    description: "List all available voices for calls: user-cloned custom voices and Reverb-TTS preset voices (7 languages).",
+    risk: "read",
+    parameters: Type.Object({}),
+    covers: ["listVoices"],
+    summarize: () => "List voices",
+    run: async (host) => ({
+      custom: host.listVoices(),
+      presets: PRESET_VOICE_LIST
+    })
+  }),
+  define({
+    name: "app_get_voice",
+    description: "Read details of a user-cloned custom voice (name, language, transcript, duration).",
+    risk: "read",
+    parameters: Type.Object({ voice_id: id("The custom voice's id (from app_list_voices).") }),
+    covers: ["getVoice"],
+    summarize: (args, state) => `Inspect voice ${quote(state.voices?.find((v) => v.id === args.voice_id)?.name ?? args.voice_id)}`,
+    run: async (host, args) => {
+      const voice = host.getVoice(args.voice_id)
+      if (!voice) throw new Error(`No custom voice ${args.voice_id}.`)
+      const { codesB64: _codes, ...summary } = voice
+      return summary
+    }
+  }),
+  define({
+    name: "app_update_voice",
+    description: "Rename a user-cloned custom voice, or update its transcript or language.",
+    risk: "admin",
+    parameters: Type.Object({
+      voice_id: id("The custom voice's id (from app_list_voices)."),
+      name: Type.Optional(Type.String({ minLength: 1, maxLength: MAX_VOICE_NAME_CHARS })),
+      language: Type.Optional(Type.Union(REVERB_LANGUAGES.map((lang) => Type.Literal(lang)))),
+      transcript: Type.Optional(Type.String({ minLength: 1, maxLength: MAX_VOICE_TRANSCRIPT_CHARS }))
+    }),
+    covers: ["saveVoice"],
+    summarize: (args, state) => `Update voice ${quote(state.voices?.find((v) => v.id === args.voice_id)?.name ?? args.voice_id)}`,
+    run: async (host, args) => {
+      const existing = host.getVoice(args.voice_id)
+      if (!existing) throw new Error(`No custom voice ${args.voice_id}.`)
+      return host.saveVoice({
+        id: existing.id,
+        name: args.name ?? existing.name,
+        language: (args.language ?? existing.language) as ReverbLanguage,
+        transcript: args.transcript ?? existing.transcript
+      })
+    }
+  }),
+  define({
+    name: "app_delete_voice",
+    description: "Delete a user-cloned custom voice. Sidekicks and agents using it revert to an automatic voice.",
+    risk: "admin",
+    parameters: Type.Object({ voice_id: id("The custom voice's id (from app_list_voices).") }),
+    covers: ["deleteVoice"],
+    summarize: (args, state) => `Delete voice ${quote(state.voices?.find((v) => v.id === args.voice_id)?.name ?? args.voice_id)}`,
+    run: async (host, args) => ({ deleted: host.deleteVoice(args.voice_id) })
+  }),
+
   // Projects
   define({
     name: "app_create_project",
@@ -1406,11 +1506,12 @@ export const OPERATIONS: ReadonlyArray<Operation> = [
   // Settings
   define({
     name: "app_update_settings",
-    description: "Change settings: default model and thinking level for new chats, instructions added to every chat, and VM defaults.",
+    description: "Change settings: default model, thinking level, default voice for calls, instructions added to every chat, and VM defaults.",
     risk: "admin",
     parameters: Type.Object({
       default_model: Type.Optional(modelId),
       default_thinking: Type.Optional(thinking),
+      default_voice: Type.Optional(voiceId),
       instructions: Type.Optional(Type.String({ maxLength: 20_000, description: "Added to the system prompt of every chat." })),
       vm_size: Type.Optional(Type.Union(VM_SIZES.map((size) => Type.Literal(size.id)))),
       vm_idle_minutes: Type.Optional(Type.Union([5, 10, 15, 30, 60].map((minutes) => Type.Literal(minutes))))
@@ -1422,6 +1523,7 @@ export const OPERATIONS: ReadonlyArray<Operation> = [
       await host.updateSettings({
         ...(args.default_model !== undefined && { defaultModel: args.default_model }),
         ...(args.default_thinking !== undefined && { defaultThinking: args.default_thinking as ThinkingLevel }),
+        ...(args.default_voice !== undefined && { defaultVoice: args.default_voice }),
         ...(args.instructions !== undefined && { instructions: args.instructions }),
         ...(args.vm_size !== undefined && { vmSize: args.vm_size as VmSize }),
         ...(args.vm_idle_minutes !== undefined && { vmMinutes: args.vm_idle_minutes })
@@ -1544,9 +1646,8 @@ export const OPERATIONS: ReadonlyArray<Operation> = [
   }),
   define({
     name: "app_cancel_schedule",
-    description: "Cancel a scheduled prompt.",
-    risk: "write",
-    inChats: false,
+    description: "Cancel a scheduled prompt anywhere on Dex.",
+    risk: "admin",
     parameters: Type.Object({ schedule_id: id("The scheduled prompt's id.") }),
     covers: ["cancelScheduledPrompt"],
     summarize: (args) => `Cancel scheduled prompt ${args.schedule_id}`,

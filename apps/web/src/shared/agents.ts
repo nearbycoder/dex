@@ -58,6 +58,8 @@ export interface AgentProfile {
   readonly mcpServers: ReadonlyArray<string>
   /** Optional cap on tool rounds per run (prevents runaway loops on background/scheduled runs). */
   readonly maxTurns?: number | null
+  /** Optional voice on calls (Reverb preset id or custom cloned voice id). Missing picks one from the id. */
+  readonly voice?: string | null
   readonly createdAt: number
   readonly updatedAt: number
 }
@@ -66,6 +68,7 @@ export type AgentDraft = Omit<AgentProfile, "id" | "createdAt" | "updatedAt" | "
   readonly id?: string
   readonly mcpServers?: ReadonlyArray<string>
   readonly maxTurns?: number | null
+  readonly voice?: string | null
 }
 
 /** Seeded once for every new Dex. Each is an ordinary agent: edit or delete it freely. */
