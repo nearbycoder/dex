@@ -175,11 +175,21 @@ fun ChatScreen(id: String) {
     // The first sidekick you open is when the app asks whether it may notify you.
     AskForNotificationsOnce(character?.id)
 
-    // A voice call: sidekicks get a dedicated Call button in the bar; agents & ordinary chats get Voice call in the menu.
+    // A voice call: sidekicks get a dedicated Call button in the bar; every active chat also gets one-tap Voice Call in the composer.
     val agent = state?.agent(session?.agentId)
-    val chatCall = rememberChatCall(id, snackbar, model::sendSpoken)
+    val chatCall = rememberChatCall(id, snackbar, model::sendSpoken, onInterrupt = { model.stop() })
     val callable = character != null && character.sessionId == id
     val canMenuCall = connected && session != null && !callable && character == null && chatCall.call == null
+    val activeCallTarget = remember(session, state, character, agent, space, callable) {
+        if (session == null || space != null) null
+        else if (character != null) if (callable) CallTarget.forCharacter(character, state) else null
+        else CallTarget.forChat(session, state, null, agent)
+    }
+    // Silently pre-warm Reverb TTS weights ONLY if already downloaded on device so tapping Call is near-instant.
+    LaunchedEffect(activeCallTarget?.voice?.id, activeCallTarget?.voiceUpdatedAt) {
+        val target = activeCallTarget ?: return@LaunchedEffect
+        app.graph.voice.speech.warmIfCached(target.voice, target.voiceUpdatedAt)
+    }
 
     Box(Modifier.fillMaxSize()) {
         Scaffold(
@@ -241,6 +251,10 @@ fun ChatScreen(id: String) {
                             Composer(
                                 onSend = model::send,
                                 onStop = model::stop,
+                                onVoiceCall = activeCallTarget?.let { target ->
+                                    { chatCall.request(context, app.graph.voice.unavailable(), target) }
+                                },
+                                voiceCallLabel = activeCallTarget?.let { "Talk with ${it.name}" } ?: "Start voice call",
                                 running = transcript.running,
                                 enabled = connected,
                                 autoFocus = false,

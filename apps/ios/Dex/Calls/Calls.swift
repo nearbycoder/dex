@@ -15,6 +15,7 @@ struct CallTarget: Sendable, Hashable {
     let name: String
     let color: String
     let voice: Voice
+    let voiceLabel: String
     let voiceUpdatedAt: Double?
     let language: ReverbLanguage?
 
@@ -26,6 +27,7 @@ struct CallTarget: Sendable, Hashable {
             name: character.name,
             color: character.color,
             voice: voice,
+            voiceLabel: custom?.name ?? voice.label,
             voiceUpdatedAt: custom?.updatedAt,
             language: custom?.language ?? voice.presetInfo?.language
         )
@@ -39,6 +41,7 @@ struct CallTarget: Sendable, Hashable {
             name: agent.name,
             color: agent.color,
             voice: voice,
+            voiceLabel: custom?.name ?? voice.label,
             voiceUpdatedAt: custom?.updatedAt,
             language: custom?.language ?? voice.presetInfo?.language
         )
@@ -52,6 +55,7 @@ struct CallTarget: Sendable, Hashable {
             name: "Dex",
             color: "emerald",
             voice: voice,
+            voiceLabel: custom?.name ?? voice.label,
             voiceUpdatedAt: custom?.updatedAt,
             language: custom?.language ?? voice.presetInfo?.language
         )
@@ -120,6 +124,18 @@ enum Calls {
         await unloadWhisper()
     }
 
+    /// Silently loads Reverb TTS weights & active voice in the background ONLY if models are already on disk
+    /// (zero unrequested network download), so tapping Call connects near-instantly.
+    static func prewarmIfCached(target: CallTarget, client: DexClient) {
+        guard !LaunchOptions.current.mock else { return }
+        let engine = reverb(for: client)
+        let voice = target.voice
+        let updatedAt = target.voiceUpdatedAt
+        Task.detached(priority: .utility) {
+            await engine.prewarmIfCached(voice: voice, updatedAt: updatedAt)
+        }
+    }
+
     /// Starts a voice call with a sidekick, agent, or chat: what you say goes to the conversation marked as spoken.
     static func start(target: CallTarget, feed: ChatFeed, client: DexClient) -> VoiceCall {
         let listener: SpeechListening
@@ -138,7 +154,12 @@ enum Calls {
             language: target.language,
             listener: listener,
             synthesizer: synthesizer(for: client),
-            player: player
+            player: player,
+            onInterrupt: { [weak feed] in
+                await MainActor.run {
+                    Task { try? await feed?.abort() }
+                }
+            }
         ) { [weak feed] text in
             try await feed?.send(text, spoken: true)
         }

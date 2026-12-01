@@ -252,6 +252,13 @@ public actor ReverbSynthesizer: VoiceSynthesizing, VoiceCloning {
         }
     }
 
+    /// Silently loads Reverb weights + warms the active voice ONLY when the model bundle is already downloaded on disk
+    /// (zero network transfer unless already cached), making tapping Call near-instant.
+    public func prewarmIfCached(voice: Voice?, updatedAt: Double?) async {
+        guard await store.hasAll(Self.ttsBundle) else { return }
+        try? await prepare(voice: voice, updatedAt: updatedAt) { _ in }
+    }
+
     /// Releases the loaded Reverb backbone & codec decoder to reclaim memory (e.g., before Whisper or voice cloning).
     public func unload() {
         runnerTask?.cancel()

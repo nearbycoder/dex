@@ -39,6 +39,7 @@ class VoiceCall(
     scope: CoroutineScope,
     private val voiceUpdatedAt: Long? = null,
     private val language: ReverbLanguage? = null,
+    private val onInterrupt: suspend () -> Unit = {},
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
     private val job = SupervisorJob(scope.coroutineContext[Job])
@@ -55,6 +56,8 @@ class VoiceCall(
     private var turnTimer: Job? = null
     /** Bumped when they're cut off: work for an older reply is dropped. */
     private var generation = 0
+    private var nextTurnId = 1
+    private var activeAssistantTurnId: Int? = null
     private var pending = 0
     private var speaker: Job? = null
     private var batches = Channel<Batch>(Channel.UNLIMITED)
@@ -102,6 +105,7 @@ class VoiceCall(
             val before = replyKey == null && !waitingForReply
             replyKey = reply.key
             stream = VoicePhraseStream()
+            activeAssistantTurnId = null
             if (before) {
                 unsaid = reply.key
                 return
@@ -116,8 +120,51 @@ class VoiceCall(
 
     fun setMuted(muted: Boolean) {
         if (over) return
-        update { copy(muted = muted) }
-        if (muted) stopListening() else listen()
+        update { copy(muted = muted, holding = if (muted) false else holding, micLevel = if (muted) 0f else micLevel) }
+        if (muted) stopListening() else if (!snapshot.value.pushToTalk || snapshot.value.holding) listen()
+    }
+
+    /** Switches between continuous hands-free listening and hold-to-talk (release to send immediately at 0ms). */
+    fun setPushToTalk(enabled: Boolean) {
+        if (over || snapshot.value.pushToTalk == enabled) return
+        turnTimer?.cancel()
+        finalText = ""
+        interim = ""
+        update { copy(pushToTalk = enabled, holding = false, heard = "", micLevel = 0f) }
+        if (enabled) stopListening() else if (!snapshot.value.muted) listen()
+    }
+
+    /** Begins recording in hold-to-talk mode: silences any active reply and listens until [endHold]. */
+    fun beginHold() {
+        val current = snapshot.value
+        if (over || current.muted || !current.pushToTalk || current.holding) return
+        turnTimer?.cancel()
+        finalText = ""
+        interim = ""
+        cutOff(abortServer = true)
+        update { copy(holding = true, heard = "", saying = "", phase = CallPhase.Listening) }
+        listen()
+    }
+
+    /** Releases hold-to-talk: sends what was heard right away with zero silence timeout. */
+    fun endHold() {
+        if (!snapshot.value.holding) return
+        update { copy(holding = false, micLevel = 0f) }
+        val text = "$finalText $interim".trim()
+        if (text.isNotEmpty()) endTurn() else stopListening()
+    }
+
+    /** Flushes whatever you've said so far immediately without waiting for the silence timer. */
+    fun sendNow() {
+        if (over) return
+        val text = "$finalText $interim".trim()
+        if (text.isNotEmpty()) endTurn()
+    }
+
+    /** Cuts off their current reply immediately (silences audio and aborts the in-flight server run). */
+    fun interrupt() {
+        if (over) return
+        cutOff(abortServer = true)
     }
 
     /** Stops everything. */
@@ -150,6 +197,7 @@ class VoiceCall(
 
     private fun listen() {
         if (listening || snapshot.value.muted || over) return
+        if (snapshot.value.pushToTalk && !snapshot.value.holding) return
         val id = ++session
         listening = true
         recognition.start { event -> if (id == session) heard(event) }
@@ -159,6 +207,7 @@ class VoiceCall(
         if (!listening) return
         session++
         listening = false
+        update { copy(micLevel = 0f) }
         recognition.cancel()
     }
 
@@ -173,12 +222,17 @@ class VoiceCall(
                 interim = ""
                 hearing(isFinal = true)
             }
+            is RecognitionEvent.Level -> {
+                val active = !snapshot.value.muted && (!snapshot.value.pushToTalk || snapshot.value.holding)
+                if (active && !over) update { copy(micLevel = event.level.coerceIn(0f, 1f)) }
+            }
             // Recognition stops after each utterance (and after a silence); it's started again for the whole call.
             RecognitionEvent.Ended -> {
                 session++
                 listening = false
-                if (finalText.isNotEmpty() || interim.isNotEmpty()) endTurn()
-                relisten()
+                update { copy(micLevel = 0f) }
+                if (!snapshot.value.pushToTalk && (finalText.isNotEmpty() || interim.isNotEmpty())) endTurn()
+                if (!snapshot.value.pushToTalk || snapshot.value.holding) relisten()
             }
             is RecognitionEvent.Failed -> fail(event.message)
         }
@@ -195,8 +249,9 @@ class VoiceCall(
         val heard = "$finalText $interim".trim()
         if (heard.isEmpty()) return
         // You talking over them: they stop.
-        if (speaking() && Voices.words(heard).size >= 2) cutOff()
+        if (!snapshot.value.pushToTalk && speaking() && Voices.words(heard).size >= 2) cutOff(abortServer = true)
         update { copy(heard = heard) }
+        if (snapshot.value.pushToTalk) return
         turnTimer?.cancel()
         val waitMs = if (isFinal && interim.isEmpty()) FINAL_END_OF_TURN_MS else END_OF_TURN_MS
         turnTimer = work.launch {
@@ -208,6 +263,21 @@ class VoiceCall(
             }
             endTurn()
         }
+    }
+
+    private fun appendTurn(role: CallTurn.Role, text: String) {
+        val clean = text.trim()
+        if (clean.isEmpty()) return
+        if (role == CallTurn.Role.Assistant && activeAssistantTurnId != null) {
+            val targetId = activeAssistantTurnId
+            update {
+                copy(turns = turns.map { if (it.id == targetId) it.copy(text = "${it.text} $clean".trim()) else it })
+            }
+            return
+        }
+        val id = nextTurnId++
+        activeAssistantTurnId = if (role == CallTurn.Role.Assistant) id else null
+        update { copy(turns = (turns + CallTurn(id, role, clean)).takeLast(6)) }
     }
 
     /** Whether recognized words are mostly what they've just been saying (the speaker heard through the microphone). */
@@ -229,9 +299,14 @@ class VoiceCall(
         finalText = ""
         interim = ""
         if (text.isEmpty() || over) return
-        cutOff()
+        if (listening) {
+            stopListening()
+            if (!snapshot.value.pushToTalk) relisten()
+        }
+        cutOff(abortServer = false)
         waitingForReply = true
         replyDone = false
+        appendTurn(CallTurn.Role.User, text)
         update { copy(heard = text, saying = "", phase = if (downloading != null) CallPhase.Starting else CallPhase.Thinking) }
         work.launch {
             try {
@@ -277,7 +352,12 @@ class VoiceCall(
                 // The caption follows the voice: it changes when the first chunk of this phrase starts playing.
                 player.play(samples) {
                     if (firstChunk) {
-                        work.launch { if (batch.generation == generation) update { copy(saying = batch.text) } }
+                        work.launch {
+                            if (batch.generation == generation) {
+                                appendTurn(CallTurn.Role.Assistant, batch.text)
+                                update { copy(saying = batch.text) }
+                            }
+                        }
                     }
                 }
             }
@@ -302,14 +382,19 @@ class VoiceCall(
         player.stop()
     }
 
-    /** You spoke over them: the rest of their reply goes unsaid. */
-    private fun cutOff() {
-        if (!speaking()) return
+    /** You spoke over them (or tapped Interrupt): the rest of their reply goes unsaid. */
+    private fun cutOff(abortServer: Boolean = false) {
+        val active = speaking() || waitingForReply || !replyDone
+        if (!active) return
         generation++
         silence()
         unsaid = replyKey
         replyDone = true
+        waitingForReply = false
         update { copy(saying = "", phase = CallPhase.Listening) }
+        if (abortServer) {
+            work.launch { runCatching { onInterrupt() } }
+        }
     }
 
     /** Back to listening once they've said everything and the reply is over. */
@@ -325,15 +410,20 @@ class VoiceCall(
 
     companion object {
         /** How long after your last partial words a pause counts as the end of what you're saying. */
-        const val END_OF_TURN_MS = 650L
+        const val END_OF_TURN_MS = 550L
         /** Shorter pause after speech recognition already committed a final utterance. */
-        const val FINAL_END_OF_TURN_MS = 450L
+        const val FINAL_END_OF_TURN_MS = 320L
         /** The pause before recognition starts again after it stops. */
-        const val RESTART_MS = 250L
+        const val RESTART_MS = 200L
     }
 }
 
 enum class CallPhase { Starting, Listening, Thinking, Speaking, Ended, Failed }
+
+/** One back-and-forth conversational turn displayed on the call screen. */
+data class CallTurn(val id: Int, val role: Role, val text: String) {
+    enum class Role { User, Assistant }
+}
 
 data class CallSnapshot(
     val phase: CallPhase = CallPhase.Starting,
@@ -342,6 +432,14 @@ data class CallSnapshot(
     /** The sentence they're saying. */
     val saying: String = "",
     val muted: Boolean = false,
+    /** Hold-to-talk mode: hold to speak and release to send immediately at 0ms. */
+    val pushToTalk: Boolean = false,
+    /** True while holding to talk in push-to-talk mode. */
+    val holding: Boolean = false,
+    /** Live microphone input energy (0..1) while listening. */
+    val micLevel: Float = 0f,
+    /** Recent back-and-forth turns on this call. */
+    val turns: List<CallTurn> = emptyList(),
     /** The voice's first download, 0 to 1, while it's under way. */
     val downloading: Float? = null,
     val error: String? = null,
@@ -352,6 +450,7 @@ data class CallSnapshot(
     val status: String get() = when {
         downloading != null -> "Getting their voice ready… ${(downloading * 100).roundToInt()}%"
         muted && !over -> "Muted"
+        pushToTalk && phase == CallPhase.Listening -> if (holding) "Listening — release to send" else "Hold mic to talk"
         else -> when (phase) {
             CallPhase.Starting -> "Getting their voice ready…"
             CallPhase.Listening -> "Listening"
@@ -362,10 +461,11 @@ data class CallSnapshot(
     }
 }
 
-/** What recognition reports: your words as they come, the final words of an utterance, its end, or that it can't go on. */
+/** What recognition reports: your words as they come, live mic energy, the final words of an utterance, its end, or failure. */
 sealed interface RecognitionEvent {
     data class Partial(val text: String) : RecognitionEvent
     data class Final(val text: String) : RecognitionEvent
+    data class Level(val level: Float) : RecognitionEvent
     data object Ended : RecognitionEvent
     data class Failed(val message: String) : RecognitionEvent
 }
@@ -385,6 +485,8 @@ interface Speech {
     suspend fun load(onProgress: (Float) -> Unit = {})
     /** Pre-warms [voice]'s reference in parallel with [load] so the first phrase plays without a network wait. */
     suspend fun warmVoice(voice: Voice, updatedAt: Long? = null) {}
+    /** Silently warms models & voice in the background ONLY if already downloaded on disk (zero unrequested network download). */
+    suspend fun warmIfCached(voice: Voice, updatedAt: Long? = null) {}
     /** Synthesizes [text] in [voice] as 24 kHz mono float PCM samples. */
     suspend fun synthesize(
         text: String,

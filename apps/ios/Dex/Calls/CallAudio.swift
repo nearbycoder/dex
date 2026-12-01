@@ -31,6 +31,8 @@ nonisolated final class CallAudio: @unchecked Sendable {
     let microphone = OSAllocatedUnfairLock<SFSpeechAudioBufferRecognitionRequest?>(initialState: nil)
     /// How loud the voice is right now, 0 to 1, measured as it plays.
     let loudness = OSAllocatedUnfairLock<Double>(initialState: 0)
+    /// How loud your microphone is right now, 0 to 1, measured from the live input tap.
+    let micLoudness = OSAllocatedUnfairLock<Double>(initialState: 0)
 
     init(listens: Bool) {
         self.listens = listens
@@ -69,10 +71,17 @@ nonisolated final class CallAudio: @unchecked Sendable {
             if listens {
                 let input = engine.inputNode
                 let microphone = microphone
+                let micLoudness = micLoudness
                 let format = input.outputFormat(forBus: 0)
                 guard format.sampleRate > 0, format.channelCount > 0 else { throw VoiceError("No microphone was found.") }
                 input.installTap(onBus: 0, bufferSize: 1024, format: format) { buffer, _ in
                     microphone.withLock { $0?.append(buffer) }
+                    if let samples = buffer.floatChannelData?[0], buffer.frameLength > 0 {
+                        var sum: Float = 0
+                        for index in 0..<Int(buffer.frameLength) { sum += samples[index] * samples[index] }
+                        let level = min(1, Double((sum / Float(buffer.frameLength)).squareRoot()) * 5)
+                        micLoudness.withLock { $0 = level }
+                    }
                 }
                 inputTapped = true
             }
@@ -118,6 +127,7 @@ nonisolated final class CallAudio: @unchecked Sendable {
         engine.stop()
         microphone.withLock { $0 = nil }
         loudness.withLock { $0 = 0 }
+        micLoudness.withLock { $0 = 0 }
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         // Back to the app's own category: a call's (voice chat) would otherwise stay for videos played after it.
         AppAudio.useDefault()
@@ -218,6 +228,8 @@ final class SpeechRecognizer: SpeechListening {
         finish()
     }
 
+    var level: Double { audio.micLoudness.withLock { $0 } }
+
     private func finish() {
         audio.microphone.withLock { request in
             request?.endAudio()
@@ -239,5 +251,77 @@ final class SpeechRecognizer: SpeechListening {
         await withCheckedContinuation { continuation in
             SFSpeechRecognizer.requestAuthorization { continuation.resume(returning: $0) }
         }
+    }
+}
+
+/// Fast on-device voice dictation straight into the chat composer: streams live words with real-time mic loudness.
+@MainActor
+@Observable
+final class ComposerDictation {
+    private(set) var active = false
+    private(set) var level: Double = 0
+    private(set) var error: String?
+
+    @ObservationIgnored private var audio: CallAudio?
+    @ObservationIgnored private var recognizer: SpeechRecognizer?
+    @ObservationIgnored private var meterTask: Task<Void, Never>?
+    @ObservationIgnored private var prefix = ""
+    @ObservationIgnored private var committed = ""
+    @ObservationIgnored private var interim = ""
+
+    func toggle(currentText: String, onText: @escaping @MainActor (String) -> Void) {
+        if active {
+            stop()
+            return
+        }
+        error = nil
+        prefix = currentText.trimmingCharacters(in: .whitespacesAndNewlines)
+        committed = ""
+        interim = ""
+        active = true
+        let callAudio = CallAudio(listens: true)
+        let rec = SpeechRecognizer(audio: callAudio)
+        audio = callAudio
+        recognizer = rec
+        rec.start { [weak self] event in
+            guard let self, self.active else { return }
+            switch event {
+            case .heard(let spoken, let isFinal):
+                if isFinal {
+                    self.committed = [self.committed, spoken].filter { !$0.isEmpty }.joined(separator: " ")
+                    self.interim = ""
+                } else {
+                    self.interim = spoken.trimmingCharacters(in: .whitespaces)
+                }
+                let combined = [self.prefix, self.committed, self.interim]
+                    .filter { !$0.isEmpty }
+                    .joined(separator: " ")
+                onText(combined)
+            case .ended:
+                if self.active {
+                    self.stop()
+                }
+            case .failed(let message):
+                self.error = message
+                self.stop()
+            }
+        }
+        meterTask = Task { [weak self] in
+            while let self, self.active, !Task.isCancelled {
+                self.level = callAudio.micLoudness.withLock { $0 }
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+        }
+    }
+
+    func stop() {
+        meterTask?.cancel()
+        meterTask = nil
+        recognizer?.stop()
+        recognizer = nil
+        audio?.stop()
+        audio = nil
+        active = false
+        level = 0
     }
 }

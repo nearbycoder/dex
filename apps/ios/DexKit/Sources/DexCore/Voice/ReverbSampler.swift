@@ -215,7 +215,20 @@ public enum ReverbSampler {
         let clip = Array(audio[0..<clipEnd])
         var trimmed = trimSilence(clip, sampleRate: sampleRate, threshold: silenceThreshold, keep: keep)
         limitPeak(&trimmed)
+        applySoftEdges(&trimmed, sampleRate: sampleRate)
         return trimmed
+    }
+
+    /// Applies a 6 ms cosine fade-in/fade-out so streamed chunks stitch smoothly with zero clicks.
+    public static func applySoftEdges(_ samples: inout [Float], sampleRate: Int = VoiceText.sampleRate) {
+        let fade = min(Int((0.006 * Double(sampleRate)).rounded()), samples.count / 4)
+        guard fade > 0 else { return }
+        let denom = Double(fade + 1)
+        for i in 0..<fade {
+            let gain = Float(0.5 * (1.0 - cos(.pi * Double(i + 1) / denom)))
+            samples[i] *= gain
+            samples[samples.count - 1 - i] *= gain
+        }
     }
 
     /// Trims leading and trailing silence in 10 ms windows, dropping isolated edge bursts <= 120 ms.

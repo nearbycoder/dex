@@ -13,7 +13,7 @@ import { AgentAvatar, CharacterAvatar } from "~/client/components/agent-avatar"
 import { SessionMenu, useNaming } from "~/client/components/session-menu"
 import { SpaceGlyph, SpaceIntro, SpacePanel, SpaceSelectContext, useSpaceOf } from "~/client/components/space-panel"
 import { VmPreview } from "~/client/components/vm-preview"
-import { canCall, startCall, VoiceCallPanel } from "~/client/components/voice-call"
+import { canCall, prewarmVoice, resolveTargetVoice, startCall, VoiceCallPanel } from "~/client/components/voice-call"
 import type { VoiceCall } from "~/client/voice/call"
 import { Bone, ChatSkeleton, VmFilesSkeleton } from "~/client/components/skeleton"
 import { type OpenUIHost, OpenUIHostContext } from "~/client/lib/openui-host"
@@ -140,9 +140,36 @@ function Chat() {
   const continueRun = useCallback(async () => {
     await stub.continueSession(sessionId)
   }, [stub, sessionId])
-  // A voice call with this chat's sidekick: what you say is sent marked as spoken, so they answer to be heard.
-  const [call, setCall] = useState<{ sessionId: string; call: VoiceCall } | null>(null)
-  const activeCall = call?.sessionId === sessionId ? call.call : null
+  // A voice call with this chat's sidekick, agent, or Dex: what you say is sent marked as spoken, so they answer to be heard.
+  const [call, setCall] = useState<{ sessionId: string; call: VoiceCall; voiceLabel: string } | null>(null)
+  const activeCall = call?.sessionId === sessionId ? call : null
+  const callTarget = useMemo(() => {
+    if (!session || earlier || coordinating) return null
+    return character
+      ? { kind: "character" as const, character }
+      : agent
+        ? { kind: "agent" as const, agent }
+        : { kind: "chat" as const, id: sessionId, name: session.title, voice: defaultVoice ?? null }
+  }, [session, earlier, coordinating, character, agent, sessionId, defaultVoice])
+  const targetVoice = useMemo(
+    () => (callTarget ? resolveTargetVoice(callTarget, customVoices ?? []) : null),
+    [callTarget, customVoices]
+  )
+  // Silently pre-warm WebGPU Reverb weights if already cached in OPFS so starting a call is near-instant.
+  useEffect(() => {
+    if (!targetVoice || !canCall()) return
+    prewarmVoice(targetVoice.voiceId, targetVoice.custom?.updatedAt)
+  }, [targetVoice?.voiceId, targetVoice?.custom?.updatedAt])
+  const beginVoiceCall = useCallback(() => {
+    if (!callTarget || !targetVoice || !connected || !canCall() || activeCall) return
+    setCall({
+      sessionId,
+      voiceLabel: targetVoice.label,
+      call: startCall(callTarget, (text) => stub.sendMessage(sessionId, text, undefined, { spoken: true }), customVoices ?? [], {
+        onInterrupt: () => void stub.abort(sessionId).catch(() => undefined)
+      })
+    })
+  }, [callTarget, targetVoice, connected, activeCall, sessionId, stub, customVoices])
   useEffect(() => {
     if (call && call.sessionId !== sessionId) {
       call.call.end()
@@ -368,21 +395,11 @@ function Chat() {
               </Link>
             )
           })()}
-          {session && !earlier && !coordinating && (
+          {callTarget && (
             <button
               type="button"
               disabled={!connected || !canCall() || Boolean(activeCall)}
-              onClick={() => {
-                const target = character
-                  ? { kind: "character" as const, character }
-                  : agent
-                    ? { kind: "agent" as const, agent }
-                    : { kind: "chat" as const, id: sessionId, name: session.title, voice: defaultVoice ?? null }
-                setCall({
-                  sessionId,
-                  call: startCall(target, (text) => stub.sendMessage(sessionId, text, undefined, { spoken: true }), customVoices ?? [])
-                })
-              }}
+              onClick={beginVoiceCall}
               title={canCall() ? `Call ${character?.name ?? agent?.name ?? "Dex"}` : "Calls need speech recognition and WebGPU: use Chrome, Edge, or Safari 26+."}
               aria-label={`Call ${character?.name ?? agent?.name ?? "Dex"}`}
               className="shrink-0 rounded-md p-1.5 text-zinc-500 hover:bg-zinc-900 hover:text-emerald-300 disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-zinc-500"
@@ -479,7 +496,17 @@ function Chat() {
         </OpenUIHostContext.Provider>
       </ChatSecretsContext.Provider>
 
-      {activeCall && <VoiceCallPanel call={activeCall} character={character} agent={agent} title={session?.title} transcript={transcript} onEnd={() => setCall(null)} />}
+      {activeCall && (
+        <VoiceCallPanel
+          call={activeCall.call}
+          character={character}
+          agent={agent}
+          title={session?.title}
+          voiceLabel={activeCall.voiceLabel}
+          transcript={transcript}
+          onEnd={() => setCall(null)}
+        />
+      )}
 
       <div className="mx-auto w-full max-w-3xl px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] md:px-4 md:pb-[max(1rem,env(safe-area-inset-bottom))]">
         {hasState && session && !modelProviderConnected && (
@@ -504,6 +531,9 @@ function Chat() {
           running={transcript.running}
           onSend={send}
           onStop={() => void stub.abort(sessionId)}
+          onVoiceCall={callTarget && canCall() ? beginVoiceCall : undefined}
+          voiceCallTitle={`Talk with ${character?.name ?? agent?.name ?? "Dex"}`}
+          voiceCallDisabled={!connected || Boolean(activeCall)}
           draft={draft}
           placeholder={
             transcript.running

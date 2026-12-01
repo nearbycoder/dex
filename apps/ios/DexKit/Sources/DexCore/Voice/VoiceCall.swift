@@ -12,6 +12,21 @@ public protocol SpeechListening: AnyObject {
     /// Each session's transcript starts empty.
     func start(_ events: @escaping @MainActor (ListeningEvent) -> Void)
     func stop()
+    /// Live microphone loudness (0...1) while listening, for visual acoustic feedback.
+    var level: Double { get }
+}
+
+public extension SpeechListening {
+    var level: Double { 0 }
+}
+
+/// One conversational turn shown in a live voice call's history strip.
+public struct CallTurn: Sendable, Identifiable, Equatable {
+    public enum Role: Sendable, Equatable { case user, assistant }
+    public let id: Int
+    public let role: Role
+    public var text: String
+    public init(id: Int, role: Role, text: String) { self.id = id; self.role = role; self.text = text }
 }
 
 public enum ListeningEvent: Sendable, Equatable {
@@ -80,6 +95,12 @@ public final class VoiceCall {
     /// The sentence they're saying.
     public private(set) var saying = ""
     public private(set) var muted = false
+    /// Hold-to-talk mode: press & hold to record, release to send immediately with 0ms silence delay.
+    public private(set) var pushToTalk = false
+    /// True while the user is actively holding to talk in push-to-talk mode.
+    public private(set) var holding = false
+    /// Recent back-and-forth conversation turns on this call.
+    public private(set) var turns: [CallTurn] = []
     /// The voice model's first download, 0 to 1, while it's under way.
     public private(set) var downloading: Double?
     public private(set) var error: String?
@@ -90,6 +111,9 @@ public final class VoiceCall {
     public var status: String {
         if let downloading { return "Getting their voice ready… \(Int((downloading * 100).rounded()))%" }
         if muted, !isOver { return "Muted" }
+        if pushToTalk, phase == .listening {
+            return holding ? "Listening — release to send" : "Hold mic to talk"
+        }
         return switch phase {
         case .starting: "Connecting…"
         case .listening: "Listening"
@@ -103,6 +127,7 @@ public final class VoiceCall {
     public let voiceUpdatedAt: Double?
     public let language: ReverbLanguage?
     @ObservationIgnored private let send: (String) async throws -> Void
+    @ObservationIgnored private let onInterrupt: (@Sendable () async -> Void)?
     @ObservationIgnored private let listener: SpeechListening
     @ObservationIgnored private let synthesizer: VoiceSynthesizing
     @ObservationIgnored private let player: VoicePlaying
@@ -119,6 +144,8 @@ public final class VoiceCall {
     @ObservationIgnored private var relistenTask: Task<Void, Never>?
     /// Bumped when they're cut off: work for an older reply is dropped.
     @ObservationIgnored private var generation = 0
+    @ObservationIgnored private var nextTurnId = 1
+    @ObservationIgnored private var activeAssistantTurnId: Int?
     @ObservationIgnored private var speech: Task<Void, Never>?
     /// Sentences of this reply waiting to be spoken (older generations' aren't counted).
     @ObservationIgnored private var pending = 0
@@ -136,12 +163,14 @@ public final class VoiceCall {
     /// `endOfTurn`: how long after your last words a pause counts as the end of what you're saying.
     public init(voice: Voice, voiceUpdatedAt: Double? = nil, language: ReverbLanguage? = nil,
                 listener: SpeechListening, synthesizer: VoiceSynthesizing, player: VoicePlaying,
-                endOfTurn: Duration = .milliseconds(650), relisten: Duration = .milliseconds(250),
+                endOfTurn: Duration = .milliseconds(550), relisten: Duration = .milliseconds(200),
                 now: @escaping () -> Date = Date.init,
+                onInterrupt: (@Sendable () async -> Void)? = nil,
                 send: @escaping (String) async throws -> Void) {
         self.voice = voice; self.voiceUpdatedAt = voiceUpdatedAt; self.language = language
         self.listener = listener; self.synthesizer = synthesizer; self.player = player
-        self.endOfTurn = endOfTurn; self.relisten = relisten; self.now = now; self.send = send
+        self.endOfTurn = endOfTurn; self.relisten = relisten; self.now = now
+        self.onInterrupt = onInterrupt; self.send = send
     }
 
     /// Starts the call: listening at once, and the voice model + voice reference get ready meanwhile on demand.
@@ -173,6 +202,7 @@ public final class VoiceCall {
             let before = replyKey == nil && !waitingForReply
             replyKey = reply.key
             stream = VoicePhraseStream()
+            activeAssistantTurnId = nil
             if before {
                 unsaid = reply.key
                 return
@@ -188,18 +218,84 @@ public final class VoiceCall {
     public func setMuted(_ muted: Bool) {
         guard !isOver else { return }
         self.muted = muted
-        if muted { stopListening() } else { listen() }
+        if muted {
+            holding = false
+            stopListening()
+        } else if !pushToTalk || holding {
+            listen()
+        }
+    }
+
+    /// Switches between continuous hands-free listening and hold-to-talk (release to send immediately at 0ms).
+    public func setPushToTalk(_ enabled: Bool) {
+        guard !isOver, pushToTalk != enabled else { return }
+        turnTimer?.cancel()
+        finalText = ""
+        interim = ""
+        heard = ""
+        pushToTalk = enabled
+        holding = false
+        if enabled {
+            stopListening()
+        } else if !muted {
+            listen()
+        }
+    }
+
+    /// Begins recording in hold-to-talk mode: silences any active reply and listens until `endHold()`.
+    public func beginHold() {
+        guard !isOver, !muted, pushToTalk, !holding else { return }
+        turnTimer?.cancel()
+        finalText = ""
+        interim = ""
+        heard = ""
+        cutOff(abortServer: true)
+        holding = true
+        setPhase(.listening)
+        listen()
+    }
+
+    /// Ends hold-to-talk: sends what was heard right away with zero silence timeout.
+    public func endHold() {
+        guard holding else { return }
+        holding = false
+        let text = "\(finalText) \(interim)".trimmingCharacters(in: .whitespaces)
+        if !text.isEmpty {
+            endTurn()
+        } else {
+            stopListening()
+        }
+    }
+
+    /// Flushes whatever you've said so far immediately without waiting for the silence timer.
+    public func sendNow() {
+        guard !isOver else { return }
+        let text = "\(finalText) \(interim)".trimmingCharacters(in: .whitespaces)
+        if !text.isEmpty { endTurn() }
+    }
+
+    /// Cuts off their current reply immediately (silences audio and aborts the in-flight server run).
+    public func interrupt() {
+        guard !isOver else { return }
+        cutOff(abortServer: true)
     }
 
     /// Stops everything.
     public func end() {
         guard !isOver else { return }
+        holding = false
         phase = .ended
         finish()
     }
 
     /// How loud they are right now, 0 to 1, for the face.
     public var level: Double { playing.isEmpty ? 0 : player.level }
+
+    /// How loud your microphone is right now, 0 to 1, for live voice activity feedback.
+    public var micLevel: Double {
+        guard !muted, !isOver, !pushToTalk || holding else { return 0 }
+        return listener.level
+    }
 
     private func setPhase(_ next: Phase) {
         guard !isOver else { return }
@@ -234,6 +330,7 @@ public final class VoiceCall {
 
     private func listen() {
         guard !listening, !muted, !isOver else { return }
+        if pushToTalk && !holding { return }
         listening = true
         session += 1
         let current = session
@@ -262,10 +359,11 @@ public final class VoiceCall {
             let heard = "\(finalText) \(interim)".trimmingCharacters(in: .whitespaces)
             guard !heard.isEmpty else { return }
             // You talking over them: they stop.
-            if speaking, VoiceText.words(heard).count >= 2 { cutOff() }
+            if !pushToTalk, speaking, VoiceText.words(heard).count >= 2 { cutOff(abortServer: true) }
             self.heard = heard
+            if pushToTalk { return }
             turnTimer?.cancel()
-            let delay = (isFinal && interim.isEmpty) ? min(endOfTurn, .milliseconds(450)) : endOfTurn
+            let delay = (isFinal && interim.isEmpty) ? min(endOfTurn, .milliseconds(320)) : endOfTurn
             turnTimer = Task { [weak self] in
                 try? await Task.sleep(for: delay)
                 guard !Task.isCancelled else { return }
@@ -275,13 +373,15 @@ public final class VoiceCall {
             // Recognition stops on its own now and then (after a silence, or a minute); keep it going for the whole call.
             listening = false
             session += 1
-            if !finalText.isEmpty || !interim.isEmpty { endTurn() }
-            let delay = relisten
-            relistenTask?.cancel()
-            relistenTask = Task { [weak self] in
-                try? await Task.sleep(for: delay)
-                guard !Task.isCancelled else { return }
-                self?.listen()
+            if !pushToTalk, !finalText.isEmpty || !interim.isEmpty { endTurn() }
+            if !pushToTalk || holding {
+                let delay = relisten
+                relistenTask?.cancel()
+                relistenTask = Task { [weak self] in
+                    try? await Task.sleep(for: delay)
+                    guard !Task.isCancelled else { return }
+                    self?.listen()
+                }
             }
         case .failed(let message):
             fail(message)
@@ -299,6 +399,20 @@ public final class VoiceCall {
         return Double(heard.filter { said.contains($0) }.count) / Double(heard.count) >= 0.6
     }
 
+    private func appendTurn(role: CallTurn.Role, text: String) {
+        let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !clean.isEmpty else { return }
+        if role == .assistant, let activeId = activeAssistantTurnId, let index = turns.firstIndex(where: { $0.id == activeId }) {
+            turns[index].text = "\(turns[index].text) \(clean)"
+            return
+        }
+        let id = nextTurnId
+        nextTurnId += 1
+        activeAssistantTurnId = role == .assistant ? id : nil
+        turns.append(CallTurn(id: id, role: role, text: clean))
+        if turns.count > 6 { turns.removeFirst(turns.count - 6) }
+    }
+
     /// You've stopped talking: what you said goes to them.
     private func endTurn() {
         turnTimer?.cancel()
@@ -309,13 +423,14 @@ public final class VoiceCall {
         // A new session, so recognition's transcript starts over (it would otherwise still hold these words).
         if listening {
             stopListening()
-            listen()
+            if !pushToTalk { listen() }
         }
-        cutOff()
+        cutOff(abortServer: false)
         waitingForReply = true
         replyDone = false
         heard = text
         saying = ""
+        appendTurn(role: .user, text: text)
         setPhase(downloading != nil ? .starting : .thinking)
         Task { [weak self, send] in
             do {
@@ -395,12 +510,19 @@ public final class VoiceCall {
         let wasIdle = playingOrder.isEmpty
         playing.insert(piece)
         playingOrder.append((id: piece, caption: caption))
-        if wasIdle { saying = caption }
+        if wasIdle {
+            saying = caption
+            appendTurn(role: .assistant, text: caption)
+        }
         player.play(samples) { [weak self] in
             guard let self, self.playing.remove(piece) != nil else { return }
+            let previousCaption = self.playingOrder.first?.caption
             self.playingOrder.removeAll { $0.id == piece }
             if let nextCaption = self.playingOrder.first?.caption {
                 self.saying = nextCaption
+                if nextCaption != previousCaption {
+                    self.appendTurn(role: .assistant, text: nextCaption)
+                }
             }
             self.settle()
         }
@@ -412,9 +534,10 @@ public final class VoiceCall {
         player.stop()
     }
 
-    /// You spoke over them: the rest of their reply goes unsaid.
-    private func cutOff() {
-        guard speaking else { return }
+    /// You spoke over them (or tapped Interrupt): the rest of their reply goes unsaid.
+    private func cutOff(abortServer: Bool = false) {
+        let active = speaking || waitingForReply || !replyDone
+        guard active else { return }
         generation += 1
         silence()
         pending = 0
@@ -422,8 +545,12 @@ public final class VoiceCall {
         speech = nil
         unsaid = replyKey
         replyDone = true
+        waitingForReply = false
         saying = ""
         setPhase(.listening)
+        if abortServer, let onInterrupt {
+            Task { await onInterrupt() }
+        }
     }
 
     /// Back to listening once they've said everything and the reply is over.

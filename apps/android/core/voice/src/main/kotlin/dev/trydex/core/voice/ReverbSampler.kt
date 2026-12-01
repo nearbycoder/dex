@@ -215,7 +215,20 @@ object ReverbSampler {
         val clip = audio.copyOfRange(0, clipEnd)
         val trimmed = trimSilence(clip, sampleRate = sampleRate, threshold = silenceThreshold, keep = keep)
         limitPeak(trimmed)
+        applySoftEdges(trimmed, sampleRate = sampleRate)
         return trimmed
+    }
+
+    /** Applies a 6 ms cosine fade-in/fade-out so streamed chunks stitch cleanly with zero clicks. */
+    fun applySoftEdges(samples: FloatArray, sampleRate: Int = Voices.SAMPLE_RATE) {
+        val fade = min((0.006 * sampleRate.toDouble()).toInt(), samples.size / 4)
+        if (fade <= 0) return
+        val denom = (fade + 1).toDouble()
+        for (i in 0 until fade) {
+            val gain = (0.5 * (1.0 - kotlin.math.cos(Math.PI * (i + 1).toDouble() / denom))).toFloat()
+            samples[i] *= gain
+            samples[samples.size - 1 - i] *= gain
+        }
     }
 
     /** Trims leading and trailing silence in 10 ms windows, dropping isolated edge bursts <= 120 ms. */

@@ -389,4 +389,58 @@ class VoiceCallTest {
         assertThat(again.stops).isEqualTo(1)
         assertThat(again.closed).isTrue()
     }
+
+    @Test fun pushToTalkSendNowAndInterruptAbortServer() = runTest {
+        val recognition = FakeRecognition()
+        val speech = FakeSpeech()
+        val player = FakePlayer()
+        val sent = mutableListOf<String>()
+        var interrupts = 0
+        val call = VoiceCall(
+            voice = Voice.F2,
+            send = { sent += it },
+            recognition = recognition,
+            speech = speech,
+            player = player,
+            scope = backgroundScope,
+            onInterrupt = { interrupts++ },
+        ) { testScheduler.currentTime }
+        call.start()
+        runCurrent()
+
+        // sendNow flushes immediately without waiting for END_OF_TURN_MS.
+        recognition.hear(RecognitionEvent.Level(0.6f))
+        assertThat(call.state.value.micLevel).isWithin(0.01f).of(0.6f)
+        recognition.hear(RecognitionEvent.Partial("quick check"))
+        assertThat(sent).isEmpty()
+        call.sendNow()
+        runCurrent()
+        assertThat(sent).containsExactly("quick check")
+        assertThat(call.state.value.turns.last().role).isEqualTo(CallTurn.Role.User)
+
+        // interrupt silences audio AND triggers onInterrupt to abort the server run.
+        call.reply(CallReply("r1", "Checking now. Here is more", done = false))
+        runCurrent()
+        assertThat(call.state.value.phase).isEqualTo(CallPhase.Speaking)
+        call.interrupt()
+        runCurrent()
+        assertThat(call.state.value.phase).isEqualTo(CallPhase.Listening)
+        assertThat(player.stops).isEqualTo(1)
+        assertThat(interrupts).isEqualTo(1)
+
+        // Push-to-talk holds until release, then sends at 0ms.
+        call.setPushToTalk(true)
+        assertThat(call.state.value.pushToTalk).isTrue()
+        call.beginHold()
+        assertThat(call.state.value.holding).isTrue()
+        recognition.hear(RecognitionEvent.Partial("send on release"))
+        advanceTimeBy(VoiceCall.END_OF_TURN_MS + 1000)
+        runCurrent()
+        assertThat(sent).containsExactly("quick check")
+        call.endHold()
+        runCurrent()
+        assertThat(call.state.value.holding).isFalse()
+        assertThat(sent).containsExactly("quick check", "send on release").inOrder()
+        call.end()
+    }
 }

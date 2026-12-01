@@ -12,6 +12,9 @@ struct Composer<Accessory: View>: View {
     var disabled = false
     let onSend: (String, [ChatAttachment]) async throws -> Void
     var onStop: (() async throws -> Void)? = nil
+    /// Starts a live voice call right from the composer when the text box is empty.
+    var onVoiceCall: (() -> Void)? = nil
+    var voiceCallLabel: String = "Start Voice Call"
     /// Sends without leaving (a new chat: start it, and start another).
     var onSendAndStay: ((String, [ChatAttachment]) async throws -> Void)? = nil
     /// Shown above the text, inside the box (the new chat's agent and project).
@@ -22,6 +25,7 @@ struct Composer<Accessory: View>: View {
     /// A file is being dragged over the box.
     @State private var dropping = false
     @State private var skills = SkillMenuModel()
+    @State private var dictation = ComposerDictation()
 
     var body: some View {
         let empty = model.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -38,6 +42,13 @@ struct Composer<Accessory: View>: View {
                 }
                 VStack(alignment: .leading, spacing: 0) {
                     if let header { header.padding(.horizontal, 12).padding(.top, 12) }
+                    if let dictationError = dictation.error {
+                        Text(dictationError)
+                            .font(.caption)
+                            .foregroundStyle(.red)
+                            .padding(.horizontal, 16)
+                            .padding(.top, 10)
+                    }
                     AttachmentChips(model: model)
                     TextField(placeholder, text: $model.text, axis: .vertical)
                         .lineLimit(1...8)
@@ -55,6 +66,26 @@ struct Composer<Accessory: View>: View {
                             .fixedSize()
                         ComposerChips { accessory }
                             .tint(.primary)
+                        if !LaunchOptions.current.mock {
+                            Button {
+                                dictation.toggle(currentText: model.text) { updated in
+                                    model.text = updated
+                                }
+                            } label: {
+                                Image(systemName: dictation.active ? "stop.fill" : "mic.fill")
+                                    .font(.footnote.weight(.bold))
+                                    .frame(width: 20, height: 20)
+                                    .scaleEffect(dictation.active ? 1 + dictation.level * 0.18 : 1)
+                            }
+                            .buttonStyle(.glass)
+                            .buttonBorderShape(.circle)
+                            .tint(dictation.active ? .red : .primary)
+                            .fixedSize()
+                            .disabled(disabled)
+                            .accessibilityLabel(dictation.active ? "Stop Recording" : "Dictate Message")
+                            .accessibilityIdentifier("composer.dictate")
+                            .sensoryFeedback(.selection, trigger: dictation.active)
+                        }
                         if running, let onStop {
                             Button {
                                 client.perform { try await onStop() }
@@ -68,24 +99,39 @@ struct Composer<Accessory: View>: View {
                             .accessibilityLabel("Stop")
                             .accessibilityIdentifier("composer.stop")
                         }
-                        Button { send() } label: {
-                            Image(systemName: "arrow.up").font(.body.weight(.bold)).frame(width: 20, height: 20)
-                        }
-                        .prominentButton()
-                        .buttonBorderShape(.circle)
-                        .fixedSize()
-                        .disabled(!canSend)
-                        .keyboardShortcut(.return, modifiers: .command)
-                        .contextMenu {
-                            if onSendAndStay != nil {
-                                Button { send(stay: true) } label: { Label("Send and Start Another", systemImage: "plus.bubble") }
-                                    .accessibilityIdentifier("composer.sendAndStay")
+                        if let onVoiceCall, !canSend, !dictation.active {
+                            Button {
+                                dictation.stop()
+                                onVoiceCall()
+                            } label: {
+                                Image(systemName: "waveform").font(.body.weight(.bold)).frame(width: 20, height: 20)
                             }
+                            .prominentButton()
+                            .buttonBorderShape(.circle)
+                            .fixedSize()
+                            .disabled(disabled)
+                            .accessibilityLabel(voiceCallLabel)
+                            .accessibilityIdentifier("composer.call")
+                        } else {
+                            Button { send() } label: {
+                                Image(systemName: "arrow.up").font(.body.weight(.bold)).frame(width: 20, height: 20)
+                            }
+                            .prominentButton()
+                            .buttonBorderShape(.circle)
+                            .fixedSize()
+                            .disabled(!canSend)
+                            .keyboardShortcut(.return, modifiers: .command)
+                            .contextMenu {
+                                if onSendAndStay != nil {
+                                    Button { send(stay: true) } label: { Label("Send and Start Another", systemImage: "plus.bubble") }
+                                        .accessibilityIdentifier("composer.sendAndStay")
+                                }
+                            }
+                            .accessibilityAction(named: "Send and Start Another") { if onSendAndStay != nil { send(stay: true) } }
+                            .accessibilityLabel(running ? "Queue follow-up" : "Send")
+                            .accessibilityIdentifier("composer.send")
+                            .sensoryFeedback(.impact(weight: .light), trigger: sent)
                         }
-                        .accessibilityAction(named: "Send and Start Another") { if onSendAndStay != nil { send(stay: true) } }
-                        .accessibilityLabel(running ? "Queue follow-up" : "Send")
-                        .accessibilityIdentifier("composer.send")
-                        .sensoryFeedback(.impact(weight: .light), trigger: sent)
                     }
                     .padding(.horizontal, 10)
                     .padding(.bottom, 10)
@@ -112,6 +158,7 @@ struct Composer<Accessory: View>: View {
         .onChange(of: model.text, initial: true) { _, text in skills.update(text: text, skills: client.state?.skills ?? [], client: client) }
         .onChange(of: client.state?.skills) { _, list in skills.update(text: model.text, skills: list ?? [], client: client) }
         .onChange(of: model.focusRequest) { focused = true }
+        .onDisappear { dictation.stop() }
     }
 
     private func handle(_ press: KeyPress) -> KeyPress.Result {
@@ -133,6 +180,7 @@ struct Composer<Accessory: View>: View {
     }
 
     private func send(stay: Bool = false) {
+        dictation.stop()
         let message = model.text.trimmingCharacters(in: .whitespacesAndNewlines)
         let drafts = model.attachments
         let ready = model.readyAttachments

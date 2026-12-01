@@ -718,6 +718,50 @@ func until(_ condition: @MainActor () -> Bool, sourceLocation: SourceLocation = 
         #expect(CallReply.latest(finished, running: false)?.done == true)
         #expect(CallReply.latest(finished, running: true)?.done == false)
     }
+
+    @Test func pushToTalkSendNowAndInterruptAbortServer() async throws {
+        let listener = MockListener()
+        let player = MockPlayer(speed: 0)
+        let synthesizer = MockSynthesizer(delay: .milliseconds(5))
+        let sent = Sent()
+        let interrupts = Counter()
+        let call = VoiceCall(
+            voice: .enFemaleNarrator,
+            listener: listener,
+            synthesizer: synthesizer,
+            player: player,
+            endOfTurn: .seconds(5),
+            relisten: .milliseconds(10),
+            onInterrupt: { _ = interrupts.next() }
+        ) { text in sent.texts.append(text) }
+        await call.start()
+
+        // sendNow flushes immediately without waiting 5s for endOfTurn.
+        listener.hear("quick check")
+        #expect(sent.texts.isEmpty)
+        call.sendNow()
+        try await until { sent.texts == ["quick check"] }
+        #expect(call.turns.last?.role == .user && call.turns.last?.text == "quick check")
+
+        // interrupt silences audio AND triggers onInterrupt to abort the server run.
+        call.reply(CallReply(key: "1", text: "Checking now. Here is more", done: false))
+        try await until { player.waiting == 1 }
+        call.interrupt()
+        #expect(call.phase == .listening && player.stops == 1 && call.saying.isEmpty)
+        try await until { interrupts.count == 1 }
+
+        // Push-to-talk holds until release, then sends at 0ms.
+        call.setPushToTalk(true)
+        #expect(call.pushToTalk && !listener.isListening)
+        call.beginHold()
+        #expect(call.holding && listener.isListening)
+        listener.hear("send on release")
+        #expect(sent.texts == ["quick check"])
+        call.endHold()
+        #expect(!call.holding)
+        try await until { sent.texts == ["quick check", "send on release"] }
+        call.end()
+    }
 }
 
 /// Opt-in real ExecuTorch end-to-end smoke test (set `DEX_VOICE_SMOKE_DIR` to a folder containing the downloaded

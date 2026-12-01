@@ -1,8 +1,11 @@
 package dev.trydex.android.ui.chat
 
+import android.Manifest
+import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -44,6 +47,8 @@ import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.AttachFile
+import androidx.compose.material.icons.rounded.GraphicEq
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material3.CircularProgressIndicator
@@ -61,10 +66,12 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -90,6 +97,7 @@ import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
@@ -109,6 +117,8 @@ import dev.trydex.core.model.DirectorySkill
 import dev.trydex.core.model.Format
 import dev.trydex.core.model.SkillInfo
 import dev.trydex.core.model.Skills
+import dev.trydex.core.voice.Recognition
+import dev.trydex.core.voice.RecognitionEvent
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -125,6 +135,9 @@ fun Composer(
     onSend: (text: String, attachments: List<ChatAttachment>) -> Unit,
     modifier: Modifier = Modifier,
     onStop: (() -> Unit)? = null,
+    /** Starts a live voice call right from the composer when the text box is empty. */
+    onVoiceCall: (() -> Unit)? = null,
+    voiceCallLabel: String = "Start voice call",
     running: Boolean = false,
     enabled: Boolean = true,
     placeholder: String = "Ask Dex to do anything…",
@@ -135,6 +148,8 @@ fun Composer(
     header: (@Composable () -> Unit)? = null,
     toolbar: @Composable RowScope.() -> Unit = {},
 ) {
+    val app = LocalApp.current
+    val context = LocalContext.current
     val focus = remember { FocusRequester() }
     val haptics = haptics()
     var menuClosed by rememberSaveable { mutableStateOf(false) }
@@ -149,6 +164,62 @@ fun Composer(
         }
     }
     LaunchedEffect(Unit) { if (autoFocus) runCatching { focus.requestFocus() } }
+
+    // Quick on-device voice dictation straight into the composer.
+    var dictating by remember { mutableStateOf(false) }
+    var dictationLevel by remember { mutableFloatStateOf(0f) }
+    var dictationError by remember { mutableStateOf<String?>(null) }
+    var activeRecognizer by remember { mutableStateOf<Recognition?>(null) }
+
+    fun stopDictation() {
+        activeRecognizer?.cancel()
+        activeRecognizer?.close()
+        activeRecognizer = null
+        dictating = false
+        dictationLevel = 0f
+    }
+
+    fun startDictation() {
+        if (dictating || !enabled) return
+        val voiceDevices = app.graph.voice
+        val unavailable = voiceDevices.unavailable()
+        if (unavailable != null) {
+            dictationError = unavailable
+            return
+        }
+        dictationError = null
+        val prefix = state.text.toString().trim()
+        var committed = ""
+        val rec = voiceDevices.recognition()
+        activeRecognizer = rec
+        dictating = true
+        rec.start { event ->
+            if (activeRecognizer !== rec) return@start
+            when (event) {
+                is RecognitionEvent.Partial -> {
+                    val combined = listOf(prefix, committed, event.text.trim()).filter { it.isNotEmpty() }.joinToString(" ")
+                    state.setTextAndPlaceCursorAtEnd(combined)
+                }
+                is RecognitionEvent.Final -> {
+                    committed = listOf(committed, event.text.trim()).filter { it.isNotEmpty() }.joinToString(" ")
+                    val combined = listOf(prefix, committed).filter { it.isNotEmpty() }.joinToString(" ")
+                    state.setTextAndPlaceCursorAtEnd(combined)
+                }
+                is RecognitionEvent.Level -> dictationLevel = event.level
+                RecognitionEvent.Ended -> stopDictation()
+                is RecognitionEvent.Failed -> {
+                    dictationError = event.message
+                    stopDictation()
+                }
+            }
+        }
+    }
+
+    val micPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) startDictation() else dictationError = "Allow microphone access to dictate."
+    }
+    DisposableEffect(Unit) { onDispose { stopDictation() } }
+
     // Waits for uploads, and for files that couldn't be attached to be removed, so nothing goes missing unnoticed.
     val canSend by remember(enabled) {
         derivedStateOf {
@@ -160,6 +231,7 @@ fun Composer(
     var attachMenu by remember { mutableStateOf(false) }
 
     fun submit() {
+        stopDictation()
         val value = state.text.toString().trim()
         if (!canSend) return
         haptics.confirm()
@@ -185,6 +257,14 @@ fun Composer(
         ) {
             Column(Modifier.padding(top = 4.dp, bottom = 8.dp)) {
                 if (header != null) Box(Modifier.padding(start = 12.dp, end = 12.dp, top = 8.dp)) { header() }
+                dictationError?.let { msg ->
+                    Text(
+                        msg,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
+                    )
+                }
                 AttachmentChips(attachments)
                 BasicTextField(
                     state = state,
@@ -272,19 +352,64 @@ fun Composer(
                             content = toolbar,
                         )
                     }
+                    if (app.graph.voice.unavailable() == null) {
+                        IconButton(
+                            onClick = {
+                                haptics.tap()
+                                if (dictating) {
+                                    stopDictation()
+                                } else if (ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) {
+                                    startDictation()
+                                } else {
+                                    micPermission.launch(Manifest.permission.RECORD_AUDIO)
+                                }
+                            },
+                            enabled = enabled,
+                            modifier = Modifier
+                                .padding(start = 4.dp)
+                                .graphicsLayer {
+                                    val scale = if (dictating) 1f + dictationLevel * 0.16f else 1f
+                                    scaleX = scale
+                                    scaleY = scale
+                                }
+                                .testTag("composer-dictate"),
+                        ) {
+                            Icon(
+                                if (dictating) Icons.Rounded.Stop else Icons.Rounded.Mic,
+                                contentDescription = if (dictating) "Stop recording" else "Dictate message",
+                                tint = if (dictating) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
                     if (running && onStop != null) {
                         FilledTonalIconButton(onClick = { haptics.tap(); onStop() }, modifier = Modifier.padding(start = 6.dp).testTag("stop")) {
                             Icon(Icons.Rounded.Stop, contentDescription = "Stop")
                         }
                     }
-                    FilledIconButton(
-                        onClick = ::submit,
-                        enabled = canSend,
-                        shape = CircleShape,
-                        colors = IconButtonDefaults.filledIconButtonColors(),
-                        modifier = Modifier.padding(start = 6.dp).testTag("send"),
-                    ) {
-                        Icon(Icons.Rounded.ArrowUpward, contentDescription = if (running) "Queue follow-up" else "Send")
+                    if (onVoiceCall != null && !canSend && !dictating) {
+                        FilledIconButton(
+                            onClick = {
+                                haptics.tap()
+                                stopDictation()
+                                onVoiceCall()
+                            },
+                            enabled = enabled,
+                            shape = CircleShape,
+                            colors = IconButtonDefaults.filledIconButtonColors(),
+                            modifier = Modifier.padding(start = 6.dp).testTag("composer-call"),
+                        ) {
+                            Icon(Icons.Rounded.GraphicEq, contentDescription = voiceCallLabel)
+                        }
+                    } else {
+                        FilledIconButton(
+                            onClick = ::submit,
+                            enabled = canSend,
+                            shape = CircleShape,
+                            colors = IconButtonDefaults.filledIconButtonColors(),
+                            modifier = Modifier.padding(start = 6.dp).testTag("send"),
+                        ) {
+                            Icon(Icons.Rounded.ArrowUpward, contentDescription = if (running) "Queue follow-up" else "Send")
+                        }
                     }
                 }
             }

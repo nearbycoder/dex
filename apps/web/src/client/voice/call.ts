@@ -1,4 +1,5 @@
 import { finished, phraseStream, type ReverbLanguage, sentences, type Voice, VOICE_SAMPLE_RATE } from "~/shared/voice"
+import { decodeAudioClip, startMicRecorder } from "./audio"
 import type { ReverbReply, ReverbRequest } from "./reverb.worker"
 import type { WhisperReply, WhisperRequest, WhisperTask } from "./whisper.worker"
 
@@ -10,13 +11,25 @@ import type { WhisperReply, WhisperRequest, WhisperTask } from "./whisper.worker
  */
 export type CallPhase = "starting" | "listening" | "thinking" | "speaking" | "ended" | "failed"
 
+export interface CallTurn {
+  readonly id: number
+  readonly role: "user" | "assistant"
+  readonly text: string
+}
+
 export interface CallSnapshot {
   readonly phase: CallPhase
   /** What you're saying now (recognition's running guess), or just said. */
   readonly heard: string
-  /** The sentence they're saying. */
+  /** The phrase they're saying. */
   readonly saying: string
   readonly muted: boolean
+  /** Hold-to-talk mode: hold button (or Space) to talk and release to send with zero silence wait. */
+  readonly pushToTalk: boolean
+  /** True while the user is actively holding to record in push-to-talk mode. */
+  readonly holding: boolean
+  /** Recent back-and-forth conversation turns on this call. */
+  readonly turns: ReadonlyArray<CallTurn>
   /** The voice model's on-demand download, 0 to 1, while it's under way. */
   readonly downloading: number | null
   readonly error: string | null
@@ -67,15 +80,41 @@ export const canCall = () => Boolean(recognitionClass()) && typeof Worker !== "u
 /** Whether this browser can run Reverb-TTS voice synthesis / cloning (WebGPU + Worker). */
 export const canUseReverb = () => typeof Worker !== "undefined" && typeof AudioContext !== "undefined" && hasWebGpu()
 
+/** Whether this browser can record/dictate voice messages in the chat composer. */
+export const canDictate = () =>
+  Boolean(recognitionClass()) || (typeof navigator !== "undefined" && Boolean(navigator.mediaDevices?.getUserMedia) && typeof MediaRecorder !== "undefined")
+
 /** How long after your last words a pause counts as the end of what you're saying. */
-const END_OF_TURN_MS = 650
-const FINAL_END_OF_TURN_MS = 450
+const END_OF_TURN_MS = 550
+const FINAL_END_OF_TURN_MS = 320
 const words = (text: string) => text.toLowerCase().match(/[\p{L}\p{N}']+/gu) ?? []
+
+/** Natural short breath gap (seconds) placed between distinct streamed phrases. */
+function interPhraseGap(text: string): number {
+  const trimmed = text.replace(/[\s"'”’»)\]}]+$/, "")
+  switch (trimmed[trimmed.length - 1]) {
+    case "?":
+      return 0.18
+    case ".":
+    case "!":
+      return 0.14
+    case ";":
+    case ":":
+      return 0.12
+    case ",":
+    case "—":
+    case "–":
+      return 0.06
+    default:
+      return 0.08
+  }
+}
 
 // ── Shared Reverb Web Worker ──────────────────────────────────────────────────
 
 let reverbWorker: Worker | undefined
 let reverbTtsReady: Promise<void> | undefined
+let nextWorkerGeneration = 1
 const reverbListeners = new Set<(reply: ReverbReply) => void>()
 
 const ensureReverbWorker = () => {
@@ -96,6 +135,29 @@ const ensureReverbWorker = () => {
     reverbWorker = next
   }
   return reverbWorker
+}
+
+/**
+ * Silently pre-warms Reverb-TTS on WebGPU ONLY if weights are already cached in OPFS (zero unrequested download).
+ * Calling this when a user opens a sidekick or chat makes starting a voice call near-instant.
+ */
+export function prewarmVoice(voiceId?: string, voiceUpdatedAt?: number) {
+  if (!canUseReverb()) return
+  const worker = ensureReverbWorker()
+  if (reverbTtsReady) {
+    if (voiceId) worker.postMessage({ type: "load-tts", voiceId, voiceUpdatedAt } satisfies ReverbRequest)
+    return
+  }
+  const listener = (reply: ReverbReply) => {
+    if (reply.type === "ready") {
+      reverbListeners.delete(listener)
+      reverbTtsReady ??= Promise.resolve()
+    } else if (reply.type === "error" && reply.id === undefined) {
+      reverbListeners.delete(listener)
+    }
+  }
+  reverbListeners.add(listener)
+  worker.postMessage({ type: "prewarm-if-cached", voiceId, voiceUpdatedAt } satisfies ReverbRequest)
 }
 
 /** Shared Reverb TTS worker, loaded lazily on demand and kept warm between calls. */
@@ -234,10 +296,23 @@ export function cloneVoiceWithReverb(
 // ── Live Voice Call ───────────────────────────────────────────────────────────
 
 export class VoiceCall {
-  private snapshot: CallSnapshot = { phase: "starting", heard: "", saying: "", muted: false, downloading: null, error: null }
+  private snapshot: CallSnapshot = {
+    phase: "starting",
+    heard: "",
+    saying: "",
+    muted: false,
+    pushToTalk: false,
+    holding: false,
+    turns: [],
+    downloading: null,
+    error: null
+  }
   private readonly audio = new AudioContext({ sampleRate: VOICE_SAMPLE_RATE })
   private readonly output: AnalyserNode
   private readonly levelBuffer = new Uint8Array(512)
+  private micAnalyser: AnalyserNode | null = null
+  private micStream: MediaStream | null = null
+  private readonly micBuffer = new Uint8Array(256)
   private readonly playing = new Set<AudioBufferSourceNode>()
   private playAt = 0
   private recognition: Recognition | null = null
@@ -246,6 +321,9 @@ export class VoiceCall {
   private turnTimer: ReturnType<typeof setTimeout> | undefined
   /** Bumped when they're cut off: work for an older reply is dropped. */
   private generation = 0
+  private workerGeneration = nextWorkerGeneration++
+  private nextTurnId = 1
+  private activeAssistantTurnId: number | null = null
   private readonly captionTimers = new Set<ReturnType<typeof setTimeout>>()
   private speech = Promise.resolve()
   private pending = 0
@@ -266,6 +344,7 @@ export class VoiceCall {
       readonly voiceUpdatedAt?: number
       readonly language?: ReverbLanguage
       readonly send: (text: string) => Promise<void>
+      readonly onInterrupt?: () => void
     }
   ) {
     this.output = this.audio.createAnalyser()
@@ -290,6 +369,7 @@ export class VoiceCall {
   /** Starts the call. Call it from a tap or click: browsers allow sound and the microphone only then. */
   async start() {
     void this.audio.resume()
+    void this.startMicMeter()
     this.listen()
     try {
       const { ready } = speechWorker(
@@ -300,6 +380,7 @@ export class VoiceCall {
       if (this.isOver()) return
       // A reply may have started speaking while the voice downloaded.
       this.update({ downloading: null, phase: this.speaking() ? "speaking" : this.waitingForReply ? "thinking" : "listening" })
+      this.playCue("ready")
     } catch (error) {
       this.fail(error instanceof Error ? error.message : String(error))
     }
@@ -315,6 +396,7 @@ export class VoiceCall {
     if (reply.key !== this.replyKey) {
       this.replyKey = reply.key
       this.stream = phraseStream()
+      this.activeAssistantTurnId = null
       if (first) {
         this.unsaid = reply.key
         return
@@ -332,25 +414,81 @@ export class VoiceCall {
       clearTimeout(this.turnTimer)
       this.finalText = ""
       this.interim = ""
-      this.update({ muted: true, heard: "" })
+      this.update({ muted: true, holding: false, heard: "" })
       const recognition = this.recognition
       this.recognition = null
       recognition?.abort()
     } else {
       this.update({ muted: false })
+      if (!this.snapshot.pushToTalk || this.snapshot.holding) this.listen()
+    }
+  }
+
+  /** Switches between hands-free (automatic turn detection) and hold-to-talk (release to send instantly at 0ms). */
+  setPushToTalk(enabled: boolean) {
+    if (this.isOver() || this.snapshot.pushToTalk === enabled) return
+    clearTimeout(this.turnTimer)
+    this.finalText = ""
+    this.interim = ""
+    this.update({ pushToTalk: enabled, holding: false, heard: "" })
+    if (enabled) {
+      const recognition = this.recognition
+      this.recognition = null
+      recognition?.abort()
+    } else if (!this.snapshot.muted) {
       this.listen()
     }
   }
 
+  /** Starts holding to talk (in push-to-talk mode): cuts off any playing reply and listens until release. */
+  beginHold() {
+    if (this.isOver() || this.snapshot.muted || !this.snapshot.pushToTalk || this.snapshot.holding) return
+    clearTimeout(this.turnTimer)
+    this.finalText = ""
+    this.interim = ""
+    this.cutOff(true)
+    this.update({ holding: true, heard: "", saying: "", phase: "listening" })
+    this.listen()
+  }
+
+  /** Releases hold-to-talk: sends what was heard right away with zero silence timeout. */
+  endHold() {
+    if (!this.snapshot.holding) return
+    this.update({ holding: false })
+    const text = `${this.finalText} ${this.interim}`.trim()
+    if (text) {
+      this.endTurn()
+    } else {
+      const recognition = this.recognition
+      this.recognition = null
+      recognition?.abort()
+    }
+  }
+
+  /** Flushes whatever you've said so far immediately without waiting for the silence timer. */
+  sendNow() {
+    if (this.isOver()) return
+    const text = `${this.finalText} ${this.interim}`.trim()
+    if (text) this.endTurn()
+  }
+
+  /** Cuts off the agent's current reply immediately (silences audio, cancels pending TTS chunks, and aborts the server run). */
+  interrupt() {
+    if (this.isOver()) return
+    this.cutOff(true)
+  }
+
   /** Stops everything. */
   end() {
-    this.update({ phase: "ended" })
+    this.update({ phase: "ended", holding: false })
     this.generation++
+    this.cancelWorkerSpeech()
     clearTimeout(this.turnTimer)
     this.silence()
     const recognition = this.recognition
     this.recognition = null
     recognition?.abort()
+    this.stopMicMeter()
     void this.audio.close().catch(() => undefined)
   }
 
@@ -361,6 +499,95 @@ export class VoiceCall {
     let sum = 0
     for (const value of this.levelBuffer) sum += ((value - 128) / 128) ** 2
     return Math.min(1, Math.sqrt(sum / this.levelBuffer.length) * 4)
+  }
+
+  /** How loud your microphone is right now, 0 to 1, for live acoustic feedback. */
+  micLevel() {
+    if (!this.micAnalyser || this.snapshot.muted || this.isOver()) return 0
+    if (this.snapshot.pushToTalk && !this.snapshot.holding) return 0
+    this.micAnalyser.getByteTimeDomainData(this.micBuffer)
+    let sum = 0
+    for (const value of this.micBuffer) sum += ((value - 128) / 128) ** 2
+    return Math.min(1, Math.sqrt(sum / this.micBuffer.length) * 5)
+  }
+
+  private async startMicMeter() {
+    if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia || this.isOver()) return
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } })
+      if (this.isOver()) {
+        for (const t of stream.getTracks()) t.stop()
+        return
+      }
+      this.micStream = stream
+      const source = this.audio.createMediaStreamSource(stream)
+      const analyser = this.audio.createAnalyser()
+      analyser.fftSize = 256
+      source.connect(analyser)
+      this.micAnalyser = analyser
+    } catch {
+      // Optional meter: speech recognition continues normally even without a separate stream.
+    }
+  }
+
+  private stopMicMeter() {
+    this.micAnalyser = null
+    if (this.micStream) {
+      for (const t of this.micStream.getTracks()) t.stop()
+      this.micStream = null
+    }
+  }
+
+  /** Plays a gentle, ultra-short synthesized acoustic cue (tactile feedback for send / ready). */
+  private playCue(kind: "send" | "ready") {
+    if (this.isOver() || this.audio.state === "closed") return
+    try {
+      const now = this.audio.currentTime
+      const osc = this.audio.createOscillator()
+      const gain = this.audio.createGain()
+      osc.type = "sine"
+      if (kind === "send") {
+        osc.frequency.setValueAtTime(520, now)
+        osc.frequency.exponentialRampToValueAtTime(660, now + 0.04)
+      } else {
+        osc.frequency.setValueAtTime(440, now)
+        osc.frequency.exponentialRampToValueAtTime(587, now + 0.05)
+      }
+      gain.gain.setValueAtTime(0.0001, now)
+      gain.gain.linearRampToValueAtTime(0.055, now + 0.008)
+      gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.065)
+      osc.connect(gain)
+      gain.connect(this.audio.destination)
+      osc.start(now)
+      osc.stop(now + 0.07)
+    } catch {
+      // Ignore if AudioContext is suspended.
+    }
+  }
+
+  private cancelWorkerSpeech() {
+    const stale = this.workerGeneration
+    this.workerGeneration = nextWorkerGeneration++
+    if (reverbWorker) {
+      reverbWorker.postMessage({ type: "cancel", generation: stale } satisfies ReverbRequest)
+    }
+  }
+
+  private appendTurn(role: "user" | "assistant", text: string) {
+    const clean = text.trim()
+    if (!clean) return
+    if (role === "assistant" && this.activeAssistantTurnId !== null) {
+      const turns = this.snapshot.turns.map((turn) =>
+        turn.id === this.activeAssistantTurnId ? { ...turn, text: `${turn.text} ${clean}`.trim() } : turn
+      )
+      this.update({ turns })
+      return
+    }
+    const id = this.nextTurnId++
+    if (role === "assistant") this.activeAssistantTurnId = id
+    else this.activeAssistantTurnId = null
+    const turns = [...this.snapshot.turns, { id, role, text: clean }].slice(-6)
+    this.update({ turns })
   }
 
   private update(patch: Partial<CallSnapshot>) {
@@ -378,6 +605,7 @@ export class VoiceCall {
 
   private listen() {
     if (this.recognition || this.snapshot.muted || this.isOver()) return
+    if (this.snapshot.pushToTalk && !this.snapshot.holding) return
     const Recognition = recognitionClass()
     if (!Recognition) return this.fail("This browser can't do speech recognition. Calls work in Chrome, Edge, and Safari.")
     const recognition = new Recognition()
@@ -399,8 +627,9 @@ export class VoiceCall {
       this.interim = this.isEcho(interim) ? "" : interim.trim()
       const heard = `${this.finalText} ${this.interim}`.trim()
       if (!heard) return
-      if (this.speaking() && words(heard).length >= 2) this.cutOff()
+      if (!this.snapshot.pushToTalk && this.speaking() && words(heard).length >= 2) this.cutOff(true)
       this.update({ heard })
+      if (this.snapshot.pushToTalk) return
       clearTimeout(this.turnTimer)
       this.turnTimer = setTimeout(() => this.endTurn(), gotFinal && !this.interim ? FINAL_END_OF_TURN_MS : END_OF_TURN_MS)
     }
@@ -411,8 +640,8 @@ export class VoiceCall {
     recognition.onend = () => {
       if (this.recognition !== recognition) return
       this.recognition = null
-      if (this.finalText || this.interim) this.endTurn()
-      setTimeout(() => this.listen(), 250)
+      if (!this.snapshot.pushToTalk && (this.finalText || this.interim)) this.endTurn()
+      if (!this.snapshot.pushToTalk || this.snapshot.holding) setTimeout(() => this.listen(), 200)
     }
     this.recognition = recognition
     try {
@@ -443,10 +672,12 @@ export class VoiceCall {
     const recognition = this.recognition
     this.recognition = null
     recognition?.abort()
-    setTimeout(() => this.listen(), 250)
-    this.cutOff()
+    if (!this.snapshot.pushToTalk) setTimeout(() => this.listen(), 200)
+    this.cutOff(false)
     this.waitingForReply = true
     this.replyDone = false
+    this.appendTurn("user", text)
+    this.playCue("send")
     this.update({ heard: text, saying: "", phase: this.snapshot.downloading !== null ? "starting" : "thinking" })
     this.options.send(text).catch((error: unknown) => {
       this.waitingForReply = false
@@ -465,6 +696,7 @@ export class VoiceCall {
     const cleaned = finished(text.trim())
     if (!cleaned) return
     const generation = this.generation
+    const workerGen = this.workerGeneration
     this.pending++
     this.update({ phase: "speaking" })
     this.speech = this.speech
@@ -476,7 +708,7 @@ export class VoiceCall {
         await ready
         if (generation !== this.generation) return
         if (this.snapshot.downloading !== null) this.update({ downloading: null })
-        await this.speakSentence(cleaned, generation)
+        await this.speakSentence(cleaned, generation, workerGen)
       })
       .catch((error: unknown) => {
         if (generation === this.generation) this.update({ error: error instanceof Error ? error.message : String(error) })
@@ -487,11 +719,12 @@ export class VoiceCall {
       })
   }
 
-  private speakSentence(text: string, generation: number) {
+  private speakSentence(text: string, generation: number, workerGen: number) {
     const worker = ensureReverbWorker()
     const id = nextRequest++
     return new Promise<void>((resolve) => {
       let captionScheduled = false
+      let firstChunk = true
       const listener = (reply: ReverbReply) => {
         if (reply.type === "error" && reply.id === undefined) {
           reverbListeners.delete(listener)
@@ -502,12 +735,17 @@ export class VoiceCall {
         if (!("id" in reply) || reply.id !== id) return
         if (reply.type === "audio" && generation === this.generation) {
           if (!captionScheduled) this.recentlySaid.push({ words: words(text), at: Date.now() })
-          const delay = this.play(reply.samples)
+          const gap = firstChunk ? interPhraseGap(text) : 0
+          firstChunk = false
+          const delay = this.play(reply.samples, gap)
           if (!captionScheduled) {
             captionScheduled = true
             const timer = setTimeout(() => {
               this.captionTimers.delete(timer)
-              if (generation === this.generation) this.update({ saying: text })
+              if (generation === this.generation) {
+                this.appendTurn("assistant", text)
+                this.update({ saying: text })
+              }
             }, delay)
             this.captionTimers.add(timer)
           }
@@ -522,6 +760,7 @@ export class VoiceCall {
       worker.postMessage({
         type: "speak",
         id,
+        generation: workerGen,
         text,
         voiceId: this.options.voice,
         voiceUpdatedAt: this.options.voiceUpdatedAt,
@@ -530,8 +769,8 @@ export class VoiceCall {
     })
   }
 
-  /** Plays a piece right where the one before it ends, so sentences run on without gaps. */
-  private play(samples: Float32Array): number {
+  /** Plays a piece right where the one before it ends, with an optional subtle inter-phrase breath gap. */
+  private play(samples: Float32Array, trailingGapSeconds = 0): number {
     if (!samples.length || this.isOver()) return 0
     const buffer = this.audio.createBuffer(1, samples.length, VOICE_SAMPLE_RATE)
     buffer.getChannelData(0).set(samples)
@@ -542,9 +781,9 @@ export class VoiceCall {
       this.playing.delete(source)
       this.settle()
     }
-    const when = Math.max(this.playAt, this.audio.currentTime + 0.02)
+    const when = Math.max(this.playAt, this.audio.currentTime + 0.015)
     source.start(when)
-    this.playAt = when + buffer.duration
+    this.playAt = when + buffer.duration + trailingGapSeconds
     this.playing.add(source)
     return Math.max(0, (when - this.audio.currentTime) * 1000)
   }
@@ -562,14 +801,18 @@ export class VoiceCall {
     this.playAt = 0
   }
 
-  /** You spoke over them: the rest of their reply goes unsaid. */
-  private cutOff() {
-    if (!this.speaking()) return
+  /** You spoke over them (or tapped Interrupt): silence playback, cancel worker synthesis, and optionally abort the server run. */
+  private cutOff(abortServer = false) {
+    const active = this.speaking() || this.waitingForReply || !this.replyDone
+    if (!active) return
     this.generation++
+    this.cancelWorkerSpeech()
     this.silence()
     this.unsaid = this.replyKey
     this.replyDone = true
+    this.waitingForReply = false
     this.update({ saying: "", phase: "listening" })
+    if (abortServer) this.options.onInterrupt?.()
   }
 
   /** Back to listening once they've said everything and the reply is over. */
@@ -581,6 +824,143 @@ export class VoiceCall {
       return
     }
     if (this.snapshot.phase !== "listening" && this.snapshot.phase !== "starting") this.update({ phase: "listening", saying: "" })
+  }
+}
+
+/**
+ * Fast voice dictation for the chat composer:
+ * - Uses live Web Speech API when available (instant streaming transcript into the composer).
+ * - Automatically falls back to recording + on-device Whisper transcription in browsers without Web Speech.
+ */
+export function startComposerDictation(callbacks: {
+  readonly onTranscript: (text: string, isFinal: boolean) => void
+  readonly onStatus?: (status: "recording" | "transcribing") => void
+  readonly onError?: (message: string) => void
+  readonly onEnd?: () => void
+}): { stop(): Promise<string>; cancel(): void } {
+  const Recognition = recognitionClass()
+  if (Recognition) {
+    const recognition = new Recognition()
+    recognition.lang = "en-US"
+    recognition.continuous = true
+    recognition.interimResults = true
+    let committed = ""
+    let interim = ""
+    let stopped = false
+    let settled = false
+    let resolveStop: ((text: string) => void) | null = null
+    const finish = () => {
+      if (settled) return
+      settled = true
+      const full = `${committed} ${interim}`.trim()
+      resolveStop?.(full)
+      resolveStop = null
+      callbacks.onEnd?.()
+    }
+    recognition.onresult = (event) => {
+      let nextInterim = ""
+      for (let i = event.resultIndex; i < event.results.length; i++) {
+        const result = event.results[i]!
+        const piece = result[0]?.transcript ?? ""
+        if (result.isFinal) committed = `${committed} ${piece}`.trim()
+        else nextInterim += piece
+      }
+      interim = nextInterim.trim()
+      const combined = `${committed} ${interim}`.trim()
+      callbacks.onTranscript(combined, !interim)
+    }
+    recognition.onerror = (event) => {
+      if (event.error === "not-allowed" || event.error === "service-not-allowed") {
+        callbacks.onError?.("Allow microphone access in your browser to dictate.")
+      } else if (event.error !== "aborted" && event.error !== "no-speech") {
+        callbacks.onError?.("Speech recognition stopped.")
+      }
+      finish()
+    }
+    recognition.onend = () => {
+      if (!stopped) {
+        try {
+          recognition.start()
+          return
+        } catch {
+          // Fall through to finish
+        }
+      }
+      finish()
+    }
+    callbacks.onStatus?.("recording")
+    try {
+      recognition.start()
+    } catch {
+      callbacks.onError?.("Couldn't start microphone dictation.")
+      finish()
+    }
+    return {
+      stop: () =>
+        new Promise<string>((resolve) => {
+          stopped = true
+          if (settled) return resolve(`${committed} ${interim}`.trim())
+          resolveStop = resolve
+          try {
+            recognition.stop()
+          } catch {
+            finish()
+          }
+          setTimeout(finish, 350)
+        }),
+      cancel: () => {
+        stopped = true
+        try {
+          recognition.abort()
+        } catch {}
+        finish()
+      }
+    }
+  }
+
+  // Fallback: record audio clip and transcribe on-device with Whisper.
+  let activeRecorder: Awaited<ReturnType<typeof startMicRecorder>> | null = null
+  let cancelled = false
+  callbacks.onStatus?.("recording")
+  const ready = startMicRecorder(20)
+    .then((rec) => {
+      if (cancelled) {
+        rec.cancel()
+        return null
+      }
+      activeRecorder = rec
+      return rec
+    })
+    .catch((err: unknown) => {
+      callbacks.onError?.(err instanceof Error ? err.message : "Microphone unavailable.")
+      callbacks.onEnd?.()
+      return null
+    })
+
+  return {
+    stop: async () => {
+      const rec = activeRecorder ?? (await ready)
+      if (!rec || cancelled) return ""
+      try {
+        callbacks.onStatus?.("transcribing")
+        const blob = await rec.stop()
+        const decoded = await decodeAudioClip(blob)
+        const result = await transcribeWithWhisper(decoded.samples16k, { language: "auto", task: "transcribe" })
+        const text = result.text.trim()
+        if (text) callbacks.onTranscript(text, true)
+        callbacks.onEnd?.()
+        return text
+      } catch (err) {
+        callbacks.onError?.(err instanceof Error ? err.message : "Couldn't transcribe audio.")
+        callbacks.onEnd?.()
+        return ""
+      }
+    },
+    cancel: () => {
+      cancelled = true
+      activeRecorder?.cancel()
+      callbacks.onEnd?.()
+    }
   }
 }
 

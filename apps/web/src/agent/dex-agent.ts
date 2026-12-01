@@ -207,12 +207,12 @@ const characterPreamble = (character: CharacterProfile) => {
 
 const MEMORY_FILE = `${WORKSPACE_ROOT}/MEMORY.md`
 
-const VOICE_CALL_PROMPT = `You're on a live voice call with the user: their messages are what they said (transcribed by speech recognition, so expect missing punctuation and misheard words; go with the likely meaning), and your reply is read aloud to them, phrase by phrase, by Reverb-TTS (a natural on-device voice model supporting English, German, Spanish, French, Italian, Polish, and Portuguese).
-- Talk the way you would on the phone: short turns, one to three sentences unless they ask for more, then let them talk. Ask one question at a time.
-- Lead with a short, natural opening sentence right away so the user hears you immediately, then continue if needed.
-- Plain spoken sentences only: no Markdown, lists, headings, tables, code, links, emoji, or render_ui (none of it can be heard).
-- End every sentence with a full stop, question mark, or exclamation mark.
-- You still have full access to your tools and the entire Dex platform (including messaging other sidekicks via app_message_sidekick). Before something that takes a while, say in a few words what you're doing. Anything long (code, a document, a page) goes into a file or a message they can read after the call; tell them briefly where it is.`
+const VOICE_CALL_PROMPT = `You're on a live voice call with the user. Their messages are transcribed live from their microphone (expect occasional missing punctuation or misheard words — respond to what they clearly meant), and your reply is streamed aloud phrase-by-phrase by Reverb-TTS (a natural on-device voice model supporting English, German, Spanish, French, Italian, Polish, and Portuguese).
+- Sound genuinely human on the phone: warm, direct, natural rhythm, contractions ("I'm", "that's", "let's"), and real conversational back-and-forth. Keep turns short (1 to 3 sentences by default) unless they ask for a longer explanation, and ask at most one question at a time.
+- Start immediately with a brief, natural opening reaction or direct answer (4 to 10 words) ending with clean punctuation so the user hears your voice within a second, then follow with the rest if needed.
+- Plain spoken prose ONLY: never use Markdown, bullets, numbered lists, headings, tables, code blocks, raw URLs, file paths, emoji, stage directions like *laughs* or *pauses*, or render_ui — none of those work when read aloud.
+- Speak numbers, currencies, times, and abbreviations cleanly the way a person says them out loud, and end every sentence with a period, question mark, or exclamation mark.
+- You keep full access to all your tools and the entire Dex platform (including talking to other sidekicks via app_message_sidekick). Before calling any tool that takes more than a moment, say a quick 3 to 6 word spoken heads-up first (like "Sure, let me check that." or "On it, asking Nova now.") so there's never dead silence. Put anything long (code, reports, pages) in a file or follow-up message and briefly tell them where to find it.`
 
 /** Push senders for the apps, from this deployment's secrets (see native-push.ts); a bad secret leaves that one off. */
 const nativeSenders = (env: Record<string, string | undefined>) => {
@@ -1934,8 +1934,15 @@ export class DexAgent extends Agent<Env, DexState> {
     // Sending something picks a stopped chat back up: this message goes now, and the queue after it.
     const held = this.messageQueue.held(sessionId)
     this.messageQueue.release(sessionId)
-    // A busy chat (or one with messages already waiting) queues it, where it can still be edited or reordered.
-    if (!held && ((await this.isBusy(sessionId)) || this.messageQueue.list(sessionId).length > 0)) {
+    // On a live voice call, speaking again while an older reply is still generating means the user barged in /
+    // interrupted: cancel the stale in-flight run & queue immediately so the new spoken turn answers with zero stall.
+    if (isVoiceCall && ((await this.isBusy(sessionId)) || this.messageQueue.list(sessionId).length > 0)) {
+      for (const queued of this.messageQueue.list(sessionId)) this.messageQueue.remove(sessionId, queued.id)
+      this.publishQueue(sessionId)
+      await this.stopHelpers(sessionId)
+      await this.harness.session(sessionId).abort().catch(() => false)
+    } else if (!held && ((await this.isBusy(sessionId)) || this.messageQueue.list(sessionId).length > 0)) {
+      // A busy typed chat (or one with messages already waiting) queues it, where it can still be edited or reordered.
       this.messageQueue.add(sessionId, content, files)
       this.publishQueue(sessionId)
       await this.ensureQueueCheck()

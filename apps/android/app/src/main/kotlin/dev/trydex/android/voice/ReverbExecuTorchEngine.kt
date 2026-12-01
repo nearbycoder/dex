@@ -64,6 +64,14 @@ class ReverbExecuTorchEngine(
         resolveReference(session, voice, updatedAt)
     }
 
+    override suspend fun warmIfCached(voice: Voice, updatedAt: Long?) {
+        if (!PRIMARY_TTS_BUNDLE.all { DexVoice.hasCached(dir, it) }) return
+        runCatching {
+            load()
+            warmVoice(voice, updatedAt)
+        }
+    }
+
     override suspend fun load(onProgress: (Float) -> Unit) {
         if (runner != null) return
         loadMutex.withLock {

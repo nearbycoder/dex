@@ -1,8 +1,9 @@
-import { ArrowUp, LoaderCircle, Paperclip, Square, X } from "lucide-react"
+import { ArrowUp, AudioLines, LoaderCircle, Mic, Paperclip, Square, X } from "lucide-react"
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react"
 import { type DraftAttachment, uploadAttachment } from "~/client/lib/attachments"
 import { ATTACHMENT_LIMITS, type ChatAttachment } from "~/shared/attachments"
 import { FileIcon } from "~/client/components/file-icon"
+import { canDictate, startComposerDictation } from "~/client/voice/call"
 import { MentionMenu, type MentionMenuHandle } from "./mention-menu"
 import { SkillMenu, type SkillMenuHandle } from "./skill-menu"
 
@@ -121,6 +122,10 @@ function AttachmentChip({ draft, onRemove }: { draft: DraftAttachment; onRemove:
 export function Composer(props: {
   onSend: (text: string, attachments: ChatAttachment[]) => void | Promise<void>
   onStop?: () => void
+  /** Starts a live voice call from the composer (one tap when text is empty). */
+  onVoiceCall?: () => void
+  voiceCallTitle?: string
+  voiceCallDisabled?: boolean
   running?: boolean
   disabled?: boolean
   placeholder?: string
@@ -143,11 +148,49 @@ export function Composer(props: {
   const picker = useRef<HTMLInputElement>(null)
   const { drafts, add, remove, clear, skipped } = useDraftAttachments()
   const [dragging, setDragging] = useState(false)
+  const [dictating, setDictating] = useState<"idle" | "recording" | "transcribing">("idle")
+  const [dictationError, setDictationError] = useState<string | null>(null)
+  const dictationRef = useRef<{ stop(): Promise<string>; cancel(): void } | null>(null)
+  const dictationPrefixRef = useRef("")
+  const [supportsDictation, setSupportsDictation] = useState(false)
+  useEffect(() => {
+    setSupportsDictation(canDictate())
+    return () => {
+      dictationRef.current?.cancel()
+      dictationRef.current = null
+    }
+  }, [])
+
+  const toggleDictation = () => {
+    if (dictating === "recording") {
+      void dictationRef.current?.stop()
+      return
+    }
+    if (dictating === "transcribing" || props.disabled) return
+    setDictationError(null)
+    const existing = (ref.current?.value ?? text).trim()
+    dictationPrefixRef.current = existing
+    const session = startComposerDictation({
+      onStatus: (status) => setDictating(status),
+      onTranscript: (spoken) => {
+        const prefix = dictationPrefixRef.current
+        const combined = prefix ? `${prefix} ${spoken}`.trim() : spoken
+        replaceText(combined)
+      },
+      onError: (message) => setDictationError(message),
+      onEnd: () => {
+        if (dictationRef.current === session) dictationRef.current = null
+        setDictating("idle")
+      }
+    })
+    dictationRef.current = session
+  }
+
   const uploading = drafts.some((draft) => draft.status === "uploading")
   const failed = drafts.filter((draft) => draft.status === "error")
   const ready = drafts.flatMap((draft) => (draft.status === "ready" && draft.attachment ? [draft.attachment] : []))
   // Waits for uploads, and for files that couldn't be attached to be removed, so nothing goes missing unnoticed.
-  const canSend = Boolean(text.trim() || ready.length) && !uploading && failed.length === 0 && !props.disabled
+  const canSend = Boolean(text.trim() || ready.length) && !uploading && failed.length === 0 && !props.disabled && dictating !== "transcribing"
   /** When the message box last lost focus: a tap on Send can take it (iOS haptics), and typing should go on. */
   const blurredAt = useRef(0)
   // `/` at the start opens the skill lookup, until a space ends the name or Escape closes it.
@@ -187,6 +230,12 @@ export function Composer(props: {
   }, [text])
 
   const submit = () => {
+    // If the user taps Send while recording, end dictation cleanly and send what's in the box right away.
+    if (dictationRef.current) {
+      dictationRef.current.cancel()
+      dictationRef.current = null
+      setDictating("idle")
+    }
     // The box itself, in case dictation hasn't reported its last words yet.
     const value = (ref.current?.value ?? text).trim()
     if (!(value || ready.length) || uploading || failed.length > 0 || props.disabled) return
@@ -257,6 +306,7 @@ export function Composer(props: {
           {failed.length > 0 && <p className="text-xs text-red-400">{failed[0]!.error}{failed.length > 1 ? ` (and ${failed.length - 1} more)` : ""}</p>}
         </div>
       )}
+      {dictationError && <p className="px-4 pt-2 text-xs text-red-400">{dictationError}</p>}
       <textarea
         ref={ref}
         rows={1}
@@ -316,6 +366,23 @@ export function Composer(props: {
         />
         <div className="min-w-0 flex-1">{props.toolbar}</div>
         <div className="flex shrink-0 items-center gap-1.5">
+          {supportsDictation && (
+            <button
+              type="button"
+              onClick={toggleDictation}
+              disabled={props.disabled || dictating === "transcribing"}
+              aria-pressed={dictating === "recording"}
+              aria-label={dictating === "recording" ? "Stop recording" : dictating === "transcribing" ? "Transcribing…" : "Record voice message"}
+              title={dictating === "recording" ? "Stop recording" : dictating === "transcribing" ? "Transcribing…" : "Dictate message"}
+              className={`flex size-8 items-center justify-center rounded-full transition-colors disabled:opacity-40 ${
+                dictating === "recording"
+                  ? "animate-pulse bg-red-600 text-white hover:bg-red-500"
+                  : "text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+              }`}
+            >
+              {dictating === "transcribing" ? <LoaderCircle className="size-4 animate-spin" /> : dictating === "recording" ? <Square className="size-3 fill-current" /> : <Mic className="size-4" />}
+            </button>
+          )}
           {props.running && props.onStop && (
             <button
               type="button"
@@ -326,15 +393,28 @@ export function Composer(props: {
               <Square className="size-3.5 fill-current" />
             </button>
           )}
-          <button
-            type="button"
-            onClick={submit}
-            disabled={!canSend}
-            title={props.running ? "Queue follow-up" : "Send"}
-            className="flex size-8 items-center justify-center rounded-full bg-emerald-600 text-white hover:bg-emerald-500 disabled:bg-zinc-800 disabled:text-zinc-500"
-          >
-            <ArrowUp className="size-4" />
-          </button>
+          {props.onVoiceCall && !canSend && dictating === "idle" ? (
+            <button
+              type="button"
+              onClick={props.onVoiceCall}
+              disabled={props.disabled || props.voiceCallDisabled}
+              aria-label={props.voiceCallTitle ?? "Start voice call"}
+              title={props.voiceCallTitle ?? "Start voice call"}
+              className="flex size-8 items-center justify-center rounded-full bg-emerald-600 text-white hover:bg-emerald-500 disabled:bg-zinc-800 disabled:text-zinc-500"
+            >
+              <AudioLines className="size-4" />
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={submit}
+              disabled={!canSend}
+              title={props.running ? "Queue follow-up" : "Send"}
+              className="flex size-8 items-center justify-center rounded-full bg-emerald-600 text-white hover:bg-emerald-500 disabled:bg-zinc-800 disabled:text-zinc-500"
+            >
+              <ArrowUp className="size-4" />
+            </button>
+          )}
         </div>
       </div>
     </div>

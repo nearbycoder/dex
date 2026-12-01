@@ -58,18 +58,43 @@ struct ChatView: View {
         }
     }
 
+    private func resolvedCallTarget(session: SessionMeta?, character: CharacterProfile?, space: SpaceProfile?) -> CallTarget? {
+        guard space == nil else { return nil }
+        if let character {
+            guard character.sessionId == sessionId else { return nil }
+            return .character(character, state: client.state)
+        }
+        guard let session else { return nil }
+        if let agent = client.state?.agent(session.agentId) {
+            return .agent(agent, state: client.state)
+        }
+        return .chat(session, state: client.state)
+    }
+
+    private func startVoiceCall(feed: ChatFeed, target: CallTarget) {
+        guard activeCall == nil else { return }
+        activeCall = (Calls.start(target: target, feed: feed, client: client), target)
+    }
+
     @ViewBuilder
     private func content(_ feed: ChatFeed) -> some View {
         let session = client.state?.session(sessionId)
         let character = client.state?.character(session?.characterId)
         let space = client.state?.coordinated(by: sessionId)
         let threadSpace = space == nil ? client.state?.space(session?.spaceId) : nil
+        let callTarget = resolvedCallTarget(session: session, character: character, space: space)
         if client.state != nil, session == nil {
             EmptyStateView(title: "Chat Not Found", symbol: "bubble.left.and.exclamationmark.bubble.right", message: "This chat no longer exists.")
         } else {
             TranscriptView(feed: feed, composer: composer, speaker: character, space: space, send: { text in sendNow(text, feed: feed) })
                 .environment(\.chatFeed, feed)
                 .environment(\.markdownMedia, ChatMediaView.resolver(server: client.server))
+                // Silently pre-warm Reverb TTS weights if already downloaded on device so tapping Call is instant.
+                .task(id: callTarget?.voice.rawValue) {
+                    if let callTarget {
+                        Calls.prewarmIfCached(target: callTarget, client: client)
+                    }
+                }
                 // iPhone (no list beside the chat): the other chats that are working or have a reply, a tap away. A bar,
                 // so the transcript fades under it as under the navigation bar.
                 .safeAreaBar(edge: .top, spacing: 0) {
@@ -83,7 +108,15 @@ struct ChatView: View {
                     }
                 }
                 .safeAreaInset(edge: .bottom, spacing: 0) {
-                    ChatComposerArea(feed: feed, session: session, character: character, space: space, composer: composer) { text, attachments in
+                    ChatComposerArea(
+                        feed: feed,
+                        session: session,
+                        character: character,
+                        space: space,
+                        composer: composer,
+                        onVoiceCall: callTarget.map { target in { startVoiceCall(feed: feed, target: target) } },
+                        voiceCallLabel: callTarget.map { "Talk with \($0.name)" } ?? "Start Voice Call"
+                    ) { text, attachments in
                         try await send(text, attachments: attachments, feed: feed)
                     }
                 }
@@ -102,19 +135,8 @@ struct ChatView: View {
                 }
                 .toolbar {
                     ChatToolbar(feed: feed, session: session, character: character, space: space) {
-                        guard activeCall == nil else { return }
-                        if let character {
-                            // Their current conversation only (an earlier one is history).
-                            guard character.sessionId == sessionId else { return }
-                            let target = CallTarget.character(character, state: client.state)
-                            activeCall = (Calls.start(target: target, feed: feed, client: client), target)
-                        } else if let session {
-                            let target: CallTarget = if let agent = client.state?.agent(session.agentId) {
-                                .agent(agent, state: client.state)
-                            } else {
-                                .chat(session, state: client.state)
-                            }
-                            activeCall = (Calls.start(target: target, feed: feed, client: client), target)
+                        if let callTarget {
+                            startVoiceCall(feed: feed, target: callTarget)
                         }
                     }
                 }
@@ -515,6 +537,8 @@ struct ChatComposerArea: View {
     var character: CharacterProfile? = nil
     var space: SpaceProfile? = nil
     let composer: ComposerModel
+    var onVoiceCall: (() -> Void)? = nil
+    var voiceCallLabel: String = "Start Voice Call"
     let send: (String, [ChatAttachment]) async throws -> Void
 
     var body: some View {
@@ -550,7 +574,9 @@ struct ChatComposerArea: View {
                 running: feed.transcript.running,
                 disabled: !client.isConnected,
                 onSend: send,
-                onStop: { try await feed.abort() }
+                onStop: { try await feed.abort() },
+                onVoiceCall: onVoiceCall,
+                voiceCallLabel: voiceCallLabel
             ) {
                 if let session {
                     ModelPickerButton(model: session.model, thinking: session.thinking) { model, thinking in
