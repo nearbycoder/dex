@@ -51,14 +51,24 @@ class VoiceCall(
     private var listening = false
     /** Bumped when a recognition session is dropped: its late events are ignored. */
     private var session = 0
+    /** The current session has heard something (so a turn that ends while it runs starts a fresh one). */
+    private var sessionHeard = false
     private var finalText = ""
     private var interim = ""
+    /** Your words so far, and when they last changed: a turn ends a pause after that. */
+    private var lastWords: List<String> = emptyList()
+    private var lastWordsAt = 0L
     private var turnTimer: Job? = null
     /** Bumped when they're cut off: work for an older reply is dropped. */
     private var generation = 0
     private var nextTurnId = 1
     private var activeAssistantTurnId: Int? = null
     private var pending = 0
+    /** A short phrase waiting a moment to be read with the next one, so it isn't read alone. */
+    private var held = ""
+    private var heldTimer: Job? = null
+    /** The phrase queued last: the next one starts the pause its end calls for after it. */
+    private var lastPhrase = ""
     private var speaker: Job? = null
     private var batches = Channel<Batch>(Channel.UNLIMITED)
     private var stream = VoicePhraseStream()
@@ -69,7 +79,8 @@ class VoiceCall(
     /** What they said in the last while, so the microphone hearing the speaker isn't taken for you. */
     private val recentlySaid = ArrayDeque<Said>()
 
-    private class Batch(val text: String, val generation: Int)
+    /** A phrase to read; [gap]: the pause before it, after the phrase before. */
+    private class Batch(val text: String, val generation: Int, val gap: Double)
     private class Said(val words: List<String>, val at: Long)
 
     init {
@@ -87,7 +98,13 @@ class VoiceCall(
                 speech.load { fraction -> update { copy(downloading = fraction) } }
                 warm.join()
                 if (over) return@launch
-                update { copy(downloading = null, phase = if (speaking()) CallPhase.Speaking else if (waitingForReply) CallPhase.Thinking else CallPhase.Listening) }
+                // A reply already playing keeps speaking; one being read waits as thinking.
+                val phase = when {
+                    player.busy -> CallPhase.Speaking
+                    speaking() || waitingForReply || !replyDone -> CallPhase.Thinking
+                    else -> CallPhase.Listening
+                }
+                update { copy(downloading = null, phase = phase) }
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
@@ -106,15 +123,18 @@ class VoiceCall(
             replyKey = reply.key
             stream = VoicePhraseStream()
             activeAssistantTurnId = null
+            // A short phrase the last message ended on is still theirs to say, before this one.
+            flushHeld()
             if (before) {
                 unsaid = reply.key
                 return
             }
         }
         replyDone = reply.done
-        val sentences = if (reply.done) stream.take(reply.text) + stream.rest(reply.text) else stream.take(reply.text)
-        if (sentences.isNotEmpty() || reply.done) waitingForReply = false
-        for (sentence in sentences) say(sentence)
+        val phrases = if (reply.done) stream.take(reply.text) + stream.rest(reply.text) else stream.take(reply.text)
+        if (phrases.isNotEmpty() || reply.done) waitingForReply = false
+        for (phrase in phrases) queue(phrase)
+        if (reply.done) flushHeld()
         settle()
     }
 
@@ -130,6 +150,7 @@ class VoiceCall(
         turnTimer?.cancel()
         finalText = ""
         interim = ""
+        lastWords = emptyList()
         update { copy(pushToTalk = enabled, holding = false, heard = "", micLevel = 0f) }
         if (enabled) stopListening() else if (!snapshot.value.muted) listen()
     }
@@ -141,6 +162,7 @@ class VoiceCall(
         turnTimer?.cancel()
         finalText = ""
         interim = ""
+        lastWords = emptyList()
         cutOff(abortServer = true)
         update { copy(holding = true, heard = "", saying = "", phase = CallPhase.Listening) }
         listen()
@@ -150,15 +172,13 @@ class VoiceCall(
     fun endHold() {
         if (!snapshot.value.holding) return
         update { copy(holding = false, micLevel = 0f) }
-        val text = "$finalText $interim".trim()
-        if (text.isNotEmpty()) endTurn() else stopListening()
+        if (heardSoFar().isNotEmpty()) endTurn() else stopListening()
     }
 
     /** Flushes whatever you've said so far immediately without waiting for the silence timer. */
     fun sendNow() {
         if (over) return
-        val text = "$finalText $interim".trim()
-        if (text.isNotEmpty()) endTurn()
+        if (heardSoFar().isNotEmpty()) endTurn()
     }
 
     /** Cuts off their current reply immediately (silences audio and aborts the in-flight server run). */
@@ -186,6 +206,7 @@ class VoiceCall(
         snapshot.update { it.copy(phase = if (error != null) CallPhase.Failed else CallPhase.Ended, error = error ?: it.error, downloading = null) }
         generation++
         turnTimer?.cancel()
+        dropHeld()
         silence()
         stopListening()
         recognition.close()
@@ -200,6 +221,7 @@ class VoiceCall(
         if (snapshot.value.pushToTalk && !snapshot.value.holding) return
         val id = ++session
         listening = true
+        sessionHeard = false
         recognition.start { event -> if (id == session) heard(event) }
     }
 
@@ -211,28 +233,38 @@ class VoiceCall(
         recognition.cancel()
     }
 
+    private fun heardSoFar() = "$finalText $interim".trim()
+
     private fun heard(event: RecognitionEvent) {
         when (event) {
             is RecognitionEvent.Partial -> {
+                if (event.text.isNotBlank()) sessionHeard = true
                 interim = if (isEcho(event.text)) "" else event.text.trim()
-                hearing(isFinal = false)
+                hearing()
             }
             is RecognitionEvent.Final -> {
+                if (event.text.isNotBlank()) sessionHeard = true
                 if (!isEcho(event.text)) finalText = "$finalText ${event.text}".trim()
                 interim = ""
-                hearing(isFinal = true)
+                hearing()
             }
             is RecognitionEvent.Level -> {
                 val active = !snapshot.value.muted && (!snapshot.value.pushToTalk || snapshot.value.holding)
                 if (active && !over) update { copy(micLevel = event.level.coerceIn(0f, 1f)) }
             }
-            // Recognition stops after each utterance (and after a silence); it's started again for the whole call.
+            // Recognition stops after each utterance (and after a silence), maybe mid-thought: it's started again for the
+            // whole call, what it heard stays part of your turn, and the next session's words follow on. The pause timer
+            // decides when you're done, not the recognizer.
             RecognitionEvent.Ended -> {
                 session++
                 listening = false
                 update { copy(micLevel = 0f) }
-                if (!snapshot.value.pushToTalk && (finalText.isNotEmpty() || interim.isNotEmpty())) endTurn()
+                if (interim.isNotEmpty()) {
+                    finalText = heardSoFar()
+                    interim = ""
+                }
                 if (!snapshot.value.pushToTalk || snapshot.value.holding) relisten()
+                armTurnTimer()
             }
             is RecognitionEvent.Failed -> fail(event.message)
         }
@@ -245,22 +277,31 @@ class VoiceCall(
         }
     }
 
-    private fun hearing(isFinal: Boolean) {
-        val heard = "$finalText $interim".trim()
+    private fun hearing() {
+        val heard = heardSoFar()
         if (heard.isEmpty()) return
+        val words = Voices.words(heard)
+        if (words != lastWords) {
+            lastWords = words
+            lastWordsAt = clock()
+        }
         // You talking over them: they stop.
-        if (!snapshot.value.pushToTalk && speaking() && Voices.words(heard).size >= 2) cutOff(abortServer = true)
+        if (!snapshot.value.pushToTalk && speaking() && words.size >= 2) cutOff(abortServer = true)
         update { copy(heard = heard) }
-        if (snapshot.value.pushToTalk) return
+        armTurnTimer()
+    }
+
+    /**
+     * Sends what you've said once you've paused long enough after your last new words: [END_OF_TURN_MS], or
+     * [TRAILING_END_OF_TURN_MS] when they trail off mid-thought ("and", "the", "um"). Hold-to-talk sends on release.
+     */
+    private fun armTurnTimer() {
         turnTimer?.cancel()
-        val waitMs = if (isFinal && interim.isEmpty()) FINAL_END_OF_TURN_MS else END_OF_TURN_MS
+        val heard = heardSoFar()
+        if (heard.isEmpty() || snapshot.value.pushToTalk || over) return
+        val wait = (lastWordsAt + Voices.endOfTurnDelay(heard) - clock()).coerceAtLeast(0L)
         turnTimer = work.launch {
-            delay(waitMs)
-            // What's still coming for these words would come back as a new turn: this session goes, and a new one starts.
-            if (listening) {
-                stopListening()
-                relisten()
-            }
+            delay(wait)
             endTurn()
         }
     }
@@ -295,11 +336,14 @@ class VoiceCall(
     private fun endTurn() {
         turnTimer?.cancel()
         turnTimer = null
-        val text = "$finalText $interim".trim()
+        val text = heardSoFar()
         finalText = ""
         interim = ""
+        lastWords = emptyList()
         if (text.isEmpty() || over) return
-        if (listening) {
+        // What's still coming for these words would come back as a new turn: a session that heard them goes, and a new
+        // one starts. One that started after them (the recognizer ended by itself) keeps listening.
+        if (listening && (sessionHeard || snapshot.value.pushToTalk)) {
             stopListening()
             if (!snapshot.value.pushToTalk) relisten()
         }
@@ -322,15 +366,46 @@ class VoiceCall(
 
     // ── Their voice ─────────────────────────────────────────────────────────────
 
-    private fun speaking() = player.busy || pending > 0
+    private fun speaking() = player.busy || pending > 0 || held.isNotEmpty()
 
-    /** Reads a sentence out after whatever is already queued; the next sentence synthesizes while this one plays. */
+    /** Queues a phrase of their reply. A short one ("Got it.") waits a moment to be read with the next one. */
+    private fun queue(phrase: String) {
+        val text = Voices.finished(phrase.trim())
+        if (text.isBlank()) return
+        held = if (held.isEmpty()) text else "$held $text"
+        if (!Voices.isShortPhrase(held)) return flushHeld()
+        if (heldTimer == null) {
+            heldTimer = work.launch {
+                delay(Voices.SHORT_PHRASE_HOLD_MS)
+                heldTimer = null
+                flushHeld()
+                settle()
+            }
+        }
+    }
+
+    private fun flushHeld() {
+        heldTimer?.cancel()
+        heldTimer = null
+        val text = held
+        held = ""
+        if (text.isNotEmpty()) say(text)
+    }
+
+    private fun dropHeld() {
+        heldTimer?.cancel()
+        heldTimer = null
+        held = ""
+    }
+
+    /** Reads a phrase out after whatever is already queued, a beat after the one before; the next synthesizes while it plays. */
     private fun say(text: String) {
         val trimmed = text.trim()
         if (trimmed.isEmpty()) return
+        val gap = if (lastPhrase.isEmpty()) 0.0 else ReverbSampler.pauseAfter(lastPhrase)
+        lastPhrase = trimmed
         pending++
-        update { copy(phase = CallPhase.Speaking) }
-        batches.trySend(Batch(trimmed, generation))
+        batches.trySend(Batch(trimmed, generation, gap))
         if (speaker == null) {
             val queue = batches
             speaker = work.launch { for (batch in queue) speak(batch) }
@@ -349,8 +424,11 @@ class VoiceCall(
                     started = true
                     recentlySaid += Said(Voices.words(batch.text), clock())
                 }
+                // A beat after the phrase before while it's still playing (once it's done, the wait for this one was the beat).
+                val audio = if (firstChunk && batch.gap > 0 && player.busy) withSilenceBefore(samples, batch.gap) else samples
+                if (snapshot.value.phase != CallPhase.Speaking) update { copy(phase = CallPhase.Speaking) }
                 // The caption follows the voice: it changes when the first chunk of this phrase starts playing.
-                player.play(samples) {
+                player.play(audio) {
                     if (firstChunk) {
                         work.launch {
                             if (batch.generation == generation) {
@@ -387,7 +465,9 @@ class VoiceCall(
         val active = speaking() || waitingForReply || !replyDone
         if (!active) return
         generation++
+        dropHeld()
         silence()
+        lastPhrase = ""
         unsaid = replyKey
         replyDone = true
         waitingForReply = false
@@ -409,12 +489,12 @@ class VoiceCall(
     }
 
     companion object {
-        /** How long after your last partial words a pause counts as the end of what you're saying. */
-        const val END_OF_TURN_MS = 550L
-        /** Shorter pause after speech recognition already committed a final utterance. */
-        const val FINAL_END_OF_TURN_MS = 320L
+        /** How long after your last new words a pause counts as the end of what you're saying. */
+        const val END_OF_TURN_MS = Voices.END_OF_TURN_MS
+        /** The same, when your words so far trail off mid-thought ("and", "the", "um", a comma). */
+        const val TRAILING_END_OF_TURN_MS = Voices.TRAILING_END_OF_TURN_MS
         /** The pause before recognition starts again after it stops. */
-        const val RESTART_MS = 200L
+        const val RESTART_MS = 100L
     }
 }
 

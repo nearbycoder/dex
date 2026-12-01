@@ -6,14 +6,16 @@ public enum ReverbSampler {
     public static let tShift: Double = 0.1
     public static let codebookPenalty: Double = 5.0
     public static let positionTemperature: Double = 5.0
-    /// 4 masked-diffusion steps gives ~25% faster on-device synthesis while preserving full intelligibility.
-    public static let defaultSteps = 4
+    /// Reverb's own number of masked-diffusion passes. Fewer passes synthesize faster but commit more of the audio per
+    /// pass, which smears consonants and garbles words; calls wait a moment longer for a voice that sounds right.
+    public static let defaultSteps = 8
     public static let defaultRemaskRatio: Double = 0.25
     public static let minFrames = 10
     public static let defaultMaxChunkDuration: Double = 20.0
-    /// Short streaming chunk targets so audio playback starts immediately instead of buffering long sentences.
-    public static let firstStreamChunkDuration: Double = 4.0
-    public static let streamChunkDuration: Double = 6.0
+    /// Longest chunk a call's phrase is read in, in seconds. Phrases are sentence-sized already (`VoicePhraseStream`),
+    /// so this only splits very long ones: a sentence read in one pass keeps its intonation.
+    public static let firstStreamChunkDuration: Double = 12.0
+    public static let streamChunkDuration: Double = 16.0
     public static let defaultEndCut: Double = 0.2
     public static let defaultSilenceThreshold: Double = -50.0
     public static let defaultKeep: Double = 0.1
@@ -282,6 +284,16 @@ public enum ReverbSampler {
         for i in samples.indices { samples[i] *= scale }
     }
 
+    /// Whether a chunk ends a sentence (`.` `!` `?` `…`, before any closing quotes or brackets). Only then does Reverb's
+    /// audio end in silence that `postprocess`'s end cut can take; a chunk ending mid-sentence is still speaking there.
+    public static func endsSentence(_ chunk: String) -> Bool {
+        let closers = CharacterSet(charactersIn: " \t\n\r\"'\u{201D}\u{2019}\u{00BB})]}")
+        var scalars = chunk.unicodeScalars
+        while let last = scalars.last, closers.contains(last) { scalars.removeLast() }
+        guard let last = scalars.last else { return false }
+        return ".!?\u{2026}".unicodeScalars.contains(last)
+    }
+
     /// Pause in seconds after a chunk based on final punctuation (matching `pauseAfter`).
     public static func pauseAfter(_ chunk: String) -> Double {
         let closers = CharacterSet(charactersIn: " \t\n\r\"'”’»)]}")
@@ -291,7 +303,7 @@ public enum ReverbSampler {
         }
         let end = String(scalars)
         let ms: Double
-        if end.hasSuffix("...") {
+        if end.hasSuffix("...") || end.hasSuffix("\u{2026}") {
             ms = 1000
         } else {
             switch end.last {
@@ -301,7 +313,7 @@ public enum ReverbSampler {
             case ";": ms = 400
             case ",": ms = 130
             case ":": ms = 250
-            case "-": ms = 200
+            case "-", "\u{2014}", "\u{2013}": ms = 200
             default: ms = 0
             }
         }

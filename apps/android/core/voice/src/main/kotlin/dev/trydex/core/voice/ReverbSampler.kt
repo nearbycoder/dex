@@ -22,15 +22,20 @@ object ReverbSampler {
     const val T_SHIFT = 0.1
     const val CODEBOOK_PENALTY = 5.0
     const val POSITION_TEMPERATURE = 5.0
-    /** 4 diffusion passes gives ~25-30% faster time-to-first-audio with clean intelligibility. */
-    const val DEFAULT_STEPS = 4
+    /**
+     * Reverb's own number of masked-diffusion passes. Fewer passes synthesize faster but commit more of the audio per
+     * pass, which smears consonants and garbles words; calls wait a moment longer for a voice that sounds right.
+     */
+    const val DEFAULT_STEPS = 8
     const val DEFAULT_REMASK_RATIO = 0.25
     const val MIN_FRAMES = 10
     const val DEFAULT_MAX_CHUNK_DURATION = 20.0
-    /** First streamed chunk cap (~4 s) so playback starts rapidly while later chunks synthesize in parallel. */
-    const val FIRST_STREAM_CHUNK_DURATION = 4.0
-    /** Follow-up streamed chunk cap (~6 s) balancing smooth prosody with low per-chunk latency. */
-    const val STREAM_CHUNK_DURATION = 6.0
+    /**
+     * Longest chunk a call's phrase is read in, in seconds. Phrases are sentence-sized already (`VoicePhraseStream`),
+     * so this only splits very long ones: a sentence read in one pass keeps its intonation.
+     */
+    const val FIRST_STREAM_CHUNK_DURATION = 12.0
+    const val STREAM_CHUNK_DURATION = 16.0
     const val DEFAULT_END_CUT = 0.2
     const val DEFAULT_SILENCE_THRESHOLD = -50.0
     const val DEFAULT_KEEP = 0.1
@@ -292,7 +297,7 @@ object ReverbSampler {
         var endIdx = chunk.length
         while (endIdx > 0 && chunk[endIdx - 1] in PAUSE_CLOSERS) endIdx--
         val end = chunk.substring(0, endIdx)
-        val ms = if (end.endsWith("...")) {
+        val ms = if (end.endsWith("...") || end.endsWith('\u2026')) {
             1000.0
         } else {
             when (end.lastOrNull()) {
@@ -302,11 +307,21 @@ object ReverbSampler {
                 ';' -> 400.0
                 ',' -> 130.0
                 ':' -> 250.0
-                '-' -> 200.0
+                '-', '\u2014', '\u2013' -> 200.0
                 else -> 0.0
             }
         }
         return ms / 1000.0
+    }
+
+    /**
+     * Whether a chunk ends a sentence (`.` `!` `?` `…`, before any closing quotes or brackets). Only then does Reverb's
+     * audio end in silence that [postprocess]'s end cut can take; a chunk ending mid-sentence is still speaking there.
+     */
+    fun endsSentence(chunk: String): Boolean {
+        var endIdx = chunk.length
+        while (endIdx > 0 && (chunk[endIdx - 1] in PAUSE_CLOSERS || chunk[endIdx - 1].isWhitespace())) endIdx--
+        return endIdx > 0 && chunk[endIdx - 1] in ".!?\u2026"
     }
 
     private const val EOS_CHARS = ".?!;…|।॥¿¡。．！？；"

@@ -441,6 +441,50 @@ object Voices {
     fun words(text: String): List<String> = WORDS.findAll(text.lowercase()).map { it.value }.toList()
     private val WORDS = Regex("""[\p{L}\p{N}']+""")
 
+    // ── Turn-taking (`END_OF_TURN_MS`, `trailsOff` in apps/web/src/shared/voice.ts) ──
+
+    /** How long after your last new words a pause counts as the end of what you're saying. */
+    const val END_OF_TURN_MS = 1_200L
+    /** The same, when your words so far trail off mid-thought ("and", "the", "um", a comma): you're probably going on. */
+    const val TRAILING_END_OF_TURN_MS = 2_200L
+
+    /** Words a thought rarely ends on: after one of these, a pause is a breath or a search for the next word. */
+    private val TRAILING_WORDS = setOf(
+        "a", "an", "the",
+        "and", "but", "or", "nor", "so", "because", "cause", "cuz", "if", "although", "though", "unless", "whether", "while",
+        "whereas", "than", "plus", "also", "as",
+        "of", "to", "for", "with", "into", "onto", "from", "in", "at", "about",
+        "my", "your", "our", "their", "i",
+        "um", "umm", "uh", "uhh", "uhm", "er", "erm", "ah", "hmm", "like", "just",
+        "gonna", "wanna", "gotta",
+    )
+    private const val CLOSERS = "\"'\u201D\u2019\u00BB)]}"
+
+    /** Whether what you've said so far stops mid-thought: on a comma or dash, an ellipsis, or a word like "and" or "the". */
+    fun trailsOff(text: String): Boolean {
+        val body = text.trimEnd { it.isWhitespace() || it in CLOSERS }
+        val last = body.lastOrNull() ?: return false
+        if (body.endsWith("...") || last == '\u2026') return true
+        if (last in ",;:\u2014\u2013-") return true
+        if (last in ".!?") return false
+        return words(body).lastOrNull() in TRAILING_WORDS
+    }
+
+    /** How long a pause after [text] (what you've said so far) has to be before it's sent. */
+    fun endOfTurnDelay(text: String): Long = if (trailsOff(text)) TRAILING_END_OF_TURN_MS else END_OF_TURN_MS
+
+    // ── Phrases (`SHORT_PHRASE_WORDS` in apps/web/src/shared/voice.ts) ──
+
+    /**
+     * A spoken phrase with fewer words than this is held a moment so it's read together with the next one: Reverb-TTS
+     * reads "Got it." alone slowly and oddly, and "Got it. Here's what I found." naturally.
+     */
+    const val SHORT_PHRASE_WORDS = 4
+    /** How long a short phrase waits for the next one before it's read on its own. */
+    const val SHORT_PHRASE_HOLD_MS = 600L
+
+    fun isShortPhrase(text: String): Boolean = words(text).size < SHORT_PHRASE_WORDS
+
     private const val NORMALIZATION_SYMBOLS = "${'$'}€£¥¢%°+&@#/=×÷±"
     private val NORMALIZATION_ABBREVIATION = Regex(
         """(?:^|[$WS])(?:mr|mrs|ms|dr|prof|sr|jr|st|vs|etc|no|inc|ltd|co|e\.g|i\.e|a\.m|p\.m)\.""",
@@ -543,12 +587,12 @@ class SentenceStream {
 }
 
 /**
- * Low-latency streaming phrase splitter for live voice calls (mirrors `phraseStream()` in `apps/web/src/shared/voice.ts`
+ * Streaming phrase splitter for live voice calls (mirrors `phraseStream()` in `apps/web/src/shared/voice.ts`
  * and `VoicePhraseStream` in `apps/ios/DexKit/Sources/DexCore/Voice/VoiceText.swift`):
  * - Emits a completed sentence as soon as whitespace follows `.`, `!`, `?`, or `…` (without waiting for sentence 2).
- * - Flushes an early opening clause at `,`, `;`, `:`, `—`, `–` once it has >= 5 words and >= 24 chars so speech
- *   begins playing while the LLM is still streaming the rest of the sentence.
- * - Splits very long run-on sentences at clause pauses (>= 11 words and >= 55 chars).
+ * - Reads sentences whole: Reverb-TTS reads each piece on its own, so a sentence cut into fragments loses its
+ *   intonation and sounds rushed. Only a long run-on sentence is split, at a clause pause (`,` `;` `:` `—` `–`), once
+ *   the part before it has reached [FIRST_CLAUSE_MIN_CHARS] (the first phrase of a reply) or [CLAUSE_MIN_CHARS] (later).
  */
 class VoicePhraseStream {
     private var lastRaw = ""
@@ -617,9 +661,14 @@ class VoicePhraseStream {
             return false
         }
 
+        const val FIRST_CLAUSE_MIN_CHARS = 80
+        const val FIRST_CLAUSE_MIN_WORDS = 12
+        const val CLAUSE_MIN_CHARS = 120
+        const val CLAUSE_MIN_WORDS = 18
+
         private fun findNextFlush(text: String, isFirst: Boolean, hasTrailingBreak: Boolean): Int? {
-            val minClauseWords = if (isFirst) 5 else 11
-            val minClauseChars = if (isFirst) 24 else 55
+            val minClauseWords = if (isFirst) FIRST_CLAUSE_MIN_WORDS else CLAUSE_MIN_WORDS
+            val minClauseChars = if (isFirst) FIRST_CLAUSE_MIN_CHARS else CLAUSE_MIN_CHARS
             var i = 0
             val n = text.length
             while (i < n) {

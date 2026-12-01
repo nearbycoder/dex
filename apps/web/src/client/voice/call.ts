@@ -1,4 +1,15 @@
-import { finished, phraseStream, type ReverbLanguage, sentences, type Voice, VOICE_SAMPLE_RATE } from "~/shared/voice"
+import {
+  endOfTurnDelay,
+  finished,
+  isShortPhrase,
+  pauseAfter,
+  phraseStream,
+  type ReverbLanguage,
+  SHORT_PHRASE_HOLD_MS,
+  sentences,
+  type Voice,
+  VOICE_SAMPLE_RATE
+} from "~/shared/voice"
 import { decodeAudioClip, startMicRecorder } from "./audio"
 import type { ReverbReply, ReverbRequest } from "./reverb.worker"
 import type { WhisperReply, WhisperRequest, WhisperTask } from "./whisper.worker"
@@ -59,7 +70,7 @@ interface Recognition extends EventTarget {
   start(): void
   stop(): void
   abort(): void
-  onresult: ((event: { resultIndex: number; results: ArrayLike<ArrayLike<{ transcript: string }> & { isFinal: boolean }> }) => void) | null
+  onresult: ((event: { resultIndex: number; results: RecognitionResults }) => void) | null
   onerror: ((event: { error: string }) => void) | null
   onend: (() => void) | null
   onspeechstart: (() => void) | null
@@ -84,31 +95,12 @@ export const canUseReverb = () => typeof Worker !== "undefined" && typeof AudioC
 export const canDictate = () =>
   Boolean(recognitionClass()) || (typeof navigator !== "undefined" && Boolean(navigator.mediaDevices?.getUserMedia) && typeof MediaRecorder !== "undefined")
 
-/** How long after your last words a pause counts as the end of what you're saying. */
-const END_OF_TURN_MS = 550
-const FINAL_END_OF_TURN_MS = 320
+/** How soon recognition starts again after a session ends by itself (a long silence, its time limit). */
+const RELISTEN_MS = 150
 const words = (text: string) => text.toLowerCase().match(/[\p{L}\p{N}']+/gu) ?? []
+const tokens = (text: string) => text.trim().split(/\s+/).filter(Boolean)
 
-/** Natural short breath gap (seconds) placed between distinct streamed phrases. */
-function interPhraseGap(text: string): number {
-  const trimmed = text.replace(/[\s"'”’»)\]}]+$/, "")
-  switch (trimmed[trimmed.length - 1]) {
-    case "?":
-      return 0.18
-    case ".":
-    case "!":
-      return 0.14
-    case ";":
-    case ":":
-      return 0.12
-    case ",":
-    case "—":
-    case "–":
-      return 0.06
-    default:
-      return 0.08
-  }
-}
+type RecognitionResults = ArrayLike<ArrayLike<{ transcript: string }> & { isFinal: boolean }>
 
 // ── Shared Reverb Web Worker ──────────────────────────────────────────────────
 
@@ -316,8 +308,24 @@ export class VoiceCall {
   private readonly playing = new Set<AudioBufferSourceNode>()
   private playAt = 0
   private recognition: Recognition | null = null
+  /**
+   * One recognition session hears the whole call (restarting it at each turn would miss the words said meanwhile):
+   * its results from `turnFrom` on are what you're saying now, less the first `turnSkip` words, which an earlier turn
+   * already took while recognition was still settling on them.
+   */
+  private turnFrom = 0
+  private turnSkip = 0
+  /** The session's latest results: how many, where the still-changing ones start, and their words. */
+  private session = { length: 0, pendingFrom: 0, pendingWords: 0 }
+  /** Whether each settled result was their own voice coming back through the microphone (decided once, by index). */
+  private readonly echoes = new Map<number, boolean>()
+  /** What an earlier session (it ended by itself) heard that's still part of what you're saying. */
+  private carried = ""
   private finalText = ""
   private interim = ""
+  /** Your words so far, and when they last changed: a turn ends a pause after that. */
+  private lastWords = ""
+  private lastWordsAt = 0
   private turnTimer: ReturnType<typeof setTimeout> | undefined
   /** Bumped when they're cut off: work for an older reply is dropped. */
   private generation = 0
@@ -327,6 +335,11 @@ export class VoiceCall {
   private readonly captionTimers = new Set<ReturnType<typeof setTimeout>>()
   private speech = Promise.resolve()
   private pending = 0
+  /** A short phrase waiting a moment to be read with the next one, so it isn't read alone. */
+  private held = ""
+  private heldTimer: ReturnType<typeof setTimeout> | undefined
+  /** The phrase queued last: the next one starts the pause its end calls for after it. */
+  private lastPhrase = ""
   private stream = phraseStream()
   private replyKey: string | null = null
   private unsaid: string | null = null
@@ -379,7 +392,10 @@ export class VoiceCall {
       await ready
       if (this.isOver()) return
       // A reply may have started speaking while the voice downloaded.
-      this.update({ downloading: null, phase: this.speaking() ? "speaking" : this.waitingForReply ? "thinking" : "listening" })
+      this.update({
+        downloading: null,
+        phase: this.playing.size ? "speaking" : this.speaking() || this.waitingForReply || !this.replyDone ? "thinking" : "listening"
+      })
       this.playCue("ready")
     } catch (error) {
       this.fail(error instanceof Error ? error.message : String(error))
@@ -397,23 +413,25 @@ export class VoiceCall {
       this.replyKey = reply.key
       this.stream = phraseStream()
       this.activeAssistantTurnId = null
+      // A short phrase the last message ended on is still theirs to say, before this one.
+      this.flushHeld()
       if (first) {
         this.unsaid = reply.key
         return
       }
     }
     this.replyDone = reply.done
-    const nextSentences = reply.done ? [...this.stream.take(reply.text), ...this.stream.rest(reply.text)] : this.stream.take(reply.text)
-    if (nextSentences.length || reply.done) this.waitingForReply = false
-    for (const sentence of nextSentences) this.say(sentence)
+    const phrases = reply.done ? [...this.stream.take(reply.text), ...this.stream.rest(reply.text)] : this.stream.take(reply.text)
+    if (phrases.length || reply.done) this.waitingForReply = false
+    for (const phrase of phrases) this.queuePhrase(phrase)
+    if (reply.done) this.flushHeld()
     this.settle()
   }
 
   setMuted(muted: boolean) {
     if (muted) {
       clearTimeout(this.turnTimer)
-      this.finalText = ""
-      this.interim = ""
+      this.takeHeard()
       this.update({ muted: true, holding: false, heard: "" })
       const recognition = this.recognition
       this.recognition = null
@@ -428,8 +446,7 @@ export class VoiceCall {
   setPushToTalk(enabled: boolean) {
     if (this.isOver() || this.snapshot.pushToTalk === enabled) return
     clearTimeout(this.turnTimer)
-    this.finalText = ""
-    this.interim = ""
+    this.takeHeard()
     this.update({ pushToTalk: enabled, holding: false, heard: "" })
     if (enabled) {
       const recognition = this.recognition
@@ -444,8 +461,7 @@ export class VoiceCall {
   beginHold() {
     if (this.isOver() || this.snapshot.muted || !this.snapshot.pushToTalk || this.snapshot.holding) return
     clearTimeout(this.turnTimer)
-    this.finalText = ""
-    this.interim = ""
+    this.takeHeard()
     this.cutOff(true)
     this.update({ holding: true, heard: "", saying: "", phase: "listening" })
     this.listen()
@@ -455,8 +471,7 @@ export class VoiceCall {
   endHold() {
     if (!this.snapshot.holding) return
     this.update({ holding: false })
-    const text = `${this.finalText} ${this.interim}`.trim()
-    if (text) {
+    if (this.heardText()) {
       this.endTurn()
     } else {
       const recognition = this.recognition
@@ -468,8 +483,7 @@ export class VoiceCall {
   /** Flushes whatever you've said so far immediately without waiting for the silence timer. */
   sendNow() {
     if (this.isOver()) return
-    const text = `${this.finalText} ${this.interim}`.trim()
-    if (text) this.endTurn()
+    if (this.heardText()) this.endTurn()
   }
 
   /** Cuts off the agent's current reply immediately (silences audio, cancels pending TTS chunks, and aborts the server run). */
@@ -484,6 +498,7 @@ export class VoiceCall {
     this.generation++
     this.cancelWorkerSpeech()
     clearTimeout(this.turnTimer)
+    this.dropHeld()
     this.silence()
     const recognition = this.recognition
     this.recognition = null
@@ -612,26 +627,14 @@ export class VoiceCall {
     recognition.lang = "en-US"
     recognition.continuous = true
     recognition.interimResults = true
+    // A new session's results start from nothing.
+    this.turnFrom = 0
+    this.turnSkip = 0
+    this.session = { length: 0, pendingFrom: 0, pendingWords: 0 }
+    this.echoes.clear()
     recognition.onresult = (event) => {
       if (this.recognition !== recognition) return
-      let interim = ""
-      let gotFinal = false
-      for (let index = event.resultIndex; index < event.results.length; index++) {
-        const result = event.results[index]!
-        const text = result[0]?.transcript ?? ""
-        if (result.isFinal) {
-          gotFinal = true
-          if (!this.isEcho(text)) this.finalText = `${this.finalText} ${text}`.trim()
-        } else interim += text
-      }
-      this.interim = this.isEcho(interim) ? "" : interim.trim()
-      const heard = `${this.finalText} ${this.interim}`.trim()
-      if (!heard) return
-      if (!this.snapshot.pushToTalk && this.speaking() && words(heard).length >= 2) this.cutOff(true)
-      this.update({ heard })
-      if (this.snapshot.pushToTalk) return
-      clearTimeout(this.turnTimer)
-      this.turnTimer = setTimeout(() => this.endTurn(), gotFinal && !this.interim ? FINAL_END_OF_TURN_MS : END_OF_TURN_MS)
+      this.hear(event.results)
     }
     recognition.onerror = (event) => {
       if (event.error === "not-allowed" || event.error === "service-not-allowed") this.fail("Dex needs the microphone for calls. Allow it in the browser's site settings.")
@@ -640,8 +643,13 @@ export class VoiceCall {
     recognition.onend = () => {
       if (this.recognition !== recognition) return
       this.recognition = null
-      if (!this.snapshot.pushToTalk && (this.finalText || this.interim)) this.endTurn()
-      if (!this.snapshot.pushToTalk || this.snapshot.holding) setTimeout(() => this.listen(), 200)
+      // The session ended by itself, maybe mid-thought: what it heard stays part of your turn, and the next session's
+      // words follow on. The pause timer, not the session, decides when you're done.
+      this.carried = this.heardText()
+      this.finalText = this.carried
+      this.interim = ""
+      if (!this.snapshot.pushToTalk || this.snapshot.holding) setTimeout(() => this.listen(), RELISTEN_MS)
+      this.armTurnTimer()
     }
     this.recognition = recognition
     try {
@@ -649,6 +657,80 @@ export class VoiceCall {
     } catch {
       this.recognition = null
     }
+  }
+
+  /** The session's results so far: this turn's words are the ones from `turnFrom` on, less the skipped ones. */
+  private hear(results: RecognitionResults) {
+    if (results.length < this.turnFrom) {
+      this.turnFrom = 0
+      this.turnSkip = 0
+    }
+    const settled: string[] = []
+    const pending: string[] = []
+    let skip = this.turnSkip
+    let pendingFrom = results.length
+    let pendingWords = 0
+    for (let index = this.turnFrom; index < results.length; index++) {
+      const result = results[index]!
+      const said = tokens(result[0]?.transcript ?? "")
+      if (!result.isFinal && pendingFrom === results.length) pendingFrom = index
+      if (index >= pendingFrom) pendingWords += said.length
+      const text = said.slice(skip).join(" ")
+      skip = Math.max(0, skip - said.length)
+      if (!text) continue
+      if (!result.isFinal) {
+        pending.push(text)
+        continue
+      }
+      let echo = this.echoes.get(index)
+      if (echo === undefined) {
+        echo = this.isEcho(text)
+        this.echoes.set(index, echo)
+      }
+      if (!echo) settled.push(text)
+    }
+    this.session = { length: results.length, pendingFrom, pendingWords }
+    this.finalText = [this.carried, ...settled].filter(Boolean).join(" ")
+    const interim = pending.join(" ")
+    this.interim = this.isEcho(interim) ? "" : interim
+    const heard = this.heardText()
+    if (!heard) return
+    const key = words(heard).join(" ")
+    if (key !== this.lastWords) {
+      this.lastWords = key
+      this.lastWordsAt = Date.now()
+    }
+    // You talking over them: they stop.
+    if (!this.snapshot.pushToTalk && this.speaking() && words(heard).length >= 2) this.cutOff(true)
+    this.update({ heard })
+    this.armTurnTimer()
+  }
+
+  private heardText() {
+    return `${this.finalText} ${this.interim}`.trim()
+  }
+
+  /**
+   * Sends what you've said once you've paused long enough after your last new words: END_OF_TURN_MS, or longer when
+   * they trail off mid-thought ("and", "the", "um", a comma). Hold-to-talk sends on release instead.
+   */
+  private armTurnTimer() {
+    clearTimeout(this.turnTimer)
+    const heard = this.heardText()
+    if (!heard || this.snapshot.pushToTalk || this.isOver()) return
+    const wait = Math.max(0, this.lastWordsAt + endOfTurnDelay(heard) - Date.now())
+    this.turnTimer = setTimeout(() => this.endTurn(), wait)
+  }
+
+  /** What you've said so far is taken (sent, or dropped): the session's later words start a new turn. */
+  private takeHeard() {
+    const { length, pendingFrom, pendingWords } = this.session
+    this.turnFrom = pendingFrom < length ? pendingFrom : length
+    this.turnSkip = pendingFrom < length ? pendingWords : 0
+    this.carried = ""
+    this.finalText = ""
+    this.interim = ""
+    this.lastWords = ""
   }
 
   /** Whether recognized words are mostly what they've just been saying (the speaker heard through the microphone). */
@@ -665,14 +747,15 @@ export class VoiceCall {
   /** You've stopped talking: what you said goes to them. */
   private endTurn() {
     clearTimeout(this.turnTimer)
-    const text = `${this.finalText} ${this.interim}`.trim()
-    this.finalText = ""
-    this.interim = ""
+    const text = this.heardText()
+    this.takeHeard()
     if (!text || this.isOver()) return
-    const recognition = this.recognition
-    this.recognition = null
-    recognition?.abort()
-    if (!this.snapshot.pushToTalk) setTimeout(() => this.listen(), 200)
+    if (this.snapshot.pushToTalk) {
+      // Hold-to-talk hears only while held. Hands-free keeps the same session going, so no word is missed.
+      const recognition = this.recognition
+      this.recognition = null
+      recognition?.abort()
+    }
     this.cutOff(false)
     this.waitingForReply = true
     this.replyDone = false
@@ -688,17 +771,45 @@ export class VoiceCall {
   // ── Their voice (Reverb-TTS) ────────────────────────────────────────────────
 
   private speaking() {
-    return this.playing.size > 0 || this.pending > 0
+    return this.playing.size > 0 || this.pending > 0 || this.held !== ""
   }
 
-  /** Reads one sentence through Reverb-TTS after whatever is already queued. */
+  /** Queues a phrase of their reply. A short one ("Got it.") waits a moment to be read with the next one. */
+  private queuePhrase(text: string) {
+    const phrase = finished(text.trim())
+    if (!phrase) return
+    this.held = this.held ? `${this.held} ${phrase}` : phrase
+    if (!isShortPhrase(this.held)) return this.flushHeld()
+    this.heldTimer ??= setTimeout(() => {
+      this.heldTimer = undefined
+      this.flushHeld()
+      this.settle()
+    }, SHORT_PHRASE_HOLD_MS)
+  }
+
+  private flushHeld() {
+    clearTimeout(this.heldTimer)
+    this.heldTimer = undefined
+    const text = this.held
+    this.held = ""
+    if (text) this.say(text)
+  }
+
+  private dropHeld() {
+    clearTimeout(this.heldTimer)
+    this.heldTimer = undefined
+    this.held = ""
+  }
+
+  /** Reads one phrase through Reverb-TTS after whatever is already queued, a beat after the one before it. */
   private say(text: string) {
     const cleaned = finished(text.trim())
     if (!cleaned) return
+    const gap = this.lastPhrase ? pauseAfter(this.lastPhrase) : 0
+    this.lastPhrase = cleaned
     const generation = this.generation
     const workerGen = this.workerGeneration
     this.pending++
-    this.update({ phase: "speaking" })
     this.speech = this.speech
       .then(async () => {
         if (generation !== this.generation) return
@@ -708,7 +819,7 @@ export class VoiceCall {
         await ready
         if (generation !== this.generation) return
         if (this.snapshot.downloading !== null) this.update({ downloading: null })
-        await this.speakSentence(cleaned, generation, workerGen)
+        await this.speakSentence(cleaned, generation, workerGen, gap)
       })
       .catch((error: unknown) => {
         if (generation === this.generation) this.update({ error: error instanceof Error ? error.message : String(error) })
@@ -719,7 +830,7 @@ export class VoiceCall {
       })
   }
 
-  private speakSentence(text: string, generation: number, workerGen: number) {
+  private speakSentence(text: string, generation: number, workerGen: number, gap: number) {
     const worker = ensureReverbWorker()
     const id = nextRequest++
     return new Promise<void>((resolve) => {
@@ -735,9 +846,8 @@ export class VoiceCall {
         if (!("id" in reply) || reply.id !== id) return
         if (reply.type === "audio" && generation === this.generation) {
           if (!captionScheduled) this.recentlySaid.push({ words: words(text), at: Date.now() })
-          const gap = firstChunk ? interPhraseGap(text) : 0
+          const delay = this.play(reply.samples, firstChunk ? gap : 0)
           firstChunk = false
-          const delay = this.play(reply.samples, gap)
           if (!captionScheduled) {
             captionScheduled = true
             const timer = setTimeout(() => {
@@ -769,8 +879,11 @@ export class VoiceCall {
     })
   }
 
-  /** Plays a piece right where the one before it ends, with an optional subtle inter-phrase breath gap. */
-  private play(samples: Float32Array, trailingGapSeconds = 0): number {
+  /**
+   * Plays a piece right where the one before it ends; a piece that starts a new phrase comes `gapBefore` seconds after
+   * the last one ends (the beat after a sentence), whether that's still ahead or a moment ago. Returns the ms until it.
+   */
+  private play(samples: Float32Array, gapBefore = 0): number {
     if (!samples.length || this.isOver()) return 0
     const buffer = this.audio.createBuffer(1, samples.length, VOICE_SAMPLE_RATE)
     buffer.getChannelData(0).set(samples)
@@ -781,11 +894,13 @@ export class VoiceCall {
       this.playing.delete(source)
       this.settle()
     }
-    const when = Math.max(this.playAt, this.audio.currentTime + 0.015)
+    const now = this.audio.currentTime
+    const when = Math.max(this.playAt > 0 ? this.playAt + gapBefore : 0, now + 0.03)
     source.start(when)
-    this.playAt = when + buffer.duration + trailingGapSeconds
+    this.playAt = when + buffer.duration
     this.playing.add(source)
-    return Math.max(0, (when - this.audio.currentTime) * 1000)
+    if (this.snapshot.phase !== "speaking") this.update({ phase: "speaking" })
+    return Math.max(0, (when - now) * 1000)
   }
 
   private silence() {
@@ -807,7 +922,9 @@ export class VoiceCall {
     if (!active) return
     this.generation++
     this.cancelWorkerSpeech()
+    this.dropHeld()
     this.silence()
+    this.lastPhrase = ""
     this.unsaid = this.replyKey
     this.replyDone = true
     this.waitingForReply = false
@@ -989,9 +1106,13 @@ export function sayOnce(
     const parts = sentences(finished(text.trim()))
     if (!parts.length) return
     let at = audio.currentTime + 0.05
+    let previous = ""
     for (const part of parts) {
       if (stopped) return
       const id = nextRequest++
+      // A beat between sentences, as on a call.
+      let gap = previous ? pauseAfter(previous) : 0
+      previous = part
       await new Promise<void>((resolve, reject) => {
         resolveWait = resolve
         const listener = (reply: ReverbReply) => {
@@ -1009,7 +1130,8 @@ export function sayOnce(
             const source = audio.createBufferSource()
             source.buffer = buffer
             source.connect(audio.destination)
-            const when = Math.max(at, audio.currentTime + 0.05)
+            const when = Math.max(at + gap, audio.currentTime + 0.05)
+            gap = 0
             source.start(when)
             at = when + buffer.duration
             sources.push(source)

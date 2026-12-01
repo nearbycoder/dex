@@ -253,6 +253,7 @@ class ReverbExecuTorchEngine(
                 steps = steps,
                 remaskRatio = remaskRatio,
                 seed = baseSeed + chunkIndex.toUInt(),
+                endsSentence = ReverbSampler.endsSentence(chunk),
             )
             val pause = ReverbSampler.pauseAfter(chunk)
             if (chunkIndex < chunks.lastIndex && pause > 0.0) {
@@ -278,6 +279,7 @@ class ReverbExecuTorchEngine(
         steps: Int,
         remaskRatio: Double,
         seed: UInt,
+        endsSentence: Boolean,
     ): FloatArray {
         // 1. Prefill prompt + reference audio codes -> Float16 KV cache (kept opaque as EValue)
         val idsTensor = Tensor.fromBlob(ids, longArrayOf(ids.size.toLong()))
@@ -330,7 +332,8 @@ class ReverbExecuTorchEngine(
         val decodeOut = active.decoder.forward(EValue.from(decodeInput))
         val rawAudio = decodeOut.firstOrNull()?.toTensor()?.dataAsFloatArray
             ?: throw VoiceException("Reverb codec decoder returned no audio.")
-        return ReverbSampler.postprocess(rawAudio)
+        // The end cut takes the noise that can follow a sentence's last silence; mid-sentence it would take speech.
+        return ReverbSampler.postprocess(rawAudio, endCut = if (endsSentence) ReverbSampler.DEFAULT_END_CUT else 0.0)
     }
 
     override suspend fun cloneVoice(

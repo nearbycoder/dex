@@ -150,9 +150,43 @@ class ReverbCoreTest {
         assertThat(stream.take("Hey Josh! Ask Dr. Smith today. ")).containsExactly("Ask Dr. Smith today.")
         assertThat(stream.rest("Hey Josh! Ask Dr. Smith today. Thanks!")).containsExactly("Thanks!")
 
+        // An ordinary sentence with commas is read whole: cutting it at a comma breaks its intonation.
         val clause = VoicePhraseStream()
-        assertThat(clause.take("Hey Josh, I just checked on that, ")).isEmpty()
-        assertThat(clause.take("Hey Josh, I just checked on that, and")).containsExactly("Hey Josh, I just checked on that,")
-        assertThat(clause.rest("Hey Josh, I just checked on that, and everything is ready.")).containsExactly("and everything is ready.")
+        assertThat(clause.take("Hey Josh, I just checked on that, and")).isEmpty()
+        assertThat(clause.rest("Hey Josh, I just checked on that, and everything is ready."))
+            .containsExactly("Hey Josh, I just checked on that, and everything is ready.")
+
+        // Only a long run-on sentence is split, at the first clause pause past FIRST_CLAUSE_MIN_*.
+        val text = "I looked through the whole repository this morning and went over every one of the failing tests, and the problem turns out to be a stale cache in the build step."
+        val runOn = VoicePhraseStream()
+        assertThat(runOn.take(text.take(120)) + runOn.rest(text)).containsExactly(
+            "I looked through the whole repository this morning and went over every one of the failing tests,",
+            "and the problem turns out to be a stale cache in the build step.",
+        ).inOrder()
+    }
+
+    @Test fun aPauseEndsYourTurnSoonerAfterAFinishedThought() {
+        for (done in listOf("what's the weather like tomorrow", "can you help me", "turn the lights on", "Is it ready?", "okay")) {
+            assertThat(Voices.trailsOff(done)).isFalse()
+            assertThat(Voices.endOfTurnDelay(done)).isEqualTo(Voices.END_OF_TURN_MS)
+        }
+        for (going in listOf("I want to check the", "can you look at my", "it's for the launch and", "so um", "first,", "well...", "because", "what's the weather in", "and then \u2014")) {
+            assertThat(Voices.trailsOff(going)).isTrue()
+            assertThat(Voices.endOfTurnDelay(going)).isEqualTo(Voices.TRAILING_END_OF_TURN_MS)
+        }
+        assertThat(Voices.END_OF_TURN_MS).isAtLeast(1_000L)
+        assertThat(Voices.TRAILING_END_OF_TURN_MS).isGreaterThan(Voices.END_OF_TURN_MS)
+        for (short in listOf("Got it.", "Sure thing!", "Great question.")) assertThat(Voices.isShortPhrase(short)).isTrue()
+        for (whole in listOf("Sure, I can help.", "Let me check on that for you.")) assertThat(Voices.isShortPhrase(whole)).isFalse()
+    }
+
+    @Test fun pausesAndEndCutFollowTheChunksLastMark() {
+        assertThat(ReverbSampler.pauseAfter("All done.")).isEqualTo(0.375)
+        assertThat(ReverbSampler.pauseAfter("Ready?")).isEqualTo(0.5)
+        assertThat(ReverbSampler.pauseAfter("First,")).isEqualTo(0.13)
+        assertThat(ReverbSampler.pauseAfter("Well\u2026")).isEqualTo(1.0)
+        assertThat(ReverbSampler.pauseAfter("and then \u2014")).isEqualTo(0.2)
+        for (sentence in listOf("All done.", "Really?", "Wow!", "He said \"stop.\"", "(It works.)")) assertThat(ReverbSampler.endsSentence(sentence)).isTrue()
+        for (mid in listOf("high of seventy-two degrees,", "sunny with a", "first:")) assertThat(ReverbSampler.endsSentence(mid)).isFalse()
     }
 }

@@ -20,6 +20,39 @@ public extension SpeechListening {
     var level: Double { 0 }
 }
 
+/// A recognition session's whole transcript, from its results. On-device recognition can start its transcript over
+/// after a pause (the words before it come in no later result), so a result that doesn't carry on from the last one
+/// keeps the last one in front of it.
+public struct SpeechTranscript: Sendable {
+    private var settled = ""
+    private var current = ""
+    private var segmentEnded = false
+
+    public init() {}
+
+    /// The session's transcript with recognition's latest result. `segmentEnded`: the result came with the end of an
+    /// utterance (its speech metadata), after which recognition may start over.
+    public mutating func update(_ text: String, segmentEnded: Bool = false) -> String {
+        if Self.startsOver(from: current, to: text, afterSegment: self.segmentEnded) {
+            settled = [settled, current].filter { !$0.isEmpty }.joined(separator: " ")
+        }
+        current = text.trimmingCharacters(in: .whitespaces)
+        self.segmentEnded = segmentEnded
+        return [settled, current].filter { !$0.isEmpty }.joined(separator: " ")
+    }
+
+    /// Whether `next` is a new utterance rather than recognition revising or carrying on from `previous`. Carrying on
+    /// keeps the words so far and how they began. Without an utterance's end to go by, only a clearly new guess counts:
+    /// shorter, and sharing nothing with how the last one began.
+    static func startsOver(from previous: String, to next: String, afterSegment: Bool) -> Bool {
+        let before = VoiceText.words(previous), after = VoiceText.words(next)
+        guard !before.isEmpty, !after.isEmpty else { return false }
+        if afterSegment { return after[0] != before[0] || after.count < before.count }
+        let start = Set(before.prefix(3))
+        return before.count >= 3 && after.count < before.count && !after.prefix(2).contains(where: start.contains)
+    }
+}
+
 /// One conversational turn shown in a live voice call's history strip.
 public struct CallTurn: Sendable, Identifiable, Equatable {
     public enum Role: Sendable, Equatable { case user, assistant }
@@ -132,7 +165,9 @@ public final class VoiceCall {
     @ObservationIgnored private let synthesizer: VoiceSynthesizing
     @ObservationIgnored private let player: VoicePlaying
     @ObservationIgnored private let endOfTurn: Duration
+    @ObservationIgnored private let trailingEndOfTurn: Duration
     @ObservationIgnored private let relisten: Duration
+    @ObservationIgnored private let shortPhraseHold: Duration
     @ObservationIgnored private let now: () -> Date
 
     @ObservationIgnored private var prepared = false
@@ -140,6 +175,9 @@ public final class VoiceCall {
     @ObservationIgnored private var session = 0
     @ObservationIgnored private var finalText = ""
     @ObservationIgnored private var interim = ""
+    /// Your words so far, and when they last changed: a turn ends a pause after that.
+    @ObservationIgnored private var lastWords: [String] = []
+    @ObservationIgnored private var lastWordsAt = Date.distantPast
     @ObservationIgnored private var turnTimer: Task<Void, Never>?
     @ObservationIgnored private var relistenTask: Task<Void, Never>?
     /// Bumped when they're cut off: work for an older reply is dropped.
@@ -152,6 +190,14 @@ public final class VoiceCall {
     @ObservationIgnored private var playing: Set<Int> = []
     @ObservationIgnored private var playingOrder: [(id: Int, caption: String)] = []
     @ObservationIgnored private var nextPiece = 0
+    /// A short phrase waiting a moment to be read with the next one, so it isn't read alone.
+    @ObservationIgnored private var held = ""
+    @ObservationIgnored private var heldTimer: Task<Void, Never>?
+    /// The phrase queued last: the next one starts the pause its end calls for after it.
+    @ObservationIgnored private var lastPhrase = ""
+    @ObservationIgnored private var nextPhrase = 0
+    /// The phrase whose audio was played last: a piece of a new phrase starts with the pause before it.
+    @ObservationIgnored private var playedPhrase = 0
     @ObservationIgnored private var stream = VoicePhraseStream()
     @ObservationIgnored private var replyKey: String?
     @ObservationIgnored private var unsaid: String?
@@ -160,16 +206,20 @@ public final class VoiceCall {
     /// What they said in the last while, so the microphone hearing the speaker isn't taken for you.
     @ObservationIgnored private var recentlySaid: [(words: [String], at: Date)] = []
 
-    /// `endOfTurn`: how long after your last words a pause counts as the end of what you're saying.
+    /// `endOfTurn`: how long after your last new words a pause counts as the end of what you're saying;
+    /// `trailingEndOfTurn` when they trail off mid-thought ("and", "the", "um"). `shortPhraseHold`: how long a short
+    /// phrase of the reply waits to be read with the next one.
     public init(voice: Voice, voiceUpdatedAt: Double? = nil, language: ReverbLanguage? = nil,
                 listener: SpeechListening, synthesizer: VoiceSynthesizing, player: VoicePlaying,
-                endOfTurn: Duration = .milliseconds(550), relisten: Duration = .milliseconds(200),
+                endOfTurn: Duration = VoiceText.endOfTurn, trailingEndOfTurn: Duration = VoiceText.trailingEndOfTurn,
+                relisten: Duration = .milliseconds(150), shortPhraseHold: Duration = VoiceText.shortPhraseHold,
                 now: @escaping () -> Date = Date.init,
                 onInterrupt: (@Sendable () async -> Void)? = nil,
                 send: @escaping (String) async throws -> Void) {
         self.voice = voice; self.voiceUpdatedAt = voiceUpdatedAt; self.language = language
         self.listener = listener; self.synthesizer = synthesizer; self.player = player
-        self.endOfTurn = endOfTurn; self.relisten = relisten; self.now = now
+        self.endOfTurn = endOfTurn; self.trailingEndOfTurn = max(trailingEndOfTurn, endOfTurn)
+        self.relisten = relisten; self.shortPhraseHold = shortPhraseHold; self.now = now
         self.onInterrupt = onInterrupt; self.send = send
     }
 
@@ -186,8 +236,8 @@ public final class VoiceCall {
             prepared = true
             guard !isOver else { return }
             downloading = nil
-            // A reply already queued keeps speaking.
-            if !speaking { setPhase(waitingForReply || !replyDone ? .thinking : .listening) }
+            // A reply already playing keeps speaking; one being read waits as thinking.
+            if playing.isEmpty { setPhase(speaking || waitingForReply || !replyDone ? .thinking : .listening) }
         } catch {
             fail(Self.message(error))
         }
@@ -203,15 +253,18 @@ public final class VoiceCall {
             replyKey = reply.key
             stream = VoicePhraseStream()
             activeAssistantTurnId = nil
+            // A short phrase the last message ended on is still theirs to say, before this one.
+            flushHeld()
             if before {
                 unsaid = reply.key
                 return
             }
         }
         replyDone = reply.done
-        let sentences = reply.done ? stream.take(reply.text) + stream.rest(reply.text) : stream.take(reply.text)
-        if !sentences.isEmpty || reply.done { waitingForReply = false }
-        if !sentences.isEmpty { say(sentences) }
+        let phrases = reply.done ? stream.take(reply.text) + stream.rest(reply.text) : stream.take(reply.text)
+        if !phrases.isEmpty || reply.done { waitingForReply = false }
+        for phrase in phrases { queue(phrase) }
+        if reply.done { flushHeld() }
         settle()
     }
 
@@ -232,6 +285,7 @@ public final class VoiceCall {
         turnTimer?.cancel()
         finalText = ""
         interim = ""
+        lastWords = []
         heard = ""
         pushToTalk = enabled
         holding = false
@@ -248,6 +302,7 @@ public final class VoiceCall {
         turnTimer?.cancel()
         finalText = ""
         interim = ""
+        lastWords = []
         heard = ""
         cutOff(abortServer: true)
         holding = true
@@ -259,8 +314,7 @@ public final class VoiceCall {
     public func endHold() {
         guard holding else { return }
         holding = false
-        let text = "\(finalText) \(interim)".trimmingCharacters(in: .whitespaces)
-        if !text.isEmpty {
+        if !heardSoFar.isEmpty {
             endTurn()
         } else {
             stopListening()
@@ -270,8 +324,7 @@ public final class VoiceCall {
     /// Flushes whatever you've said so far immediately without waiting for the silence timer.
     public func sendNow() {
         guard !isOver else { return }
-        let text = "\(finalText) \(interim)".trimmingCharacters(in: .whitespaces)
-        if !text.isEmpty { endTurn() }
+        if !heardSoFar.isEmpty { endTurn() }
     }
 
     /// Cuts off their current reply immediately (silences audio and aborts the in-flight server run).
@@ -313,6 +366,7 @@ public final class VoiceCall {
         downloading = nil
         generation += 1
         turnTimer?.cancel()
+        dropHeld()
         relistenTask?.cancel()
         relistenTask = nil
         speech?.cancel()
@@ -347,6 +401,8 @@ public final class VoiceCall {
         listener.stop()
     }
 
+    private var heardSoFar: String { "\(finalText) \(interim)".trimmingCharacters(in: .whitespaces) }
+
     private func hear(_ event: ListeningEvent) {
         switch event {
         case .heard(let text, let isFinal):
@@ -356,24 +412,28 @@ public final class VoiceCall {
             } else {
                 interim = isEcho(text) ? "" : text.trimmingCharacters(in: .whitespaces)
             }
-            let heard = "\(finalText) \(interim)".trimmingCharacters(in: .whitespaces)
+            let heard = heardSoFar
             guard !heard.isEmpty else { return }
-            // You talking over them: they stop.
-            if !pushToTalk, speaking, VoiceText.words(heard).count >= 2 { cutOff(abortServer: true) }
-            self.heard = heard
-            if pushToTalk { return }
-            turnTimer?.cancel()
-            let delay = (isFinal && interim.isEmpty) ? min(endOfTurn, .milliseconds(320)) : endOfTurn
-            turnTimer = Task { [weak self] in
-                try? await Task.sleep(for: delay)
-                guard !Task.isCancelled else { return }
-                self?.endTurn()
+            let words = VoiceText.words(heard)
+            if words != lastWords {
+                lastWords = words
+                lastWordsAt = now()
             }
+            // You talking over them: they stop.
+            if !pushToTalk, speaking, words.count >= 2 { cutOff(abortServer: true) }
+            self.heard = heard
+            armTurnTimer()
         case .ended:
-            // Recognition stops on its own now and then (after a silence, or a minute); keep it going for the whole call.
+            // Recognition stops on its own now and then (a long silence, its one-minute limit), maybe mid-thought: what
+            // it heard stays part of your turn and the next session's words follow on. The pause timer decides when
+            // you're done, not the session.
             listening = false
             session += 1
-            if !pushToTalk, !finalText.isEmpty || !interim.isEmpty { endTurn() }
+            if !interim.isEmpty {
+                finalText = heardSoFar
+                interim = ""
+            }
+            armTurnTimer()
             if !pushToTalk || holding {
                 let delay = relisten
                 relistenTask?.cancel()
@@ -385,6 +445,21 @@ public final class VoiceCall {
             }
         case .failed(let message):
             fail(message)
+        }
+    }
+
+    /// Sends what you've said once you've paused long enough after your last new words: `endOfTurn`, or
+    /// `trailingEndOfTurn` when they trail off mid-thought. Hold-to-talk sends on release instead.
+    private func armTurnTimer() {
+        turnTimer?.cancel()
+        let heard = heardSoFar
+        guard !heard.isEmpty, !pushToTalk, !isOver else { return }
+        let pause = VoiceText.trailsOff(heard) ? trailingEndOfTurn : endOfTurn
+        let wait = pause - .milliseconds(Int64(max(0, now().timeIntervalSince(lastWordsAt)) * 1000))
+        turnTimer = Task { [weak self] in
+            if wait > .zero { try? await Task.sleep(for: wait) }
+            guard !Task.isCancelled else { return }
+            self?.endTurn()
         }
     }
 
@@ -416,9 +491,10 @@ public final class VoiceCall {
     /// You've stopped talking: what you said goes to them.
     private func endTurn() {
         turnTimer?.cancel()
-        let text = "\(finalText) \(interim)".trimmingCharacters(in: .whitespaces)
+        let text = heardSoFar
         finalText = ""
         interim = ""
+        lastWords = []
         guard !text.isEmpty, !isOver else { return }
         // A new session, so recognition's transcript starts over (it would otherwise still hold these words).
         if listening {
@@ -446,16 +522,51 @@ public final class VoiceCall {
 
     // MARK: Their voice
 
-    private var speaking: Bool { !playing.isEmpty || pending > 0 }
+    private var speaking: Bool { !playing.isEmpty || pending > 0 || !held.isEmpty }
 
-    /// Reads sentences out in order through Reverb-TTS, synthesizing each sentence on-device and playing it as soon as ready.
+    /// Queues a phrase of their reply. A short one ("Got it.") waits a moment to be read with the next one.
+    private func queue(_ phrase: String) {
+        let text = VoiceText.finished(phrase.trimmingCharacters(in: .whitespacesAndNewlines))
+        guard !text.isEmpty else { return }
+        held = held.isEmpty ? text : "\(held) \(text)"
+        guard VoiceText.isShortPhrase(held) else { return flushHeld() }
+        guard heldTimer == nil else { return }
+        let hold = shortPhraseHold
+        heldTimer = Task { [weak self] in
+            try? await Task.sleep(for: hold)
+            guard !Task.isCancelled, let self else { return }
+            self.heldTimer = nil
+            self.flushHeld()
+            self.settle()
+        }
+    }
+
+    private func flushHeld() {
+        heldTimer?.cancel()
+        heldTimer = nil
+        let text = held
+        held = ""
+        if !text.isEmpty { say([text]) }
+    }
+
+    private func dropHeld() {
+        heldTimer?.cancel()
+        heldTimer = nil
+        held = ""
+    }
+
+    /// Reads phrases out in order through Reverb-TTS, synthesizing each on-device and playing it as soon as it's ready,
+    /// a beat after the one before it.
     private func say(_ sentences: [String]) {
         for sentence in sentences {
             let trimmed = sentence.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { continue }
+            let gap = lastPhrase.isEmpty ? 0 : ReverbSampler.pauseAfter(lastPhrase)
+            lastPhrase = trimmed
+            nextPhrase += 1
+            let phrase = nextPhrase
             let generation = generation
             pending += 1
-            setPhase(.speaking)
             let synthesizer = synthesizer
             let voice = voice
             let language = language
@@ -474,7 +585,9 @@ public final class VoiceCall {
                         await MainActor.run { [weak self] in
                             guard let self, generation == self.generation, !self.isOver else { return }
                             self.recentlySaid.append((VoiceText.words(trimmed), self.now()))
-                            self.play(chunk, caption: trimmed)
+                            let starts = self.playedPhrase != phrase
+                            self.playedPhrase = phrase
+                            self.play(chunk, caption: trimmed, gapBefore: starts ? gap : 0)
                         }
                     }
                 } catch {
@@ -503,18 +616,23 @@ public final class VoiceCall {
         return batches
     }
 
-    private func play(_ samples: [Float], caption: String) {
+    /// Plays a piece after what's queued. A piece that starts a new phrase while the one before is still playing comes
+    /// `gapBefore` seconds after it (the beat after a sentence); once that one's done, the wait was the beat.
+    private func play(_ samples: [Float], caption: String, gapBefore: Double) {
         guard !samples.isEmpty, !isOver else { return }
         nextPiece += 1
         let piece = nextPiece
         let wasIdle = playingOrder.isEmpty
+        let silence = wasIdle ? 0 : Int((gapBefore * Double(VoiceText.sampleRate)).rounded())
+        let audio = silence > 0 ? [Float](repeating: 0, count: silence) + samples : samples
         playing.insert(piece)
         playingOrder.append((id: piece, caption: caption))
         if wasIdle {
             saying = caption
             appendTurn(role: .assistant, text: caption)
         }
-        player.play(samples) { [weak self] in
+        if phase != .speaking { setPhase(.speaking) }
+        player.play(audio) { [weak self] in
             guard let self, self.playing.remove(piece) != nil else { return }
             let previousCaption = self.playingOrder.first?.caption
             self.playingOrder.removeAll { $0.id == piece }
@@ -539,7 +657,9 @@ public final class VoiceCall {
         let active = speaking || waitingForReply || !replyDone
         guard active else { return }
         generation += 1
+        dropHeld()
         silence()
+        lastPhrase = ""
         pending = 0
         speech?.cancel()
         speech = nil

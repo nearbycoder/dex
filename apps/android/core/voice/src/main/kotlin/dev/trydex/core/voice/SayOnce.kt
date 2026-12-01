@@ -29,9 +29,15 @@ suspend fun sayOnce(
             warm.join()
         }
         val sentences = Voices.sentences(text).ifEmpty { listOf(text.trim()).filter { it.isNotEmpty() } }
+        var previous: String? = null
         for (sentence in sentences) {
+            // A beat between sentences, as on a call, while the one before is still playing.
+            var gap = previous?.let { ReverbSampler.pauseAfter(it) } ?: 0.0
+            previous = sentence
             speech.synthesizeStream(sentence, voice, language, updatedAt) { samples ->
-                if (samples.isNotEmpty()) player.play(samples)
+                if (samples.isEmpty()) return@synthesizeStream
+                player.play(if (gap > 0 && player.busy) withSilenceBefore(samples, gap) else samples)
+                gap = 0.0
             }
         }
         // Until the last piece has played.
@@ -43,4 +49,11 @@ suspend fun sayOnce(
         player.stop()
         player.close()
     }
+}
+
+/** [samples] after [seconds] of silence. */
+internal fun withSilenceBefore(samples: FloatArray, seconds: Double): FloatArray {
+    val silence = (seconds * Voices.SAMPLE_RATE).toInt()
+    if (silence <= 0) return samples
+    return FloatArray(silence + samples.size).also { System.arraycopy(samples, 0, it, silence, samples.size) }
 }

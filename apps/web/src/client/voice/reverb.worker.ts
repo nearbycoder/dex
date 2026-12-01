@@ -16,10 +16,12 @@ import {
   customVoiceUrl,
   decodeVoiceCodesB64,
   encodeVoiceCodesB64,
+  endsSentence,
   isCustomVoiceId,
   isPresetVoiceId,
   isReverbLanguage,
   normalizeVoiceId,
+  pauseAfter,
   presetVoiceUrl,
   REVERB_CODEBOOKS,
   REVERB_CODEC_RUNNTIME_REVISION,
@@ -260,26 +262,73 @@ function limitPeakAndSmoothEdges(samples: Float32Array) {
   }
 }
 
-/** Natural short breath pause (seconds) between streamed sub-chunks inside a single utterance. */
-function pauseAfterChunk(chunk: string): number {
-  const trimmed = chunk.replace(/[\s"'”’»)\]}]+$/, "")
-  if (trimmed.endsWith("...") || trimmed.endsWith("…")) return 0.35
-  switch (trimmed[trimmed.length - 1]) {
-    case "?":
-      return 0.26
-    case ".":
-      return 0.22
-    case "!":
-      return 0.18
-    case ";":
-    case ":":
-      return 0.18
-    case ",":
-    case "—":
-    case "–":
-      return 0.09
-    default:
-      return 0
+/**
+ * Reverb's own number of masked-diffusion passes. Fewer passes synthesize faster but commit more of the audio per
+ * pass, which smears consonants and garbles words; calls wait a moment longer for a voice that sounds right.
+ */
+const SPEAK_STEPS = 8
+
+const TRIM_WINDOW = VOICE_SAMPLE_RATE / 100
+/** Windows quieter than this (dBFS) are silence; more than 20 of them (200 ms) split two sounds. */
+const SILENCE_DBFS = -50
+const GAP_WINDOWS = 20
+/** A sound of at most 12 windows (120 ms) alone at an edge is a codec burst. */
+const BURST_WINDOWS = 12
+/** Silence kept on each side. */
+const KEEP_WINDOWS = 10
+
+/**
+ * ruNNtime's silence trim without its end cut, for a chunk that ends mid-sentence: the cut takes the last 0.2 s, where
+ * a sentence's audio is silent but a chunk cut mid-sentence is still speaking.
+ */
+function trimEdges(audio: Float32Array): Float32Array {
+  const count = Math.floor(audio.length / TRIM_WINDOW)
+  const loud: number[] = []
+  for (let w = 0; w < count; w++) {
+    let sq = 0
+    for (let i = w * TRIM_WINDOW; i < (w + 1) * TRIM_WINDOW; i++) sq += audio[i]! * audio[i]!
+    if (20 * Math.log10(Math.sqrt(sq / TRIM_WINDOW) + 1e-10) >= SILENCE_DBFS) loud.push(w)
+  }
+  if (!loud.length) return audio
+  let sounds: number[][] = [[loud[0]!]]
+  for (let i = 1; i < loud.length; i++) {
+    if (loud[i]! - loud[i - 1]! > GAP_WINDOWS) sounds.push([])
+    sounds[sounds.length - 1]!.push(loud[i]!)
+  }
+  if (sounds.length > 1 && sounds[0]!.length <= BURST_WINDOWS) sounds = sounds.slice(1)
+  if (sounds.length > 1 && sounds[sounds.length - 1]!.length <= BURST_WINDOWS) sounds = sounds.slice(0, -1)
+  const start = Math.max(sounds[0]![0]! - KEEP_WINDOWS, 0) * TRIM_WINDOW
+  const end = (sounds[sounds.length - 1]!.at(-1)! + 1 + KEEP_WINDOWS) * TRIM_WINDOW
+  return audio.slice(start, Math.min(end, audio.length))
+}
+
+/** "the text needs 612 frames, more than the 480 this device runs at once": a chunk too long for this GPU. */
+const isTooLong = (error: unknown) => error instanceof Error && /more than the \d+ this device runs at once/.test(error.message)
+
+/**
+ * `text` in `voice`, as trimmed audio. A chunk too long for this GPU's buffers in one pass is read in two halves
+ * (cut at a sentence, clause, or word near the middle), joined by the pause its mark calls for.
+ */
+async function synthesizeFitting(tts: TextToSpeech, text: string, voice: RunntimeVoice, steps: number, seed: number, depth = 0): Promise<Float32Array> {
+  try {
+    if (endsSentence(text)) return await tts.synthesize(text, voice, { steps, seed })
+    return trimEdges(await tts.synthesize(text, voice, { steps, seed, raw: true }))
+  } catch (error) {
+    const halves = isTooLong(error) && depth < 4 ? splitVoiceChunks(text, Math.ceil(text.length / 2), Math.ceil(text.length / 2)) : []
+    if (halves.length < 2) throw error
+    const parts: Float32Array[] = []
+    for (let i = 0; i < halves.length; i++) {
+      const part = await synthesizeFitting(tts, halves[i]!, voice, steps, seed + i, depth + 1)
+      parts.push(part)
+      if (i < halves.length - 1) parts.push(new Float32Array(Math.round(pauseAfter(halves[i]!) * VOICE_SAMPLE_RATE)))
+    }
+    const joined = new Float32Array(parts.reduce((sum, part) => sum + part.length, 0))
+    let offset = 0
+    for (const part of parts) {
+      joined.set(part, offset)
+      offset += part.length
+    }
+    return joined
   }
 }
 
@@ -345,20 +394,16 @@ self.onmessage = ({ data }: MessageEvent<ReverbRequest>) => {
         const text = data.text.trim()
         if (text) {
           const chunks = splitVoiceChunks(text)
-          // 4 diffusion steps gives ~20-25% faster WebGPU synthesis per chunk with clean, natural clarity.
-          const steps = data.steps ?? 4
+          const steps = data.steps ?? SPEAK_STEPS
           const baseSeed = data.seed ?? Math.floor(Math.random() * 0x7fffffff)
           for (let i = 0; i < chunks.length; i++) {
             if (data.generation !== undefined && data.generation <= cancelledGeneration) break
             const chunkText = chunks[i]!
-            const samples = await tts.synthesize(chunkText, voiceForLang, {
-              steps,
-              seed: baseSeed + i
-            })
+            const samples = await synthesizeFitting(tts, chunkText, voiceForLang, steps, baseSeed + i * 7)
             if (data.generation !== undefined && data.generation <= cancelledGeneration) break
             const rawCopy = new Float32Array(samples)
             limitPeakAndSmoothEdges(rawCopy)
-            const pause = i < chunks.length - 1 ? pauseAfterChunk(chunkText) : 0
+            const pause = i < chunks.length - 1 ? pauseAfter(chunkText) : 0
             const pauseSamples = pause > 0 ? Math.round(pause * VOICE_SAMPLE_RATE) : 0
             let copy = rawCopy
             if (pauseSamples > 0) {

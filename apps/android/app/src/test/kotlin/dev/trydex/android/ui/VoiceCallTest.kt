@@ -23,6 +23,7 @@ import dev.trydex.android.testing.awaitText
 import dev.trydex.android.ui.nav.routesFor
 import dev.trydex.core.model.Voice
 import dev.trydex.core.voice.RecognitionEvent
+import dev.trydex.core.voice.VoiceCall
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.After
@@ -78,11 +79,13 @@ class VoiceCallTest {
         rule.onNodeWithTag("call-status").assertTextEquals("Listening")
         assertThat(voice.claims).isEqualTo(1)
 
-        // You speak: your words show, and the end of the utterance sends them, marked as spoken.
+        // You speak: your words show, and a pause after them sends them, marked as spoken.
         val recognition = voice.recognitions.single()
         rule.runOnUiThread { recognition.hear(RecognitionEvent.Partial("what are we")) }
         rule.awaitTag("call-heard").assertTextEquals("“what are we”")
         rule.runOnUiThread { recognition.hear(RecognitionEvent.Final("what are we making"), RecognitionEvent.Ended) }
+        assertThat(harness.fake.spoken).isEmpty()
+        rule.runOnUiThread { shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(VoiceCall.END_OF_TURN_MS + 100)) }
         awaitCall { harness.fake.spoken.isNotEmpty() }
         assertThat(harness.fake.spoken).containsExactly("what are we making")
 

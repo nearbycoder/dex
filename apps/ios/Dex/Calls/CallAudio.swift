@@ -179,6 +179,10 @@ final class SpeechRecognizer: SpeechListening {
     private var task: SFSpeechRecognitionTask?
     /// Bumped by every start and stop: a session that's been replaced is ignored.
     private var session = 0
+    /// The current session's whole transcript (recognition may start its own over after a pause).
+    private var transcript = SpeechTranscript()
+    /// Speech recognition and the microphone were allowed (once allowed, iOS ends the app if that's taken back).
+    private static var allowed = false
 
     init(audio: CallAudio) {
         self.audio = audio
@@ -187,13 +191,21 @@ final class SpeechRecognizer: SpeechListening {
     func start(_ events: @escaping @MainActor (ListeningEvent) -> Void) {
         session += 1
         let current = session
+        // Once allowed, a new session starts right away: the microphone's next buffer goes to it, so the words said
+        // while one session hands over to the next aren't lost.
+        if Self.allowed { return ready(session: current, events: events) }
         Task {
             if let problem = await Self.permission() { return events(.failed(problem)) }
+            Self.allowed = true
             guard session == current else { return }
-            guard let recognizer, recognizer.isAvailable else { return events(.failed("Speech recognition isn't available right now.")) }
-            do { try audio.start() } catch { return events(.failed("No microphone was found.")) }
-            begin(recognizer, session: current, events: events)
+            ready(session: current, events: events)
         }
+    }
+
+    private func ready(session current: Int, events: @escaping @MainActor (ListeningEvent) -> Void) {
+        guard let recognizer, recognizer.isAvailable else { return events(.failed("Speech recognition isn't available right now.")) }
+        do { try audio.start() } catch { return events(.failed("No microphone was found.")) }
+        begin(recognizer, session: current, events: events)
     }
 
     private func begin(_ recognizer: SFSpeechRecognizer, session current: Int, events: @escaping @MainActor (ListeningEvent) -> Void) {
@@ -202,24 +214,27 @@ final class SpeechRecognizer: SpeechListening {
         request.requiresOnDeviceRecognition = recognizer.supportsOnDeviceRecognition
         request.addsPunctuation = true
         request.taskHint = .dictation
+        transcript = SpeechTranscript()
         audio.microphone.withLock { $0 = request }
-        task = Self.recognize(request, with: recognizer) { [weak self] text, isFinal, over in
+        task = Self.recognize(request, with: recognizer) { [weak self] text, isFinal, segmentEnded, over in
             guard let self, self.session == current else { return }
-            if let text, !text.isEmpty { events(.heard(text, isFinal: isFinal)) }
+            if let text, !text.isEmpty { events(.heard(self.transcript.update(text, segmentEnded: segmentEnded), isFinal: isFinal)) }
             guard over, self.session == current else { return }
             self.finish()
             events(.ended)
         }
     }
 
-    /// Starts a task whose results come to `update` on the main actor (the recognizer calls back on its own queue).
+    /// Starts a task whose results come to `update` on the main actor (the recognizer calls back on its own queue):
+    /// the text, whether it's final, whether it ended an utterance (it carries speech metadata), and whether it's over.
     nonisolated private static func recognize(_ request: SFSpeechAudioBufferRecognitionRequest, with recognizer: SFSpeechRecognizer,
-                                              update: @escaping @MainActor (String?, Bool, Bool) -> Void) -> SFSpeechRecognitionTask {
+                                              update: @escaping @MainActor (String?, Bool, Bool, Bool) -> Void) -> SFSpeechRecognitionTask {
         recognizer.recognitionTask(with: request) { result, error in
             let text = result?.bestTranscription.formattedString
             let isFinal = result?.isFinal ?? false
+            let segmentEnded = result?.speechRecognitionMetadata != nil
             let over = error != nil || isFinal
-            Task { @MainActor in update(text, isFinal, over) }
+            Task { @MainActor in update(text, isFinal, segmentEnded, over) }
         }
     }
 

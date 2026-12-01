@@ -473,12 +473,20 @@ const RE_TRAIL_DIGIT = /\d\.\s*$/
 const RE_CLAUSE_CHARS = /^[,;:—–]$/
 
 /**
- * Low-latency streaming phrase splitter for live voice calls:
+ * A run-on sentence is split at a clause pause (`,` `;` `:` `—` `–`) once the part before it is at least this long
+ * (characters and words), so a long first sentence doesn't hold back the voice; anything shorter is read whole.
+ * Reverb-TTS reads each piece on its own, so a sentence cut into fragments loses its intonation and sounds rushed.
+ */
+export const FIRST_CLAUSE_MIN_CHARS = 80
+export const FIRST_CLAUSE_MIN_WORDS = 12
+export const CLAUSE_MIN_CHARS = 120
+export const CLAUSE_MIN_WORDS = 18
+
+/**
+ * Streaming phrase splitter for live voice calls:
  * - Emits a completed sentence as soon as whitespace follows `.`, `!`, `?`, or `…` (no waiting for sentence 2).
- * - Flushes an early first clause at `,`, `;`, `:`, `—`, `–` once it has >= 5 words and >= 24 chars so the first
- *   spoken words begin playing while the LLM is still streaming the rest of the sentence.
- * - Splits very long run-on sentences at clause pauses (>= 11 words and >= 55 chars) so Reverb-TTS streams
- *   piece-by-piece instead of waiting for one giant chunk.
+ * - Reads sentences whole. Only a long run-on sentence is split, at a clause pause, once the part before it has
+ *   reached FIRST_CLAUSE_MIN_* (the first phrase of a reply) or CLAUSE_MIN_* (later ones).
  */
 export function phraseStream() {
   let lastRaw = ""
@@ -488,8 +496,8 @@ export function phraseStream() {
   const countWords = (s: string) => (s.match(RE_WORD_COUNT) ?? []).length
 
   const findNextFlush = (remaining: string, isFirst: boolean, hasTrailingBreak: boolean): number => {
-    const minClauseWords = isFirst ? 5 : 11
-    const minClauseChars = isFirst ? 24 : 55
+    const minClauseWords = isFirst ? FIRST_CLAUSE_MIN_WORDS : CLAUSE_MIN_WORDS
+    const minClauseChars = isFirst ? FIRST_CLAUSE_MIN_CHARS : CLAUSE_MIN_CHARS
     for (let i = 0; i < remaining.length; i++) {
       const ch = remaining[i]!
       // Paragraph break with content before and after
@@ -581,10 +589,86 @@ export function phraseStream() {
 }
 
 /**
- * Splits a long spoken utterance into short streaming chunks (preferring sentence boundaries, then clause pauses,
- * then words) so TTS yields its first audio quickly instead of synthesizing one giant clip.
+ * A spoken phrase this short (in words) is held for a moment so it's read together with the sentence after it:
+ * Reverb-TTS reads "Got it." alone slowly and oddly, and "Got it. Here's what I found." naturally.
  */
-export function splitVoiceChunks(text: string, firstMaxChars = 85, nextMaxChars = 135): string[] {
+export const SHORT_PHRASE_WORDS = 4
+/** How long a short phrase waits for the next one before it's read on its own. */
+export const SHORT_PHRASE_HOLD_MS = 600
+
+export const isShortPhrase = (text: string) => (text.match(RE_WORD_COUNT) ?? []).length < SHORT_PHRASE_WORDS
+
+/**
+ * The pause, in seconds, after a spoken piece that ends with `text`'s last mark, before the next one (Reverb-TTS's
+ * `pause_after`, which its long-text reader puts between chunks): a beat after a sentence, a breath after a comma.
+ */
+export function pauseAfter(text: string): number {
+  const end = text.replace(/[\s"'”’»)\]}]+$/, "")
+  if (end.endsWith("...") || end.endsWith("…")) return 1
+  switch (end[end.length - 1]) {
+    case ".":
+      return 0.375
+    case "?":
+      return 0.5
+    case "!":
+      return 0.25
+    case ";":
+      return 0.4
+    case ",":
+      return 0.13
+    case ":":
+      return 0.25
+    case "-":
+    case "—":
+    case "–":
+      return 0.2
+    default:
+      return 0
+  }
+}
+
+/**
+ * Whether a spoken chunk ends a sentence (`.` `!` `?` `…`, before any closing quotes or brackets). Only then does
+ * Reverb's audio end in silence that its 0.2 s end cut can take; a chunk ending mid-sentence is still speaking there.
+ */
+export const endsSentence = (text: string) => /[.!?…]$/.test(text.replace(/[\s"'”’»)\]}]+$/, ""))
+
+/** How long after your last new words a pause counts as the end of what you're saying. */
+export const END_OF_TURN_MS = 1_200
+/** The same, when your words so far trail off mid-thought ("and", "the", "um", a comma): you're probably going on. */
+export const TRAILING_END_OF_TURN_MS = 2_200
+
+/** Words a thought rarely ends on: after one of these, a pause is a breath or a search for the next word. */
+const TRAILING_WORDS = new Set([
+  "a", "an", "the",
+  "and", "but", "or", "nor", "so", "because", "cause", "cuz", "if", "although", "though", "unless", "whether", "while",
+  "whereas", "than", "plus", "also", "as",
+  "of", "to", "for", "with", "into", "onto", "from", "in", "at", "about",
+  "my", "your", "our", "their", "i",
+  "um", "umm", "uh", "uhh", "uhm", "er", "erm", "ah", "hmm", "like", "just",
+  "gonna", "wanna", "gotta"
+])
+
+/** Whether what you've said so far stops mid-thought: on a comma or dash, an ellipsis, or a word like "and" or "the". */
+export function trailsOff(text: string): boolean {
+  const body = text.replace(/[\s"'”’»)\]}]+$/, "")
+  if (!body) return false
+  if (body.endsWith("...") || body.endsWith("…")) return true
+  if (/[,;:—–-]$/.test(body)) return true
+  if (/[.!?]$/.test(body)) return false
+  const words = body.toLowerCase().match(RE_WORD_COUNT)
+  return words ? TRAILING_WORDS.has(words[words.length - 1]!) : false
+}
+
+/** How long a pause after `text` (what you've said so far) has to be before it's sent. */
+export const endOfTurnDelay = (text: string) => (trailsOff(text) ? TRAILING_END_OF_TURN_MS : END_OF_TURN_MS)
+
+/**
+ * Splits a spoken phrase into chunks Reverb-TTS reads in one pass each, preferring sentence boundaries, then clause
+ * pauses, then words. Phrases are sentence-sized already, so this only cuts very long ones: fewer, longer chunks keep
+ * the voice's intonation whole.
+ */
+export function splitVoiceChunks(text: string, firstMaxChars = 240, nextMaxChars = 240): string[] {
   const cleaned = text.replace(/\s+/g, " ").trim()
   if (!cleaned) return []
   if (cleaned.length <= firstMaxChars) return [cleaned]

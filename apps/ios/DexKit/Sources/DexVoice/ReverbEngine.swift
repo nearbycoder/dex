@@ -129,7 +129,8 @@ final class ReverbExecuTorchRunner: @unchecked Sendable {
                 frames: frames,
                 steps: steps,
                 remaskRatio: remaskRatio,
-                seed: seed &+ UInt32(chunkIndex)
+                seed: seed &+ UInt32(chunkIndex),
+                endsSentence: ReverbSampler.endsSentence(chunk)
             )
             let pause = ReverbSampler.pauseAfter(chunk)
             if chunkIndex < chunks.count - 1, pause > 0 {
@@ -151,7 +152,8 @@ final class ReverbExecuTorchRunner: @unchecked Sendable {
         frames: Int,
         steps: Int,
         remaskRatio: Double,
-        seed: UInt32
+        seed: UInt32,
+        endsSentence: Bool
     ) throws -> [Float] {
         // 1. Prefill prompt + reference audio codes -> K/V cache (Float16 tensor Value kept opaque across calls)
         let idsTensor = Tensor<Int64>(ids, shape: [ids.count])
@@ -214,7 +216,8 @@ final class ReverbExecuTorchRunner: @unchecked Sendable {
         guard let audioTensor: Tensor<Float> = decodeOut.first?.tensor() else {
             throw VoiceError("Reverb codec decoder returned no audio.")
         }
-        return ReverbSampler.postprocess(audioTensor.scalars())
+        // The end cut takes the noise that can follow a sentence's last silence; mid-sentence it would take speech.
+        return ReverbSampler.postprocess(audioTensor.scalars(), endCut: endsSentence ? ReverbSampler.defaultEndCut : 0)
     }
 }
 

@@ -104,10 +104,63 @@ private func voiceFixture(_ name: String) throws -> Data {
         #expect(stream.take("Hey Josh! Ask Dr. Smith today. ") == ["Ask Dr. Smith today."])
         #expect(stream.rest("Hey Josh! Ask Dr. Smith today. Thanks!") == ["Thanks!"])
 
+        // An ordinary sentence with commas is read whole: cutting it at a comma breaks its intonation.
         var clause = VoicePhraseStream()
-        #expect(clause.take("Hey Josh, I just checked on that, ").isEmpty)
-        #expect(clause.take("Hey Josh, I just checked on that, and") == ["Hey Josh, I just checked on that,"])
-        #expect(clause.rest("Hey Josh, I just checked on that, and everything is ready.") == ["and everything is ready."])
+        #expect(clause.take("Hey Josh, I just checked on that, and").isEmpty)
+        #expect(clause.rest("Hey Josh, I just checked on that, and everything is ready.") == ["Hey Josh, I just checked on that, and everything is ready."])
+
+        // Only a long run-on sentence is split, at the first clause pause past `firstClauseMin*`.
+        let text = "I looked through the whole repository this morning and went over every one of the failing tests, and the problem turns out to be a stale cache in the build step."
+        var runOn = VoicePhraseStream()
+        let said = runOn.take(String(text.prefix(120))) + runOn.rest(text)
+        #expect(said == [
+            "I looked through the whole repository this morning and went over every one of the failing tests,",
+            "and the problem turns out to be a stale cache in the build step."
+        ])
+    }
+
+    @Test func aPauseEndsYourTurnSoonerAfterAFinishedThought() {
+        for done in ["what's the weather like tomorrow", "can you help me", "turn the lights on", "Is it ready?", "okay"] {
+            #expect(!VoiceText.trailsOff(done), "\(done)")
+            #expect(VoiceText.endOfTurnDelay(done) == VoiceText.endOfTurn)
+        }
+        for going in ["I want to check the", "can you look at my", "it's for the launch and", "so um", "first,", "well...", "because", "what's the weather in", "and then \u{2014}"] {
+            #expect(VoiceText.trailsOff(going), "\(going)")
+            #expect(VoiceText.endOfTurnDelay(going) == VoiceText.trailingEndOfTurn)
+        }
+        #expect(VoiceText.endOfTurn >= .seconds(1) && VoiceText.trailingEndOfTurn > VoiceText.endOfTurn)
+        for short in ["Got it.", "Sure thing!", "Great question."] { #expect(VoiceText.isShortPhrase(short)) }
+        for whole in ["Sure, I can help.", "Let me check on that for you."] { #expect(!VoiceText.isShortPhrase(whole)) }
+    }
+
+    @Test func pausesAndEndCutFollowTheChunksLastMark() {
+        #expect(ReverbSampler.pauseAfter("All done.") == 0.375)
+        #expect(ReverbSampler.pauseAfter("Ready?") == 0.5)
+        #expect(ReverbSampler.pauseAfter("First,") == 0.13)
+        #expect(ReverbSampler.pauseAfter("Well\u{2026}") == 1)
+        #expect(ReverbSampler.pauseAfter("and then \u{2014}") == 0.2)
+        for sentence in ["All done.", "Really?", "Wow!", "He said \"stop.\"", "(It works.)"] { #expect(ReverbSampler.endsSentence(sentence), "\(sentence)") }
+        for mid in ["high of seventy-two degrees,", "sunny with a", "first:"] { #expect(!ReverbSampler.endsSentence(mid), "\(mid)") }
+    }
+
+    @Test func aSessionsTranscriptKeepsWhatCameBeforeRecognitionStartedOver() {
+        var transcript = SpeechTranscript()
+        #expect(transcript.update("Remind") == "Remind")
+        #expect(transcript.update("Remind me to call") == "Remind me to call")
+        // Revisions replace the guess.
+        #expect(transcript.update("Remind me to call,", segmentEnded: true) == "Remind me to call,")
+        // After an utterance ends, recognition may start its transcript over: the words before stay.
+        #expect(transcript.update("My") == "Remind me to call, My")
+        #expect(transcript.update("My sister tomorrow.") == "Remind me to call, My sister tomorrow.")
+        // Or carry on with the whole transcript, which then isn't doubled.
+        var whole = SpeechTranscript()
+        _ = whole.update("Set a timer", segmentEnded: true)
+        #expect(whole.update("Set a timer for ten minutes") == "Set a timer for ten minutes")
+        // Without an utterance's end, only a clearly new, shorter guess counts as starting over.
+        var heuristic = SpeechTranscript()
+        _ = heuristic.update("What is the weather")
+        #expect(heuristic.update("What's the weather") == "What's the weather")
+        #expect(heuristic.update("In Chicago") == "What's the weather In Chicago")
     }
 }
 
@@ -502,7 +555,8 @@ func until(_ condition: @MainActor () -> Bool, sourceLocation: SourceLocation = 
         let player = MockPlayer(speed: speed)
         let sent = Sent()
         let call = VoiceCall(voice: .enFemaleNarrator, listener: listener, synthesizer: synthesizer, player: player,
-                             endOfTurn: .milliseconds(60), relisten: .milliseconds(20)) { text in
+                             endOfTurn: .milliseconds(60), trailingEndOfTurn: .milliseconds(250), relisten: .milliseconds(20),
+                             shortPhraseHold: .milliseconds(30)) { text in
             if let failure = sent.failure { throw failure }
             sent.texts.append(text)
         }
@@ -532,14 +586,15 @@ func until(_ condition: @MainActor () -> Bool, sourceLocation: SourceLocation = 
         s.listener.hear("hello")
         try await until { s.call.phase == .thinking }
         s.call.reply(CallReply(key: "1", text: "Hi there! How", done: false))
-        #expect(s.call.phase == .speaking)
+        // A short phrase waits a moment for the next one, then it's read on its own; it's thinking until it plays.
+        #expect(s.call.phase == .thinking)
         try await until { s.player.waiting == 1 }
         #expect(await s.synthesizer.requests == ["Hi there!"])
         #expect(s.call.saying == "Hi there!" && s.call.status == "Speaking")
         s.call.reply(CallReply(key: "1", text: "Hi there! How are **you** today? Fine", done: false))
         s.call.reply(CallReply(key: "1", text: "Hi there! How are **you** today? Fine `thanks`", done: true))
         try await until { s.player.waiting == 3 }
-        #expect(await s.synthesizer.requests == ["Hi there!", "How are you today?", "Fine thanks"])
+        #expect(await s.synthesizer.requests == ["Hi there!", "How are you today?", "Fine thanks."])
         s.player.finishNext()
         s.player.finishNext()
         #expect(s.call.phase == .speaking)
@@ -567,11 +622,27 @@ func until(_ condition: @MainActor () -> Bool, sourceLocation: SourceLocation = 
         let s = try await makeCall(synthesizer: synthesizer)
         s.listener.hear("go")
         try await until { s.call.phase == .thinking }
-        s.call.reply(CallReply(key: "1", text: "First one. Second", done: false))
-        s.call.reply(CallReply(key: "1", text: "First one. Second one. Third", done: false))
-        s.call.reply(CallReply(key: "1", text: "First one. Second one. Third one.", done: true))
+        s.call.reply(CallReply(key: "1", text: "First one is slow. Second", done: false))
+        s.call.reply(CallReply(key: "1", text: "First one is slow. Second one is quick. Third", done: false))
+        s.call.reply(CallReply(key: "1", text: "First one is slow. Second one is quick. Third one too.", done: true))
         try await until { s.player.waiting == 3 }
-        #expect(await synthesizer.spoken == ["First one.", "Second one.", "Third one."])
+        #expect(await synthesizer.spoken == ["First one is slow.", "Second one is quick.", "Third one too."])
+    }
+
+    @Test func aShortPhraseIsReadWithTheNextAndPhrasesGetABeatBetweenThem() async throws {
+        let s = try await makeCall()
+        s.listener.hear("hello")
+        try await until { s.call.phase == .thinking }
+        s.call.reply(CallReply(key: "1", text: "Got it. ", done: false))
+        s.call.reply(CallReply(key: "1", text: "Got it. Here's what I found in the docs. It", done: false))
+        try await until { s.player.waiting == 1 }
+        #expect(await s.synthesizer.requests == ["Got it. Here's what I found in the docs."])
+        s.call.reply(CallReply(key: "1", text: "Got it. Here's what I found in the docs. It works with any voice.", done: true))
+        try await until { s.player.waiting == 2 }
+        // The next phrase starts with Reverb's beat after a full stop, since the one before is still playing.
+        let first = s.player.played[0], second = s.player.played[1]
+        #expect(!first.prefix(100).allSatisfy { $0 == 0 })
+        #expect(second.prefix(Int(0.375 * Double(VoiceText.sampleRate))).allSatisfy { $0 == 0 })
     }
 
     @Test func aReplyFromBeforeTheCallIsntRead() async throws {
@@ -631,13 +702,23 @@ func until(_ condition: @MainActor () -> Bool, sourceLocation: SourceLocation = 
         #expect(s.listener.isListening && s.listener.sessions == 2 && s.call.status == "Listening")
     }
 
-    @Test func recognitionStartsAgainWhenItStops() async throws {
+    @Test func recognitionStartsAgainWhenItStopsAndYourWordsCarryOn() async throws {
         let s = try await makeCall()
-        s.listener.hear("half a")
+        // The session ending by itself isn't the end of your turn: the pause after your words is.
+        s.listener.hear("remind me to")
         s.listener.end()
-        #expect(s.sent.texts.isEmpty)
-        try await until { s.sent.texts == ["half a"] }
         try await until { s.listener.isListening && s.listener.sessions == 2 }
+        #expect(s.sent.texts.isEmpty)
+        s.listener.hear("call my sister")
+        try await until { s.sent.texts == ["remind me to call my sister"] }
+    }
+
+    @Test func wordsThatTrailOffWaitLonger() async throws {
+        let s = try await makeCall()
+        s.listener.hear("can you check the")
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(s.sent.texts.isEmpty)
+        try await until { s.sent.texts == ["can you check the"] }
     }
 
     @Test func endingStopsEverything() async throws {

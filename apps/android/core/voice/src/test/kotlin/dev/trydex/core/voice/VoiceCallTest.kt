@@ -5,6 +5,7 @@ import dev.trydex.core.client.VoiceException
 import dev.trydex.core.model.CallReply
 import dev.trydex.core.model.ReverbLanguage
 import dev.trydex.core.model.Voice
+import dev.trydex.core.model.Voices
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.launch
@@ -62,16 +63,19 @@ class VoiceCallTest {
     }
 
     private class FakePlayer : CallPlayer {
-        val queued = mutableListOf<Float>()
-        val played = mutableListOf<Float>()
+        /** The pieces waiting to be heard; the first is playing. */
+        val queued = mutableListOf<FloatArray>()
+        /** Every piece played, in order. */
+        val pieces = mutableListOf<FloatArray>()
+        val played get() = pieces.flatMap { it.toList() }
         var stops = 0
         var closed = false
         override var onIdle: (() -> Unit)? = null
         override fun play(samples: FloatArray, onStart: () -> Unit) {
             // Nothing before it: it starts at once; else when what's ahead of it has played.
             if (queued.isEmpty()) onStart() else waiting += onStart
-            queued += samples.toList()
-            played += samples.toList()
+            queued += samples
+            pieces += samples
         }
         private val waiting = mutableListOf<() -> Unit>()
         /** The piece playing now has finished; the next starts. */
@@ -104,8 +108,8 @@ class VoiceCallTest {
         val sent = mutableListOf<String>()
         val call = VoiceCall(Voice.M2, { sent += it }, recognition, speech, player, scope.backgroundScope) { scope.testScheduler.currentTime }
         val phase get() = call.state.value.phase
-        /** What was said aloud, in order. */
-        fun said() = player.played.map { speech.synthesized[it.toInt() - 1].first }
+        /** What was said aloud, in order (the pauses between phrases are silence). */
+        fun said() = player.played.filter { it > 0f }.map { speech.synthesized[it.toInt() - 1].first }
     }
 
     private fun TestScope.started(): Setup = Setup(this).also {
@@ -137,6 +141,11 @@ class VoiceCallTest {
 
         s.call.reply(CallReply("r1", "Hey you. What are", done = false))
         runCurrent()
+        // A short phrase waits a moment for the next one; with none yet, it's read on its own.
+        assertThat(s.phase).isEqualTo(CallPhase.Thinking)
+        assertThat(s.speech.requests).isEmpty()
+        advanceTimeBy(Voices.SHORT_PHRASE_HOLD_MS + 1)
+        runCurrent()
         assertThat(s.phase).isEqualTo(CallPhase.Speaking)
         assertThat(s.call.state.value.saying).isEqualTo("Hey you.")
         assertThat(s.speech.synthesized.map { it.second }.distinct()).containsExactly(Voice.M2)
@@ -161,7 +170,7 @@ class VoiceCallTest {
         // Your words with no reply yet, then theirs.
         s.recognition.hear(RecognitionEvent.Final("hi"))
         s.recognition.hear(RecognitionEvent.Ended)
-        runCurrent()
+        advanceTimeBy(VoiceCall.END_OF_TURN_MS + 1)
         assertThat(s.sent).containsExactly("hi")
         s.call.reply(null)
         s.call.reply(CallReply("new", "Hi!", done = true))
@@ -173,7 +182,8 @@ class VoiceCallTest {
         val s = started()
         s.recognition.hear(RecognitionEvent.Final("tell me a story"))
         s.recognition.hear(RecognitionEvent.Ended)
-        advanceTimeBy(VoiceCall.RESTART_MS + 1)
+        advanceTimeBy(VoiceCall.END_OF_TURN_MS + 1)
+        assertThat(s.sent).containsExactly("tell me a story")
         s.call.reply(CallReply("r1", "Once upon a time. There was a cat. It", done = false))
         runCurrent()
         assertThat(s.phase).isEqualTo(CallPhase.Speaking)
@@ -196,13 +206,14 @@ class VoiceCallTest {
         s.call.reply(CallReply("r2", "Okay, stopping.", done = true))
         runCurrent()
         assertThat(s.said().last()).isEqualTo("Okay, stopping.")
+        assertThat(s.recognition.starts).isEqualTo(2)
     }
 
     @Test fun theirOwnVoiceInTheMicrophoneIsntYou() = runTest {
         val s = started()
         s.recognition.hear(RecognitionEvent.Final("hello"))
         s.recognition.hear(RecognitionEvent.Ended)
-        advanceTimeBy(VoiceCall.RESTART_MS + 1)
+        advanceTimeBy(VoiceCall.END_OF_TURN_MS + 1)
         s.call.reply(CallReply("r1", "What are we making today? Tell me", done = false))
         runCurrent()
         assertThat(s.phase).isEqualTo(CallPhase.Speaking)
@@ -228,29 +239,33 @@ class VoiceCallTest {
         val s = started()
         s.recognition.hear(RecognitionEvent.Final("go"))
         s.recognition.hear(RecognitionEvent.Ended)
-        advanceTimeBy(VoiceCall.RESTART_MS + 1)
+        advanceTimeBy(VoiceCall.END_OF_TURN_MS + 1)
         val slow = CompletableDeferred<Unit>()
-        s.speech.gates["First one."] = slow
-        s.call.reply(CallReply("r1", "First one. Second", done = false))
-        s.call.reply(CallReply("r1", "First one. Second one. Third", done = false))
+        s.speech.gates["First one is slow."] = slow
+        s.call.reply(CallReply("r1", "First one is slow. Second", done = false))
+        s.call.reply(CallReply("r1", "First one is slow. Second one is quick. Third", done = false))
         runCurrent()
         // The second batch waits for the first: nothing out of order.
-        assertThat(s.speech.requests).containsExactly("First one.")
+        assertThat(s.speech.requests).containsExactly("First one is slow.")
         assertThat(s.player.played).isEmpty()
+        assertThat(s.phase).isEqualTo(CallPhase.Thinking)
         slow.complete(Unit)
         runCurrent()
-        assertThat(s.speech.requests).containsExactly("First one.", "Second one.").inOrder()
-        // The first is still playing when the second is fetched and queued behind it.
+        assertThat(s.speech.requests).containsExactly("First one is slow.", "Second one is quick.").inOrder()
+        // The first is still playing when the second is fetched and queued behind it, a beat after it.
         assertThat(s.player.busy).isTrue()
-        s.call.reply(CallReply("r1", "First one. Second one. Third one.", done = true))
+        val beat = (0.375 * Voices.SAMPLE_RATE).toInt()
+        assertThat(s.player.pieces[1].size).isEqualTo(beat + 1)
+        assertThat(s.player.pieces[1].take(beat).all { it == 0f }).isTrue()
+        s.call.reply(CallReply("r1", "First one is slow. Second one is quick. Third one too.", done = true))
         runCurrent()
-        assertThat(s.said()).containsExactly("First one.", "Second one.", "Third one.").inOrder()
+        assertThat(s.said()).containsExactly("First one is slow.", "Second one is quick.", "Third one too.").inOrder()
         assertThat(s.phase).isEqualTo(CallPhase.Speaking)
         // The caption is the sentence playing, not the last one made.
-        assertThat(s.call.state.value.saying).isEqualTo("First one.")
+        assertThat(s.call.state.value.saying).isEqualTo("First one is slow.")
         s.player.next()
         runCurrent()
-        assertThat(s.call.state.value.saying).isEqualTo("Second one.")
+        assertThat(s.call.state.value.saying).isEqualTo("Second one is quick.")
         s.player.drain()
         runCurrent()
         assertThat(s.phase).isEqualTo(CallPhase.Listening)
@@ -272,21 +287,72 @@ class VoiceCallTest {
         assertThat(s.recognition.starts).isEqualTo(2)
     }
 
-    @Test fun anUtteranceThatEndsIsSentAtOnceAndListeningGoesOn() = runTest {
+    @Test fun anUtteranceThatEndsIsSentAfterThePauseAndListeningGoesOn() = runTest {
         val s = started()
         s.recognition.hear(RecognitionEvent.Partial("good"))
         s.recognition.hear(RecognitionEvent.Final("good morning"))
         s.recognition.hear(RecognitionEvent.Ended)
-        assertThat(s.sent).isEmpty()
         runCurrent()
-        assertThat(s.sent).containsExactly("good morning")
+        // The recognizer ending its session isn't the end of your turn: the pause after your words is.
+        assertThat(s.sent).isEmpty()
         advanceTimeBy(VoiceCall.RESTART_MS + 1)
         assertThat(s.recognition.starts).isEqualTo(2)
+        advanceTimeBy(VoiceCall.END_OF_TURN_MS)
+        assertThat(s.sent).containsExactly("good morning")
+        // The session that started after your words keeps listening.
+        assertThat(s.recognition.cancels).isEqualTo(0)
         // Silence ends a session too: it just starts again.
         s.recognition.hear(RecognitionEvent.Ended)
         advanceTimeBy(VoiceCall.RESTART_MS + 1)
         assertThat(s.recognition.starts).isEqualTo(3)
         assertThat(s.sent).hasSize(1)
+    }
+
+    @Test fun aSessionThatEndsMidThoughtCarriesItsWordsIntoTheNext() = runTest {
+        val s = started()
+        s.recognition.hear(RecognitionEvent.Partial("remind me to call"))
+        s.recognition.hear(RecognitionEvent.Ended)
+        advanceTimeBy(VoiceCall.RESTART_MS + 1)
+        assertThat(s.recognition.starts).isEqualTo(2)
+        s.recognition.hear(RecognitionEvent.Partial("my sister"))
+        advanceTimeBy(VoiceCall.END_OF_TURN_MS - 1)
+        assertThat(s.sent).isEmpty()
+        assertThat(s.call.state.value.heard).isEqualTo("remind me to call my sister")
+        advanceTimeBy(2)
+        assertThat(s.sent).containsExactly("remind me to call my sister")
+    }
+
+    @Test fun wordsThatTrailOffWaitLonger() = runTest {
+        val s = started()
+        s.recognition.hear(RecognitionEvent.Partial("can you check the"))
+        advanceTimeBy(VoiceCall.END_OF_TURN_MS + 100)
+        assertThat(s.sent).isEmpty()
+        s.recognition.hear(RecognitionEvent.Partial("can you check the weather"))
+        advanceTimeBy(VoiceCall.END_OF_TURN_MS - 1)
+        assertThat(s.sent).isEmpty()
+        advanceTimeBy(2)
+        assertThat(s.sent).containsExactly("can you check the weather")
+        // A fresh session for the next turn.
+        assertThat(s.recognition.cancels).isEqualTo(1)
+        advanceTimeBy(VoiceCall.RESTART_MS + 1)
+        // Recognition settling on the same words isn't new words: the pause keeps counting from the last one.
+        s.recognition.hear(RecognitionEvent.Partial("and then"))
+        advanceTimeBy(VoiceCall.TRAILING_END_OF_TURN_MS - 500)
+        s.recognition.hear(RecognitionEvent.Final("and then"))
+        advanceTimeBy(501)
+        assertThat(s.sent).containsExactly("can you check the weather", "and then").inOrder()
+    }
+
+    @Test fun aShortPhraseIsReadWithTheNext() = runTest {
+        val s = started()
+        s.recognition.hear(RecognitionEvent.Final("hello"))
+        advanceTimeBy(VoiceCall.END_OF_TURN_MS + 1)
+        s.call.reply(CallReply("r1", "Got it. ", done = false))
+        runCurrent()
+        assertThat(s.speech.requests).isEmpty()
+        s.call.reply(CallReply("r1", "Got it. Here's what I found in the docs. It", done = false))
+        runCurrent()
+        assertThat(s.speech.requests).containsExactly("Got it. Here's what I found in the docs.")
     }
 
     @Test fun whileTheVoiceLoads() = runTest {
@@ -306,7 +372,7 @@ class VoiceCallTest {
         // It already hears you.
         s.recognition.hear(RecognitionEvent.Final("hello"))
         s.recognition.hear(RecognitionEvent.Ended)
-        runCurrent()
+        advanceTimeBy(VoiceCall.END_OF_TURN_MS + 1)
         assertThat(s.sent).containsExactly("hello")
         assertThat(call.state.value.phase).isEqualTo(CallPhase.Starting)
         gate.complete(Unit)
@@ -329,7 +395,7 @@ class VoiceCallTest {
         val s = started()
         s.recognition.hear(RecognitionEvent.Final("hi"))
         s.recognition.hear(RecognitionEvent.Ended)
-        runCurrent()
+        advanceTimeBy(VoiceCall.END_OF_TURN_MS + 1)
         val failing = CompletableDeferred<Unit>().apply { completeExceptionally(VoiceException("Their voice isn't available right now.", 500)) }
         s.speech.gates["Hello."] = failing
         s.call.reply(CallReply("r1", "Hello.", done = true))
@@ -342,7 +408,7 @@ class VoiceCallTest {
         val s = started()
         s.recognition.hear(RecognitionEvent.Final("hi"))
         s.recognition.hear(RecognitionEvent.Ended)
-        runCurrent()
+        advanceTimeBy(VoiceCall.END_OF_TURN_MS + 1)
         s.call.reply(CallReply("r1", "One. Two", done = false))
         runCurrent()
         s.call.end()
@@ -420,6 +486,7 @@ class VoiceCallTest {
 
         // interrupt silences audio AND triggers onInterrupt to abort the server run.
         call.reply(CallReply("r1", "Checking now. Here is more", done = false))
+        advanceTimeBy(Voices.SHORT_PHRASE_HOLD_MS + 1)
         runCurrent()
         assertThat(call.state.value.phase).isEqualTo(CallPhase.Speaking)
         call.interrupt()

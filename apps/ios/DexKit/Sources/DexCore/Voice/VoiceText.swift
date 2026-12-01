@@ -500,6 +500,50 @@ public enum VoiceText {
         return wordPattern.matches(in: lower, range: NSRange(location: 0, length: source.length)).map { source.substring(with: $0.range) }
     }
 
+    // MARK: Turn-taking (`END_OF_TURN_MS`, `trailsOff` in apps/web/src/shared/voice.ts)
+
+    /// How long after your last new words a pause counts as the end of what you're saying.
+    public static let endOfTurn: Duration = .milliseconds(1_200)
+    /// The same, when your words so far trail off mid-thought ("and", "the", "um", a comma): you're probably going on.
+    public static let trailingEndOfTurn: Duration = .milliseconds(2_200)
+
+    /// Words a thought rarely ends on: after one of these, a pause is a breath or a search for the next word.
+    private static let trailingWords: Set<String> = [
+        "a", "an", "the",
+        "and", "but", "or", "nor", "so", "because", "cause", "cuz", "if", "although", "though", "unless", "whether", "while",
+        "whereas", "than", "plus", "also", "as",
+        "of", "to", "for", "with", "into", "onto", "from", "in", "at", "about",
+        "my", "your", "our", "their", "i",
+        "um", "umm", "uh", "uhh", "uhm", "er", "erm", "ah", "hmm", "like", "just",
+        "gonna", "wanna", "gotta"
+    ]
+    private static let closers: Set<Character> = ["\"", "'", "\u{201D}", "\u{2019}", "\u{00BB}", ")", "]", "}"]
+
+    /// Whether what you've said so far stops mid-thought: on a comma or dash, an ellipsis, or a word like "and" or "the".
+    public static func trailsOff(_ text: String) -> Bool {
+        var body = Substring(text)
+        while let last = body.last, last.isWhitespace || closers.contains(last) { body.removeLast() }
+        guard let last = body.last else { return false }
+        if body.hasSuffix("...") || last == "\u{2026}" { return true }
+        if ",;:\u{2014}\u{2013}-".contains(last) { return true }
+        if ".!?".contains(last) { return false }
+        guard let word = words(String(body)).last else { return false }
+        return trailingWords.contains(word)
+    }
+
+    /// How long a pause after `text` (what you've said so far) has to be before it's sent.
+    public static func endOfTurnDelay(_ text: String) -> Duration { trailsOff(text) ? trailingEndOfTurn : endOfTurn }
+
+    // MARK: Phrases (`SHORT_PHRASE_WORDS` in apps/web/src/shared/voice.ts)
+
+    /// A spoken phrase with fewer words than this is held a moment so it's read together with the next one: Reverb-TTS
+    /// reads "Got it." alone slowly and oddly, and "Got it. Here's what I found." naturally.
+    public static let shortPhraseWords = 4
+    /// How long a short phrase waits for the next one before it's read on its own.
+    public static let shortPhraseHold: Duration = .milliseconds(600)
+
+    public static func isShortPhrase(_ text: String) -> Bool { words(text).count < shortPhraseWords }
+
     private static let normalizationAbbreviation = regex(#"(?:^|\s)(?:mr|mrs|ms|dr|prof|sr|jr|st|vs|etc|no|inc|ltd|co|e\.g|i\.e|a\.m|p\.m)\."#, .caseInsensitive)
 
     /// Whether `text` contains digits, currency/unit symbols, acronyms, or abbreviations that Verbalis should normalize.
@@ -597,11 +641,11 @@ public struct SentenceStream: Sendable {
     }
 }
 
-/// Low-latency streaming phrase splitter for live voice calls (mirrors `phraseStream()` in `apps/web/src/shared/voice.ts`):
+/// Streaming phrase splitter for live voice calls (mirrors `phraseStream()` in `apps/web/src/shared/voice.ts`):
 /// - Emits a completed sentence as soon as whitespace follows `.`, `!`, `?`, or `…` (without waiting for sentence 2).
-/// - Flushes an early opening clause at `,`, `;`, `:`, `—`, `–` once it has >= 5 words and >= 24 chars so speech
-///   begins playing while the LLM is still streaming the rest of the sentence.
-/// - Splits very long run-on sentences at clause pauses (>= 11 words and >= 55 chars).
+/// - Reads sentences whole: Reverb-TTS reads each piece on its own, so a sentence cut into fragments loses its
+///   intonation and sounds rushed. Only a long run-on sentence is split, at a clause pause (`,` `;` `:` `—` `–`), once
+///   the part before it has reached `firstClauseMin*` (the first phrase of a reply) or `clauseMin*` (later ones).
 public struct VoicePhraseStream: Sendable {
     private var lastRaw = ""
     private var emittedText = ""
@@ -672,9 +716,14 @@ public struct VoicePhraseStream: Sendable {
         return false
     }
 
+    public static let firstClauseMinChars = 80
+    public static let firstClauseMinWords = 12
+    public static let clauseMinChars = 120
+    public static let clauseMinWords = 18
+
     private static func findNextFlush(in text: String, isFirst: Bool, hasTrailingBreak: Bool) -> String.Index? {
-        let minClauseWords = isFirst ? 5 : 11
-        let minClauseChars = isFirst ? 24 : 55
+        let minClauseWords = isFirst ? firstClauseMinWords : clauseMinWords
+        let minClauseChars = isFirst ? firstClauseMinChars : clauseMinChars
         var idx = text.startIndex
         while idx < text.endIndex {
             let ch = text[idx]

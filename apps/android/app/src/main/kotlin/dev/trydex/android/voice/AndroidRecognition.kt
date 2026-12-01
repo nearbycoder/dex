@@ -92,6 +92,10 @@ class AndroidRecognition(private val context: Context) : Recognition {
                 .putExtra(RecognizerIntent.EXTRA_LANGUAGE, "en-US")
                 .putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 .putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 1)
+                // Recognizers that take these hints keep listening through a pause mid-thought rather than ending the
+                // utterance at the first breath; the call decides when you're done (VoiceCall's pause timer).
+                .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS, COMPLETE_SILENCE_MS)
+                .putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS, POSSIBLY_COMPLETE_SILENCE_MS)
                 .putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName),
         )
     }
@@ -109,6 +113,8 @@ class AndroidRecognition(private val context: Context) : Recognition {
 
     companion object {
         private const val MAX_FAILURES = 8
+        private const val COMPLETE_SILENCE_MS = 2_500L
+        private const val POSSIBLY_COMPLETE_SILENCE_MS = 2_000L
         // SpeechRecognizer.ERROR_LANGUAGE_NOT_SUPPORTED and ERROR_LANGUAGE_UNAVAILABLE (API 31).
         private const val LANGUAGE_NOT_SUPPORTED = 12
         private const val LANGUAGE_UNAVAILABLE = 13

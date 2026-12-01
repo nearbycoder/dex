@@ -2,14 +2,21 @@ import assert from "node:assert/strict"
 import { test } from "node:test"
 import {
   decodeVoiceCodesB64,
+  END_OF_TURN_MS,
   encodeVoiceCodesB64,
+  endOfTurnDelay,
+  endsSentence,
   finished,
+  isShortPhrase,
   normalizeVoiceId,
+  pauseAfter,
   phraseStream,
   sentences,
   sentenceStream,
   speakable,
   splitVoiceChunks,
+  TRAILING_END_OF_TURN_MS,
+  trailsOff,
   voiceOf
 } from "../src/shared/voice.ts"
 
@@ -63,7 +70,7 @@ test("encodeVoiceCodesB64 / decodeVoiceCodesB64 round-trips codec codes cleanly"
   assert.deepEqual([...decoded], [...original])
 })
 
-test("phraseStream flushes sentences on trailing space and flushes early first clauses without breaking abbreviations", () => {
+test("phraseStream reads whole sentences as they complete, without breaking abbreviations", () => {
   const stream = phraseStream()
   // Sentence 1 flushes as soon as whitespace follows punctuation — before sentence 2's first letter arrives.
   assert.deepEqual(stream.take("Hey Josh! "), ["Hey Josh!"])
@@ -72,18 +79,62 @@ test("phraseStream flushes sentences on trailing space and flushes early first c
   assert.deepEqual(stream.take("Hey Josh! Ask Dr. Smith today. "), ["Ask Dr. Smith today."])
   assert.deepEqual(stream.rest("Hey Josh! Ask Dr. Smith today. Thanks!"), ["Thanks!"])
 
-  // Early first-clause flush on a long opening sentence so audio begins before the sentence ends.
+  // An ordinary sentence with commas is read whole: cutting it at a comma breaks its intonation.
   const clause = phraseStream()
-  assert.deepEqual(clause.take("Hey Josh, I just checked on that, "), [])
-  assert.deepEqual(clause.take("Hey Josh, I just checked on that, and"), ["Hey Josh, I just checked on that,"])
-  assert.deepEqual(clause.rest("Hey Josh, I just checked on that, and everything is ready."), ["and everything is ready."])
+  assert.deepEqual(clause.take("Hey Josh, I just checked on that, and"), [])
+  assert.deepEqual(clause.rest("Hey Josh, I just checked on that, and everything is ready."), [
+    "Hey Josh, I just checked on that, and everything is ready."
+  ])
+
+  // Only a long run-on sentence is split, at the first clause pause past FIRST_CLAUSE_MIN_*.
+  const runOn = phraseStream()
+  const text =
+    "I looked through the whole repository this morning and went over every one of the failing tests, and the problem turns out to be a stale cache in the build step."
+  const said = [...runOn.take(text.slice(0, 120)), ...runOn.rest(text)]
+  assert.deepEqual(said, [
+    "I looked through the whole repository this morning and went over every one of the failing tests,",
+    "and the problem turns out to be a stale cache in the build step."
+  ])
 })
 
-test("splitVoiceChunks keeps short text intact and splits long utterances cleanly", () => {
+test("splitVoiceChunks keeps sentence-sized text whole and splits only long utterances", () => {
   assert.deepEqual(splitVoiceChunks("Short sentence."), ["Short sentence."])
-  const longText =
+  const sentence =
     "I just checked your workspace, looked over the latest changes, and everything looks completely ready to ship whenever you want to deploy."
-  const chunks = splitVoiceChunks(longText, 70, 90)
+  assert.deepEqual(splitVoiceChunks(sentence), [sentence])
+  const chunks = splitVoiceChunks(sentence, 70, 90)
   assert.ok(chunks.length >= 2)
-  assert.equal(chunks.join(" "), longText)
+  assert.equal(chunks.join(" "), sentence)
+})
+
+test("pauseAfter gives Reverb's beat after a sentence and a breath after a comma", () => {
+  assert.equal(pauseAfter("All done."), 0.375)
+  assert.equal(pauseAfter("Ready?"), 0.5)
+  assert.equal(pauseAfter("Great!"), 0.25)
+  assert.equal(pauseAfter("First,"), 0.13)
+  assert.equal(pauseAfter("Well…"), 1)
+  assert.equal(pauseAfter("He said “stop.”"), 0.375)
+  assert.equal(pauseAfter("no mark"), 0)
+})
+
+test("only a chunk that ends a sentence ends in the silence Reverb's end cut takes", () => {
+  for (const sentence of ["All done.", "Really?", "Wow!", "Well…", 'He said "stop."', "(It works.)"]) assert.equal(endsSentence(sentence), true, sentence)
+  for (const mid of ["high of seventy-two degrees,", "sunny with a", "first:", "and then —"]) assert.equal(endsSentence(mid), false, mid)
+})
+
+test("a pause ends your turn sooner after a finished thought than one that trails off", () => {
+  for (const done of ["what's the weather like tomorrow", "can you help me", "turn the lights on", "Is it ready?", "okay"]) {
+    assert.equal(trailsOff(done), false, done)
+    assert.equal(endOfTurnDelay(done), END_OF_TURN_MS, done)
+  }
+  for (const going of ["I want to check the", "can you look at my", "it's for the launch and", "so um", "first,", "well...", "because", "what's the weather in"]) {
+    assert.equal(trailsOff(going), true, going)
+    assert.equal(endOfTurnDelay(going), TRAILING_END_OF_TURN_MS, going)
+  }
+  assert.ok(END_OF_TURN_MS >= 1000 && TRAILING_END_OF_TURN_MS > END_OF_TURN_MS)
+})
+
+test("short phrases are the ones held to be read with the next", () => {
+  for (const short of ["Got it.", "Sure thing!", "Great question.", "Okay."]) assert.equal(isShortPhrase(short), true, short)
+  for (const whole of ["Sure, I can help.", "Let me check on that for you."]) assert.equal(isShortPhrase(whole), false, whole)
 })
