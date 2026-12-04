@@ -9,6 +9,7 @@ import {
   Check,
   Clapperboard,
   Cloud,
+  Coffee,
   Command,
   Cpu,
   GitPullRequest,
@@ -662,6 +663,9 @@ function Footer() {
           </a>
           <a href={`${REPO}#readme`} className="transition hover:text-zinc-200">
             Docs
+          </a>
+          <a href="https://buymeacoffee.com/nearbycoder" className="inline-flex items-center gap-1.5 transition hover:text-zinc-200">
+            <Coffee className="size-3.5" aria-hidden="true" /> Buy me a coffee
           </a>
           <a href="/login" className="transition hover:text-zinc-200">
             Sign in
