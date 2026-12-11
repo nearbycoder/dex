@@ -620,6 +620,31 @@ func until(_ condition: @MainActor () -> Bool, sourceLocation: SourceLocation = 
     throw CancellationError()
 }
 
+/// A first download that moves on a quarter only when the test calls `step()`, so every step can be seen however busy
+/// the machine is (a timed one can finish between two looks). Speech comes from a quick `MockSynthesizer`.
+final class SteppedDownload: VoiceSynthesizing {
+    private let steps: AsyncStream<Void>
+    private let next: AsyncStream<Void>.Continuation
+    private let speech = MockSynthesizer(delay: .milliseconds(5))
+
+    init() { (steps, next) = AsyncStream.makeStream() }
+
+    func step() { next.yield() }
+
+    func prepare(progress: @escaping @Sendable (Double) -> Void) async throws {
+        var done = 0
+        for await _ in steps {
+            done += 1
+            progress(Double(done) / 4)
+            if done == 4 { return }
+        }
+    }
+
+    func synthesize(_ text: String, voice: Voice, language: ReverbLanguage?, updatedAt: Double?) async throws -> [Float] {
+        try await speech.synthesize(text, voice: voice, language: language, updatedAt: updatedAt)
+    }
+}
+
 @MainActor
 @Suite struct VoiceCallTests {
     final class Sent: @unchecked Sendable {
@@ -635,13 +660,16 @@ func until(_ condition: @MainActor () -> Bool, sourceLocation: SourceLocation = 
         let sent: Sent
     }
 
-    func makeCall(speed: Double = 0, download: Bool = false, synthesizer: MockSynthesizer? = nil) async throws -> Setup {
+    /// `trailingEndOfTurn`: tests that wait out something else first (a real-time wait a busy machine can stretch) give
+    /// themselves a second, so only a stall that long ends the turn early.
+    func makeCall(speed: Double = 0, download: Bool = false, synthesizer: MockSynthesizer? = nil,
+                  trailingEndOfTurn: Duration = .milliseconds(250)) async throws -> Setup {
         let listener = MockListener()
         let synthesizer = synthesizer ?? MockSynthesizer(delay: .milliseconds(5), download: download)
         let player = MockPlayer(speed: speed)
         let sent = Sent()
         let call = VoiceCall(voice: .enFemaleNarrator, listener: listener, synthesizer: synthesizer, player: player,
-                             endOfTurn: .milliseconds(60), trailingEndOfTurn: .milliseconds(250), relisten: .milliseconds(20),
+                             endOfTurn: .milliseconds(60), trailingEndOfTurn: trailingEndOfTurn, relisten: .milliseconds(20),
                              shortPhraseHold: .milliseconds(30)) { text in
             if let failure = sent.failure { throw failure }
             sent.texts.append(text)
@@ -789,7 +817,7 @@ func until(_ condition: @MainActor () -> Bool, sourceLocation: SourceLocation = 
     }
 
     @Test func recognitionStartsAgainWhenItStopsAndYourWordsCarryOn() async throws {
-        let s = try await makeCall()
+        let s = try await makeCall(trailingEndOfTurn: .seconds(1))
         // The session ending by itself isn't the end of your turn: the pause after your words is.
         s.listener.hear("remind me to")
         s.listener.end()
@@ -800,7 +828,7 @@ func until(_ condition: @MainActor () -> Bool, sourceLocation: SourceLocation = 
     }
 
     @Test func wordsThatTrailOffWaitLonger() async throws {
-        let s = try await makeCall()
+        let s = try await makeCall(trailingEndOfTurn: .seconds(1))
         s.listener.hear("can you check the")
         try await Task.sleep(for: .milliseconds(150))
         #expect(s.sent.texts.isEmpty)
@@ -839,11 +867,16 @@ func until(_ condition: @MainActor () -> Bool, sourceLocation: SourceLocation = 
 
     @Test func theFirstCallDownloadsTheVoice() async throws {
         let listener = MockListener()
-        let call = VoiceCall(voice: .enMaleNarrator1, listener: listener, synthesizer: MockSynthesizer(delay: .milliseconds(10), download: true), player: MockPlayer()) { _ in }
+        let download = SteppedDownload()
+        let call = VoiceCall(voice: .enMaleNarrator1, listener: listener, synthesizer: download, player: MockPlayer()) { _ in }
         Task { await call.start() }
-        try await until { call.downloading != nil }
-        #expect(listener.isListening && call.status.hasPrefix("Getting their voice ready… "))
-        try await until { call.status == "Getting their voice ready… 50%" || call.status == "Getting their voice ready… 75%" }
+        // It listens at once, and says how far the voice has come.
+        for percent in [25, 50, 75] {
+            download.step()
+            try await until { call.status == "Getting their voice ready… \(percent)%" }
+            #expect(listener.isListening)
+        }
+        download.step()
         try await until { call.phase == .listening && call.downloading == nil }
         call.end()
     }
@@ -851,15 +884,19 @@ func until(_ condition: @MainActor () -> Bool, sourceLocation: SourceLocation = 
     @Test func aReplyDuringTheDownloadKeepsSpeaking() async throws {
         let listener = MockListener()
         let player = MockPlayer(speed: 0)
-        let call = VoiceCall(voice: .enFemaleNarrator, listener: listener, synthesizer: MockSynthesizer(delay: .milliseconds(30), download: true), player: player,
+        let download = SteppedDownload()
+        let call = VoiceCall(voice: .enFemaleNarrator, listener: listener, synthesizer: download, player: player,
                              endOfTurn: .milliseconds(40)) { _ in }
         Task { await call.start() }
+        download.step()
         try await until { call.downloading != nil }
         listener.hear("quick question")
         try await until { listener.sessions == 2 }
         #expect(call.phase == .starting && call.downloading != nil)
         call.reply(CallReply(key: "1", text: "Sure thing. Ask", done: false))
         try await until { player.waiting == 1 }
+        // The rest of the voice arrives while the reply plays.
+        for _ in 0..<3 { download.step() }
         try await until { call.downloading == nil }
         #expect(call.phase == .speaking && call.status == "Speaking")
         player.finishNext()
