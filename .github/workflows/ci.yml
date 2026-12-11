@@ -53,10 +53,20 @@ jobs:
       - name: Run Android unit tests
         working-directory: apps/android
         run: ./gradlew :core:model:test :core:client:test :core:openui:test :core:voice:test :app:testDebugUnitTest --console=plain
+      - name: Keep the test reports of a failed run
+        if: failure()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: android-test-reports
+          path: apps/android/**/build/reports/tests/
+          retention-days: 14
 
   ios:
     name: iOS (DexKit)
-    runs-on: macos-15
+    # DexKit needs Swift 6.2+ and the iOS 26 / macOS 26 SDKs: the Xcode 27 image, on the Xcode the app is built with.
+    runs-on: xcode-27
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: actions/setup-node@v7.2.0

@@ -1,6 +1,5 @@
 package dev.trydex.android.ui
 
-import android.os.Looper
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -13,6 +12,7 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.google.common.truth.Truth.assertThat
 import dev.trydex.android.data.AppPrefs
 import dev.trydex.android.testing.Harness
+import dev.trydex.android.testing.awaitApp
 import dev.trydex.android.testing.awaitTag
 import dev.trydex.android.testing.awaitText
 import dev.trydex.android.ui.nav.ChatList
@@ -21,7 +21,6 @@ import org.junit.After
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
-import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 /** The model menu's release dates: New badges, the Newest list in sections, and its "released within" filter. */
@@ -33,11 +32,8 @@ class ModelPickerTest {
 
     @After fun tearDown() = harness.close()
 
-    /** Waits for the saved preferences (DataStore answers on the main looper, which the compose rule doesn't run). */
-    private fun awaitPrefs(check: (AppPrefs) -> Boolean) = rule.waitUntil(5_000) {
-        shadowOf(Looper.getMainLooper()).idle()
-        check(harness.graph.preferences.prefs.value)
-    }
+    /** Waits for the saved preferences (DataStore answers on the main looper). */
+    private fun awaitPrefs(check: (AppPrefs) -> Boolean) = rule.awaitApp(5_000) { check(harness.graph.preferences.prefs.value) }
 
     private fun openModelMenu() {
         harness.setContent(rule)
@@ -45,7 +41,7 @@ class ModelPickerTest {
         rule.runOnIdle { harness.links.send(listOf(ChatList, NewChat(nonce = System.nanoTime()))) }
         rule.awaitTag("new-chat-headline")
         // The fake's catalog (with release dates) replaces the built-in list once fetched.
-        rule.waitUntil(10_000) { harness.graph.models.find("cline-pass/crouton-alpha") != null }
+        rule.awaitApp { harness.graph.models.find("cline-pass/crouton-alpha") != null }
         awaitPrefs { !it.modelsNewest }
         rule.awaitTag("model-picker").performClick()
         rule.awaitTag("model-sheet")

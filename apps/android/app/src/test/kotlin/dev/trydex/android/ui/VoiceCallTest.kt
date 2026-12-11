@@ -18,6 +18,7 @@ import androidx.test.core.app.ApplicationProvider
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.google.common.truth.Truth.assertThat
 import dev.trydex.android.testing.Harness
+import dev.trydex.android.testing.awaitApp
 import dev.trydex.android.testing.awaitTag
 import dev.trydex.android.testing.awaitText
 import dev.trydex.android.ui.nav.routesFor
@@ -58,10 +59,7 @@ class VoiceCallTest {
     private fun allowMicrophone() = shadowOf(ApplicationProvider.getApplicationContext<Application>()).grantPermissions(Manifest.permission.RECORD_AUDIO)
 
     /** Waits, running what the call posted to the main thread meanwhile. */
-    private fun awaitCall(condition: () -> Boolean) = rule.waitUntil(10_000) {
-        shadowOf(android.os.Looper.getMainLooper()).idle()
-        condition()
-    }
+    private fun awaitCall(condition: () -> Boolean) = rule.awaitApp(condition = condition)
 
     private fun openMuse() {
         harness.setContent(rule)

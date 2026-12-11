@@ -10,6 +10,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import com.github.takahirom.roborazzi.captureRoboImage
 import dev.trydex.android.testing.Harness
+import dev.trydex.android.testing.awaitApp
 import dev.trydex.android.testing.awaitTag
 import dev.trydex.android.testing.awaitText
 import dev.trydex.android.ui.nav.Access
@@ -111,7 +112,7 @@ class ScreenshotTest(private val device: String, private val qualifiers: String)
         start()
         open(ChatList, NewChat(nonce = 1))
         rule.awaitTag("new-chat-headline")
-        rule.waitUntil(10_000) { harness.graph.models.find("cline-pass/crouton-alpha") != null }
+        rule.awaitApp { harness.graph.models.find("cline-pass/crouton-alpha") != null }
         awaitPrefs { !it.modelsNewest }
         rule.awaitTag("model-picker").performScrollTo().performClick()
         rule.awaitTag("model-sheet")
@@ -130,19 +131,13 @@ class ScreenshotTest(private val device: String, private val qualifiers: String)
         shot("4e-model-menu-openrouter")
         // Its free models are listed without a key too, under a nudge to connect one.
         harness.fake.update { it.copy(openrouter = dev.trydex.core.model.ProviderStatus()) }
-        rule.waitUntil(10_000) {
-            ShadowLooper.idleMainLooper()
-            harness.graph.repository.state.value?.openrouter?.connected == false
-        }
+        rule.awaitApp { harness.graph.repository.state.value?.openrouter?.connected == false }
         rule.awaitText("Connect in Settings")
         shot("4f-model-menu-openrouter-not-connected")
     }
 
-    /** Waits for the saved preferences (DataStore answers on the main looper, which the compose rule doesn't run). */
-    private fun awaitPrefs(check: (dev.trydex.android.data.AppPrefs) -> Boolean) = rule.waitUntil(5_000) {
-        ShadowLooper.idleMainLooper()
-        check(harness.graph.preferences.prefs.value)
-    }
+    /** Waits for the saved preferences (DataStore answers on the main looper). */
+    private fun awaitPrefs(check: (dev.trydex.android.data.AppPrefs) -> Boolean) = rule.awaitApp(5_000) { check(harness.graph.preferences.prefs.value) }
 
     @Test fun machines() {
         start()

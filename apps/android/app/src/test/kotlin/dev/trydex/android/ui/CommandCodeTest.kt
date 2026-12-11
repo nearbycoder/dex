@@ -12,6 +12,7 @@ import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.google.common.truth.Truth.assertThat
 import dev.trydex.android.testing.Harness
+import dev.trydex.android.testing.awaitApp
 import dev.trydex.android.testing.awaitTag
 import dev.trydex.android.testing.awaitText
 import dev.trydex.android.ui.nav.ChatList
@@ -59,7 +60,7 @@ class CommandCodeTest {
         rule.onNodeWithTag("connect-commandcode-submit").performScrollTo().performClick()
         rule.awaitText("3 models on your plan are in the model menu.")
         rule.awaitText("cc_l…abcd")
-        rule.waitUntil(10_000) { harness.graph.models.of(ModelProvider.CommandCode).size == 3 }
+        rule.awaitApp { harness.graph.models.of(ModelProvider.CommandCode).size == 3 }
 
         openModelMenu()
         rule.awaitTag("model-tab-commandcode").performScrollTo().performClick()
@@ -78,15 +79,9 @@ class CommandCodeTest {
         rule.awaitTag("connect-commandcode-key").performScrollTo().performTextInput("cc_live_0123456789abcd")
         rule.onNodeWithTag("connect-commandcode-submit").performScrollTo().performClick()
         rule.awaitText("3 models on your plan are in the model menu.")
-        rule.waitUntil(10_000) { harness.fake.failing["modelCatalog"] == 0 }
+        rule.awaitApp { harness.fake.failing["modelCatalog"] == 0 }
         // The retry waits 2 seconds on the app's clock, which only moves when the test moves it.
-        var steps = 0
-        while (harness.graph.models.of(ModelProvider.CommandCode).size != 3 && steps++ < 80) {
-            rule.runOnUiThread { org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(250)) }
-            rule.waitForIdle()
-            Thread.sleep(20)
-        }
-        assertThat(harness.graph.models.of(ModelProvider.CommandCode)).hasSize(3)
+        rule.awaitApp(clockStepMs = 250) { harness.graph.models.of(ModelProvider.CommandCode).size == 3 }
     }
 
     @Test fun disconnectingAsksForAKeyAgain() {
@@ -98,7 +93,7 @@ class CommandCodeTest {
         rule.awaitTag("connect-commandcode").performScrollTo()
         rule.awaitText("cc_a…9f2b")
         rule.onAllNodes(hasText("Disconnect") and hasAnyAncestor(hasTestTag("connect-commandcode")))[0].performClick()
-        rule.waitUntil(10_000) { !harness.fake.state.commandcode.connected }
+        rule.awaitApp { !harness.fake.state.commandcode.connected }
         rule.awaitTag("connect-commandcode-key")
         assertThat(harness.fake.calls.any { it.first == "disconnectCommandCode" }).isTrue()
     }

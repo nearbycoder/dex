@@ -10,6 +10,7 @@ import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.google.common.truth.Truth.assertThat
 import dev.trydex.android.testing.Harness
+import dev.trydex.android.testing.awaitApp
 import dev.trydex.android.testing.awaitTag
 import dev.trydex.android.testing.awaitText
 import org.junit.After
@@ -46,7 +47,7 @@ class ChatFlowTest {
         rule.onNodeWithTag("send").performClick()
         rule.awaitText("Summarise it in one line")
         // The fake answers every message; the reply streams into the transcript.
-        rule.waitUntil(10_000) { harness.fake.calls.any { it.first == "sendMessage" } }
+        rule.awaitApp { harness.fake.calls.any { it.first == "sendMessage" } }
         assertThat(harness.fake.calls.last { it.first == "sendMessage" }.second.toString()).contains("Summarise it in one line")
     }
 
@@ -57,7 +58,7 @@ class ChatFlowTest {
         rule.awaitTag("openui-chart")
         rule.awaitText("Explain the dip on Saturday").performClick()
         // A @ToAssistant button sends its message as a [UI action].
-        rule.waitUntil(10_000) { harness.fake.calls.any { it.first == "sendMessage" && it.second.toString().contains("[UI action] ") } }
+        rule.awaitApp { harness.fake.calls.any { it.first == "sendMessage" && it.second.toString().contains("[UI action] ") } }
     }
 
     @Test fun newChatStartsWithAgent() {
@@ -68,7 +69,7 @@ class ChatFlowTest {
         rule.awaitText("What should Data Analyst do?")
         rule.onNodeWithTag("composer-input").performTextInput("Chart last week's signups")
         rule.onNodeWithTag("send").performClick()
-        rule.waitUntil(10_000) { harness.fake.calls.any { it.first == "createSession" } }
+        rule.awaitApp { harness.fake.calls.any { it.first == "createSession" } }
         val created = harness.fake.calls.first { it.first == "createSession" }.second.toString()
         assertThat(created).contains("data-analyst")
         rule.awaitTag("chat-screen")

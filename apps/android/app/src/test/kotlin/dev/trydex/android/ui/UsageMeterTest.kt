@@ -6,6 +6,7 @@ import androidx.compose.ui.test.performClick
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.google.common.truth.Truth.assertThat
 import dev.trydex.android.testing.Harness
+import dev.trydex.android.testing.awaitApp
 import dev.trydex.android.testing.awaitTag
 import dev.trydex.android.testing.awaitText
 import dev.trydex.android.ui.nav.SettingsHome
@@ -37,7 +38,7 @@ class UsageMeterTest {
     @Test fun settingsSaysWhatsMostUsed() {
         harness.setContent(rule)
         rule.awaitText("Weekly metrics dashboard")
-        rule.waitUntil(10_000) { harness.graph.usage.glance.value != null }
+        rule.awaitApp { harness.graph.usage.glance.value != null }
         val fetched = harness.fake.calls.count { it.first == "usageGlance" }
         rule.runOnIdle { harness.links.send(listOf(SettingsHome)) }
         rule.awaitText("OpenCode Go · Month · 84%")
@@ -49,7 +50,7 @@ class UsageMeterTest {
         harness.fake.missing = setOf("usageGlance")
         harness.setContent(rule)
         rule.awaitText("Weekly metrics dashboard")
-        rule.waitUntil(10_000) { harness.fake.calls.any { it.first == "usageGlance" } }
+        rule.awaitApp { harness.fake.calls.any { it.first == "usageGlance" } }
         rule.waitForIdle()
         assertThat(rule.onAllNodes(hasContentDescription("Usage"), useUnmergedTree = true).fetchSemanticsNodes()).isNotEmpty()
         rule.runOnIdle { harness.links.send(listOf(SettingsHome)) }

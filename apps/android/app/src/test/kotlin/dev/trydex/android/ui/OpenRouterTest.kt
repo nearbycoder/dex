@@ -11,6 +11,7 @@ import androidx.compose.ui.test.performTextInput
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.google.common.truth.Truth.assertThat
 import dev.trydex.android.testing.Harness
+import dev.trydex.android.testing.awaitApp
 import dev.trydex.android.testing.awaitTag
 import dev.trydex.android.testing.awaitText
 import dev.trydex.android.ui.nav.ChatList
@@ -37,7 +38,7 @@ class OpenRouterTest {
     private fun openModelMenu() {
         rule.runOnIdle { harness.links.send(listOf(ChatList, NewChat(nonce = System.nanoTime()))) }
         rule.awaitTag("new-chat-headline")
-        rule.waitUntil(10_000) { harness.graph.models.find("openrouter/stealth/crouton-alpha") != null }
+        rule.awaitApp { harness.graph.models.find("openrouter/stealth/crouton-alpha") != null }
         rule.awaitTag("model-picker").performClick()
         rule.awaitTag("model-sheet")
     }
@@ -81,7 +82,7 @@ class OpenRouterTest {
         assertThat(harness.fake.state.openrouter.connected).isTrue()
 
         rule.onAllNodes(hasText("Disconnect") and hasAnyAncestor(hasTestTag("connect-openrouter")))[0].performClick()
-        rule.waitUntil(10_000) { !harness.fake.state.openrouter.connected }
+        rule.awaitApp { !harness.fake.state.openrouter.connected }
         rule.awaitTag("connect-openrouter-key")
         assertThat(harness.fake.calls.any { it.first == "disconnectOpenRouter" }).isTrue()
     }

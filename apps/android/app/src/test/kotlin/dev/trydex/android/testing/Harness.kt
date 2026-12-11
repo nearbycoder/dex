@@ -1,6 +1,7 @@
 package dev.trydex.android.testing
 
 import android.app.Application
+import android.os.Looper
 import androidx.compose.ui.test.SemanticsNodeInteraction
 
 import androidx.compose.ui.test.hasTestTag
@@ -18,8 +19,10 @@ import dev.trydex.core.client.DexSession
 import dev.trydex.core.client.DexUser
 import dev.trydex.fake.FakeData
 import dev.trydex.fake.FakeDex
+import org.robolectric.Shadows.shadowOf
 
 import java.nio.file.Files
+import java.time.Duration
 
 /** The app without its production singletons (Keystore, WorkManager): tests make their own graph. */
 class TestApplication : Application()
@@ -76,5 +79,18 @@ fun ComposeContentTestRule.awaitTag(tag: String, timeout: Long = 10_000): Semant
 fun ComposeContentTestRule.awaitText(text: String, substring: Boolean = false, timeout: Long = 10_000): SemanticsNodeInteraction {
     waitUntil(timeout) { onAllNodes(hasText(text, substring = substring), useUnmergedTree = true).fetchSemanticsNodes().isNotEmpty() }
     return onAllNodes(hasText(text, substring = substring), useUnmergedTree = true).let { it[0] }
+}
+
+/**
+ * Waits (real time) until [condition] holds for anything but the screen: the app's state, the fake's, or calls made.
+ * The app's coroutines resume on the main looper, and Robolectric runs it only when the test does. Reading the
+ * screen runs it (so [awaitTag] and [awaitText] are fine), but a bare `waitUntil` doesn't: a reply that arrives after
+ * the screen settled would then wait forever, which a slow machine makes likely. With [clockStepMs], each check also
+ * moves the app's clock that far, for waits that span the app's own delays (a retry's backoff).
+ */
+fun ComposeContentTestRule.awaitApp(timeout: Long = 10_000, clockStepMs: Long = 0, condition: () -> Boolean) = waitUntil(timeout) {
+    val looper = shadowOf(Looper.getMainLooper())
+    if (clockStepMs > 0) looper.idleFor(Duration.ofMillis(clockStepMs)) else looper.idle()
+    condition()
 }
 

@@ -13,6 +13,7 @@ import androidx.compose.ui.test.performTextReplacement
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.google.common.truth.Truth.assertThat
 import dev.trydex.android.testing.Harness
+import dev.trydex.android.testing.awaitApp
 import dev.trydex.android.testing.awaitTag
 import dev.trydex.android.testing.awaitText
 import dev.trydex.android.ui.nav.routesFor
@@ -75,7 +76,7 @@ class SpacesTest {
         rule.onNodeWithTag("space-goal").performTextReplacement("Better docs")
         rule.onNodeWithTag("space-project-dex-web").performScrollTo().performClick()
         rule.onNodeWithTag("space-save").assertIsEnabled().performClick()
-        rule.waitUntil(10_000) { harness.fake.calls.any { it.first == "saveSpace" } }
+        rule.awaitApp { harness.fake.calls.any { it.first == "saveSpace" } }
         assertThat(harness.fake.calls.first { it.first == "saveSpace" }.second.toString())
             .isEqualTo("""[{"name":"Docs","goal":"Better docs","projectId":"dex-web"}]""")
         rule.awaitTag("space-title")
@@ -91,7 +92,7 @@ class SpacesTest {
         rule.awaitText("Delete space").performClick()
         rule.awaitText("Deletes the space, its chat, and its 4 threads with their VMs. This can't be undone.")
         rule.onNodeWithText("Delete").performClick()
-        rule.waitUntil(10_000) { harness.fake.state.space(FakeData.SPACE) == null }
+        rule.awaitApp { harness.fake.state.space(FakeData.SPACE) == null }
         rule.waitUntil(10_000) { rule.count(hasTestTag("space-${FakeData.SPACE}")) == 0 }
     }
 

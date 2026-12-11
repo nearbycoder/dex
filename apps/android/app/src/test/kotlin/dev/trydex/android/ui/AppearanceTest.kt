@@ -1,6 +1,5 @@
 package dev.trydex.android.ui
 
-import android.os.Looper
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
@@ -8,13 +7,13 @@ import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.google.common.truth.Truth.assertThat
 import dev.trydex.android.data.AppPrefs
 import dev.trydex.android.testing.Harness
+import dev.trydex.android.testing.awaitApp
 import dev.trydex.android.testing.awaitTag
 import dev.trydex.android.ui.nav.routesFor
 import org.junit.After
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
-import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 /** Settings → Appearance: picking a theme and a mode is kept on this device. */
@@ -26,11 +25,8 @@ class AppearanceTest {
 
     @After fun tearDown() = harness.close()
 
-    /** Waits for the saved preferences (DataStore answers on the main looper, which the compose rule doesn't run). */
-    private fun awaitPrefs(check: (AppPrefs) -> Boolean) = rule.waitUntil(5_000) {
-        shadowOf(Looper.getMainLooper()).idle()
-        check(harness.graph.preferences.prefs.value)
-    }
+    /** Waits for the saved preferences (DataStore answers on the main looper). */
+    private fun awaitPrefs(check: (AppPrefs) -> Boolean) = rule.awaitApp(5_000) { check(harness.graph.preferences.prefs.value) }
 
     @Test fun pickThemeAndMode() {
         harness.setContent(rule)

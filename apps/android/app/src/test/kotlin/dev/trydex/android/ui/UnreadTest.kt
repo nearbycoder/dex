@@ -11,6 +11,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.google.common.truth.Truth.assertThat
 import dev.trydex.android.testing.Harness
+import dev.trydex.android.testing.awaitApp
 import dev.trydex.android.testing.awaitTag
 import dev.trydex.android.testing.awaitText
 import dev.trydex.android.ui.nav.routesFor
@@ -51,7 +52,7 @@ class UnreadTest {
         rule.awaitText(FakeData.ATLAS_CHECK_IN)
         // Not a message from you.
         assertThat(rule.count(hasTestTag("user-message"))).isEqualTo(1)
-        rule.waitUntil(10_000) { harness.fake.state.session("chat-atlas")?.unread == false }
+        rule.awaitApp { harness.fake.state.session("chat-atlas")?.unread == false }
         assertThat(harness.graph.repository.isShowing("chat-atlas")).isTrue()
     }
 
@@ -60,11 +61,11 @@ class UnreadTest {
         rule.awaitTag("character-muse").performClick()
         rule.awaitTag("chat-options").performClick()
         rule.awaitText("Mark as unread").performClick()
-        rule.waitUntil(10_000) { harness.fake.calls.any { it.first == "markSessionUnread" } }
+        rule.awaitApp { harness.fake.calls.any { it.first == "markSessionUnread" } }
         assertThat(harness.fake.calls.first { it.first == "markSessionUnread" }.second.toString()).isEqualTo("""["chat-muse"]""")
         // It leaves the chat, so it isn't read again at once.
         rule.awaitTag("chat-list")
-        rule.waitUntil(10_000) { harness.fake.state.session("chat-muse")?.unread == true }
+        rule.awaitApp { harness.fake.state.session("chat-muse")?.unread == true }
         rule.awaitTag("unread-chat-muse")
     }
 
@@ -76,7 +77,7 @@ class UnreadTest {
         // Hold the chat on its way out, so the agent's answer lands while it's still composed.
         rule.mainClock.autoAdvance = false
         rule.onNodeWithText("Mark as unread").performClick()
-        rule.waitUntil(10_000) { harness.fake.state.session("chat-muse")?.unread == true }
+        rule.awaitApp { harness.fake.state.session("chat-muse")?.unread == true }
         repeat(10) {
             rule.waitForIdle()
             rule.mainClock.advanceTimeByFrame()
@@ -93,12 +94,12 @@ class UnreadTest {
         harness.setContent(rule)
         rule.awaitTag("character-muse").performClick()
         rule.awaitTag("character-notify").performClick()
-        rule.waitUntil(10_000) { harness.fake.calls.any { it.first == "saveCharacter" } }
+        rule.awaitApp { harness.fake.calls.any { it.first == "saveCharacter" } }
         val draft = harness.fake.calls.first { it.first == "saveCharacter" }.second.single().jsonObject
         assertThat(draft["notify"].toString()).isEqualTo("\"off\"")
         // Their picture and look stay as they are.
         assertThat(draft.keys).containsNoneOf("image", "look")
-        rule.waitUntil(10_000) { harness.fake.state.character("muse")?.notify == "off" }
+        rule.awaitApp { harness.fake.state.character("muse")?.notify == "off" }
     }
 
     @Test fun notificationsListEachSidekick() {
@@ -109,7 +110,7 @@ class UnreadTest {
         rule.onNodeWithText("When they reach out").assertIsDisplayed()
         rule.onNodeWithTag("sidekick-notify-menu-muse").performScrollTo().performClick()
         rule.awaitTag("sidekick-notify-muse-reachouts").performClick()
-        rule.waitUntil(10_000) { harness.fake.state.character("muse")?.notify == "reachouts" }
+        rule.awaitApp { harness.fake.state.character("muse")?.notify == "reachouts" }
         // Sidekicks are the first kind; the agent's other devices are listed with what they are.
         rule.awaitText("Mac · Chrome")
     }

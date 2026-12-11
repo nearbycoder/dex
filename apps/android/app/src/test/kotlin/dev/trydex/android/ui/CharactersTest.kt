@@ -15,6 +15,7 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import dev.trydex.android.testing.Harness
+import dev.trydex.android.testing.awaitApp
 import dev.trydex.android.testing.awaitTag
 import dev.trydex.android.testing.awaitText
 import dev.trydex.android.ui.nav.routesFor
@@ -59,7 +60,7 @@ class CharactersTest {
         rule.onNodeWithTag("character-start-over").performClick()
         rule.awaitText("Start over with Muse?")
         rule.onNodeWithText("Start over").performClick()
-        rule.waitUntil(10_000) { harness.fake.calls.any { it.first == "restartCharacter" } }
+        rule.awaitApp { harness.fake.calls.any { it.first == "restartCharacter" } }
         assertThat(harness.fake.calls.first { it.first == "restartCharacter" }.second.toString()).isEqualTo("""["muse"]""")
     }
 
@@ -82,7 +83,7 @@ class CharactersTest {
         rule.awaitText("space cats", substring = true)
         rule.onNodeWithTag("character-memory-text").performScrollTo().performTextReplacement("- Loves space cats.")
         rule.onNodeWithTag("character-memory-save").performScrollTo().performClick()
-        rule.waitUntil(10_000) { harness.fake.calls.any { it.first == "saveCharacterMemory" } }
+        rule.awaitApp { harness.fake.calls.any { it.first == "saveCharacterMemory" } }
         assertThat(harness.fake.calls.first { it.first == "saveCharacterMemory" }.second.toString()).isEqualTo("""["muse","- Loves space cats."]""")
         rule.awaitText("Memory saved")
         // Their conversations: the current one and the one from before Start over.
@@ -97,7 +98,7 @@ class CharactersTest {
         rule.onNodeWithTag("character-template-rex").performClick()
         rule.awaitText("Coach, hype man, accountability buddy")
         rule.onNodeWithTag("character-save").performClick()
-        rule.waitUntil(10_000) { harness.fake.calls.any { it.first == "saveCharacter" } }
+        rule.awaitApp { harness.fake.calls.any { it.first == "saveCharacter" } }
         val draft = harness.fake.calls.first { it.first == "saveCharacter" }.second.toString()
         assertThat(draft).contains("\"name\":\"Rex\"")
         assertThat(draft).doesNotContain("\"id\"")
@@ -114,7 +115,7 @@ class CharactersTest {
         rule.awaitTag("character-editor")
         rule.onNodeWithTag("character-tagline").performScrollTo().performTextReplacement("My muse")
         rule.onNodeWithTag("character-save").performClick()
-        rule.waitUntil(10_000) { harness.fake.calls.any { it.first == "saveCharacter" } }
+        rule.awaitApp { harness.fake.calls.any { it.first == "saveCharacter" } }
         // Unchanged, the picture and look stay out of the draft so the agent keeps them.
         val renamed = harness.fake.calls.last { it.first == "saveCharacter" }.second.toString()
         assertThat(renamed).contains("\"tagline\":\"My muse\"")
@@ -125,7 +126,7 @@ class CharactersTest {
         // A ready-made look goes alone, with its finish for older apps: the agent draws its picture (null, not left out).
         rule.onNodeWithTag("character-look-byte").performScrollTo().performClick()
         rule.onNodeWithTag("character-save").performClick()
-        rule.waitUntil(10_000) { harness.fake.calls.count { it.first == "saveCharacter" } == 2 }
+        rule.awaitApp { harness.fake.calls.count { it.first == "saveCharacter" } == 2 }
         val picked = harness.fake.calls.last { it.first == "saveCharacter" }.second[0].jsonObject
         assertThat(picked["image"]).isEqualTo(JsonNull)
         assertThat(picked["color"]!!.jsonPrimitive.content).isEqualTo("zinc")
@@ -137,7 +138,7 @@ class CharactersTest {
         rule.onNodeWithTag("look-shape-mug").performScrollTo().performClick()
         rule.onNodeWithTag("look-color-coral").performScrollTo().performClick()
         rule.onNodeWithTag("character-save").performClick()
-        rule.waitUntil(10_000) { harness.fake.calls.count { it.first == "saveCharacter" } == 3 }
+        rule.awaitApp { harness.fake.calls.count { it.first == "saveCharacter" } == 3 }
         val colored = harness.fake.calls.last { it.first == "saveCharacter" }.second[0].jsonObject
         val look = colored["look"]!!.jsonObject
         assertThat(look["shape"]!!.jsonPrimitive.content).isEqualTo("mug")
@@ -148,7 +149,7 @@ class CharactersTest {
         // Switching to fluffy or glass sends the material and its rendered picture so widgets and older apps show it too.
         rule.onNodeWithTag("look-material-fluffy").performScrollTo().performClick()
         rule.onNodeWithTag("character-save").performClick()
-        rule.waitUntil(10_000) { harness.fake.calls.count { it.first == "saveCharacter" } == 4 }
+        rule.awaitApp { harness.fake.calls.count { it.first == "saveCharacter" } == 4 }
         val fluffy = harness.fake.calls.last { it.first == "saveCharacter" }.second[0].jsonObject
         assertThat(fluffy["look"]!!.jsonObject["material"]!!.jsonPrimitive.content).isEqualTo("fluffy")
         assertThat(fluffy["image"]!!.jsonPrimitive.content).startsWith("data:image/")
@@ -156,7 +157,7 @@ class CharactersTest {
 
         rule.onNodeWithTag("look-material-glass").performScrollTo().performClick()
         rule.onNodeWithTag("character-save").performClick()
-        rule.waitUntil(10_000) { harness.fake.calls.count { it.first == "saveCharacter" } == 5 }
+        rule.awaitApp { harness.fake.calls.count { it.first == "saveCharacter" } == 5 }
         val glass = harness.fake.calls.last { it.first == "saveCharacter" }.second[0].jsonObject
         assertThat(glass["look"]!!.jsonObject["material"]!!.jsonPrimitive.content).isEqualTo("glass")
         assertThat(glass["image"]!!.jsonPrimitive.content).startsWith("data:image/")
@@ -164,7 +165,7 @@ class CharactersTest {
 
         rule.onNodeWithTag("look-accent-rose").performScrollTo().performClick()
         rule.onNodeWithTag("character-save").performClick()
-        rule.waitUntil(10_000) { harness.fake.calls.count { it.first == "saveCharacter" } == 6 }
+        rule.awaitApp { harness.fake.calls.count { it.first == "saveCharacter" } == 6 }
         val accent = harness.fake.calls.last { it.first == "saveCharacter" }.second.toString()
         assertThat(accent).contains("\"color\":\"rose\"")
         assertThat(accent).doesNotContain("\"image\"")
