@@ -87,10 +87,16 @@ export interface ParsedSpaceUpdate {
   readonly body: string
 }
 
+/**
+ * Where one joined update ends and the next starts: the separator before the next update's first line. A body (a
+ * thread's last reply, as it was) may have its own `---` rules, which the separator alone would cut it at.
+ */
+const SPACE_UPDATE_BREAK = /\n\n---\n\n(?=\[Space update\] Thread “.*?” \([^)\s]+\) (?:finished|failed|stopped)\.(?:\n\n|\s*$))/
+
 /** The thread updates in a coordinator message, or null if it isn't one. */
 export const parseSpaceUpdates = (text: string): ParsedSpaceUpdate[] | null => {
   if (!text.startsWith(SPACE_UPDATE_PREFIX)) return null
-  return text.split(SPACE_UPDATE_SEPARATOR).flatMap((part) => {
+  return text.split(SPACE_UPDATE_BREAK).flatMap((part) => {
     const match = /^\[Space update\] Thread “(.*?)” \(([^)\s]+)\) (finished|failed|stopped)\.(?:\n\n([\s\S]*))?$/.exec(part.trim())
     return match ? [{ title: match[1]!, threadId: match[2]!, outcome: match[3] as SpaceUpdateOutcome, body: match[4] ?? "" }] : []
   })

@@ -59,17 +59,29 @@ export const isProjectImage = (value: unknown): value is string =>
   value.length <= Math.ceil(PROJECT_IMAGE_MAX_BYTES / 3) * 4 + 40 &&
   /^data:image\/(svg\+xml|png|x-icon|vnd\.microsoft\.icon|jpeg|webp|gif);base64,[A-Za-z0-9+/]+=*$/.test(value)
 
-/** The `owner/repo` of a GitHub clone URL; null for other hosts. */
-export const githubFullName = (url: string) => {
-  const match = /^https:\/\/github\.com\/((?!\.+$)[\w.-]+)\/((?!\.+$)[\w.-]+?)(?:\.git)?\/?$/.exec(url)
-  return match ? `${match[1]}/${match[2]}` : null
+/** A GitHub owner or repo name. Never all dots: in a URL, `.` and `..` are path steps, not names. */
+export const isGithubName = (name: string) => /^[\w.-]{1,100}$/.test(name) && !/^\.+$/.test(name)
+
+/** `owner/repo` with both names valid on GitHub. */
+export const isGithubFullName = (value: string) => {
+  const names = value.split("/")
+  return names.length === 2 && names.every(isGithubName)
 }
+
+/** `owner/repo` from a match's two groups, if both are GitHub names. */
+const matchedFullName = (match: RegExpExecArray | null) => {
+  const fullName = match ? `${match[1]}/${match[2]}` : ""
+  return isGithubFullName(fullName) ? fullName : null
+}
+
+/** The `owner/repo` of a GitHub clone URL; null for other hosts. */
+export const githubFullName = (url: string) => matchedFullName(/^https:\/\/github\.com\/([\w.-]+)\/([\w.-]+?)(?:\.git)?\/?$/.exec(url))
 
 /** `owner/repo`, `github.com/owner/repo`, or a full URL, as a clone URL; null if it isn't a repo. */
 export const normalizeRepoUrl = (input: string): string | null => {
   const value = input.trim().replace(/\/+$/, "")
-  const shorthand = /^(?:github\.com\/)?((?!\.+$)[\w.-]+)\/((?!\.+$)[\w.-]+?)(?:\.git)?$/.exec(value)
-  if (shorthand && !value.includes(":")) return `https://github.com/${shorthand[1]}/${shorthand[2]}.git`
+  const shorthand = value.includes(":") ? null : matchedFullName(/^(?:github\.com\/)?([\w.-]+)\/([\w.-]+?)(?:\.git)?$/.exec(value))
+  if (shorthand) return `https://github.com/${shorthand}.git`
   try {
     const url = new URL(value)
     if (url.protocol !== "https:" || url.username || url.password) return null
@@ -81,9 +93,11 @@ export const normalizeRepoUrl = (input: string): string | null => {
   }
 }
 
-/** A repo's default folder name: the last path segment without `.git`. */
-export const repoDirName = (url: string) =>
-  (url.split("/").filter(Boolean).pop() ?? "repo").replace(/\.git$/, "").replace(/[^\w.-]/g, "-") || "repo"
+/** A repo's default folder name: the last path segment without `.git`. Never all dots, which would name ~/work or its parent. */
+export const repoDirName = (url: string) => {
+  const name = (url.split("/").filter(Boolean).pop() ?? "").replace(/\.git$/, "").replace(/[^\w.-]/g, "-")
+  return name && !/^\.+$/.test(name) ? name : "repo"
+}
 
 /** Short label for a repo, e.g. `owner/repo`. */
 export const repoLabel = (url: string) => {

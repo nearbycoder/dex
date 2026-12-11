@@ -26,6 +26,35 @@ export const resolveWorkspacePath = (input: string): string => {
 }
 
 const sameBytes = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((byte, index) => byte === b[index])
+const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error))
+const sizeText = (bytes: number) => (bytes >= 1024 * 1024 ? `${bytes / 1024 / 1024} MB` : `${bytes} bytes`)
+
+/**
+ * The files inside a folder, given its path twice. A range rather than LIKE, which ignores case in SQLite: deleting
+ * `Docs` mustn't take `docs/` with it.
+ */
+const INSIDE = `(path >= ? || '/' AND path < ? || '0')`
+
+const UPSERT = `INSERT INTO dex_files (path, content, mtime, size) VALUES (?, ?, ?, ?)
+  ON CONFLICT(path) DO UPDATE SET content = excluded.content, mtime = excluded.mtime, size = excluded.size`
+
+/** A saved change to the workspace, with resolved paths. */
+export interface WorkspaceChange {
+  /** New or changed files. */
+  readonly written: ReadonlyMap<string, Uint8Array>
+  readonly removed: readonly string[]
+  readonly mtime: number
+}
+
+export interface WorkspaceOptions {
+  /** Hears about every change once it's saved, whoever made it (the search index keeps itself current this way). */
+  onChange?: (change: WorkspaceChange) => void
+  maxFileBytes?: number
+  maxWorkspaceBytes?: number
+}
+
+/** The parts of a Durable Object's storage the workspace uses. */
+export type WorkspaceStorage = Pick<DurableObjectStorage, "sql" | "transactionSync">
 
 export interface BashResult {
   readonly stdout: string
@@ -39,7 +68,17 @@ export interface BashResult {
  * in-memory copy of the workspace; changed files are written back afterwards.
  */
 export class Workspace {
-  constructor(private readonly sql: SqlStorage) {
+  private readonly sql: SqlStorage
+  private readonly maxFileBytes: number
+  private readonly maxWorkspaceBytes: number
+
+  constructor(
+    private readonly storage: WorkspaceStorage,
+    private readonly options: WorkspaceOptions = {}
+  ) {
+    const sql = (this.sql = storage.sql)
+    this.maxFileBytes = options.maxFileBytes ?? MAX_FILE_BYTES
+    this.maxWorkspaceBytes = options.maxWorkspaceBytes ?? MAX_WORKSPACE_BYTES
     sql.exec(`CREATE TABLE IF NOT EXISTS dex_files (path TEXT PRIMARY KEY, content BLOB NOT NULL, mtime INTEGER NOT NULL, size INTEGER NOT NULL DEFAULT 0)`)
     const columns = sql.exec<{ name: string }>(`PRAGMA table_info(dex_files)`).toArray().map((c) => c.name)
     if (!columns.includes("size")) {
@@ -68,40 +107,59 @@ export class Workspace {
 
   write(path: string, content: string | Uint8Array) {
     const bytes = typeof content === "string" ? encoder.encode(content) : content
-    if (bytes.length > MAX_FILE_BYTES) throw new Error(`File too large (${bytes.length} bytes; limit ${MAX_FILE_BYTES})`)
+    this.apply(new Map([[resolveWorkspacePath(path), bytes]]), [])
+  }
+
+  /** Deletes a file, or a folder and everything in it. */
+  remove(path: string): boolean {
     const resolved = resolveWorkspacePath(path)
-    if (resolved === WORKSPACE_ROOT) throw new Error(`Cannot write a file at ${WORKSPACE_ROOT}; choose a path inside it.`)
-    // Prevent file/directory collisions that would break InMemoryFs hydration in bash().
-    const childPrefix = `${resolved.replace(/[\\%_]/g, "\\$&")}/%`
-    if (this.sql.exec(`SELECT 1 FROM dex_files WHERE path LIKE ? ESCAPE '\\' LIMIT 1`, childPrefix).toArray().length > 0) {
-      throw new Error(`Cannot write ${resolved}: a directory with files already exists at that path.`)
+    if (resolved === WORKSPACE_ROOT) throw new Error(`Choose a file or folder inside ${WORKSPACE_ROOT} to delete, not the whole workspace.`)
+    const paths = this.sql
+      .exec<{ path: string }>(`SELECT path FROM dex_files WHERE path = ? OR ${INSIDE}`, resolved, resolved, resolved)
+      .toArray()
+      .map((row) => row.path)
+    if (paths.length > 0) this.apply(new Map(), paths)
+    return paths.length > 0
+  }
+
+  /**
+   * Saves deletions, then writes, as one change: if any of it would break a limit, or put a file where a folder is (or
+   * a folder where a file is), none of it is saved and this throws.
+   */
+  private apply(written: ReadonlyMap<string, Uint8Array>, removed: readonly string[]) {
+    for (const [path, bytes] of written) {
+      if (path === WORKSPACE_ROOT) throw new Error(`Cannot write a file at ${WORKSPACE_ROOT}; choose a path inside it.`)
+      if (bytes.length > this.maxFileBytes) throw new Error(`${path} is too large (${sizeText(bytes.length)}; the limit is ${sizeText(this.maxFileBytes)})`)
     }
-    const segments = resolved.slice(WORKSPACE_ROOT.length + 1).split("/")
+    const mtime = Date.now()
+    this.storage.transactionSync(() => {
+      const before = this.totalBytes()
+      for (const path of removed) this.sql.exec(`DELETE FROM dex_files WHERE path = ?`, path)
+      for (const [path, bytes] of written) {
+        const clash = this.clash(path)
+        if (clash) throw new Error(clash)
+        this.sql.exec(UPSERT, path, bytes, mtime, bytes.length)
+      }
+      // Judged on the result, so a change that frees space always goes through.
+      const total = this.totalBytes()
+      if (total > this.maxWorkspaceBytes && total > before) throw new Error(`Workspace is full (limit ${sizeText(this.maxWorkspaceBytes)})`)
+    })
+    this.options.onChange?.({ written, removed, mtime })
+  }
+
+  /** Why a file can't go at `path`: a folder is there, or a file sits where one of its folders would be. */
+  private clash(path: string): string | null {
+    if (this.sql.exec(`SELECT 1 FROM dex_files WHERE ${INSIDE} LIMIT 1`, path, path).toArray().length > 0) {
+      return `Cannot write ${path}: a directory with files already exists at that path.`
+    }
+    const segments = path.slice(WORKSPACE_ROOT.length + 1).split("/")
     for (let i = 1; i < segments.length; i++) {
       const ancestor = `${WORKSPACE_ROOT}/${segments.slice(0, i).join("/")}`
       if (this.sql.exec(`SELECT 1 FROM dex_files WHERE path = ? LIMIT 1`, ancestor).toArray().length > 0) {
-        throw new Error(`Cannot write ${resolved}: ${ancestor} is an existing file.`)
+        return `Cannot write ${path}: ${ancestor} is an existing file.`
       }
     }
-    const existing = this.sql.exec<{ size: number }>(`SELECT size FROM dex_files WHERE path = ?`, resolved).toArray()[0]?.size ?? 0
-    if (this.totalBytes() - existing + bytes.length > MAX_WORKSPACE_BYTES) {
-      throw new Error(`Workspace is full (limit ${MAX_WORKSPACE_BYTES / 1024 / 1024} MB)`)
-    }
-    this.sql.exec(
-      `INSERT INTO dex_files (path, content, mtime, size) VALUES (?, ?, ?, ?)
-       ON CONFLICT(path) DO UPDATE SET content = excluded.content, mtime = excluded.mtime, size = excluded.size`,
-      resolved,
-      bytes,
-      Date.now(),
-      bytes.length
-    )
-  }
-
-  remove(path: string): boolean {
-    const resolved = resolveWorkspacePath(path)
-    const prefix = `${resolved.replace(/[\\%_]/g, "\\$&")}/%`
-    const cursor = this.sql.exec(`DELETE FROM dex_files WHERE path = ? OR path LIKE ? ESCAPE '\\'`, resolved, prefix)
-    return cursor.rowsWritten > 0
+    return null
   }
 
   private totalBytes(): number {
@@ -109,14 +167,14 @@ export class Workspace {
   }
 
   async bash(command: string, options: { signal?: AbortSignal; cwd?: string } = {}): Promise<BashResult> {
-    const before = new Map<string, Uint8Array>()
+    // Read every file before the first await: other changes can land while the copy loads.
+    const rows = this.sql.exec<{ path: string; content: ArrayBuffer }>(`SELECT path, content FROM dex_files`).toArray()
+    const before = new Map(rows.map((row) => [row.path, new Uint8Array(row.content)]))
     const fs = new InMemoryFs()
     fs.mkdirSync(WORKSPACE_ROOT, { recursive: true })
-    for (const row of this.sql.exec<{ path: string; content: ArrayBuffer }>(`SELECT path, content FROM dex_files`)) {
-      const bytes = new Uint8Array(row.content)
-      before.set(row.path, bytes)
-      fs.mkdirSync(row.path.slice(0, row.path.lastIndexOf("/")) || "/", { recursive: true })
-      await fs.writeFile(row.path, bytes)
+    for (const [path, bytes] of before) {
+      fs.mkdirSync(path.slice(0, path.lastIndexOf("/")) || "/", { recursive: true })
+      await fs.writeFile(path, bytes)
     }
 
     const shell = new Bash({
@@ -129,21 +187,26 @@ export class Workspace {
     })
     const result = await shell.exec(command, { signal: options.signal })
 
-    // Write back what changed under the workspace; anything elsewhere (/tmp, …) is scratch.
+    // Save what changed under the workspace (anything elsewhere, like /tmp, is scratch): all of it, or none.
+    const written = new Map<string, Uint8Array>()
     const after = new Set<string>()
     for (const path of fs.getAllPaths()) {
-      if (!path.startsWith(`${WORKSPACE_ROOT}/`)) continue
-      const stat = await fs.lstat(path)
-      if (!stat.isFile) continue
+      if (!path.startsWith(`${WORKSPACE_ROOT}/`) || !(await fs.lstat(path)).isFile) continue
       after.add(path)
       const bytes = await fs.readFileBuffer(path)
       const previous = before.get(path)
-      if (!previous || !sameBytes(previous, bytes)) this.write(path, bytes)
+      if (!previous || !sameBytes(previous, bytes)) written.set(path, bytes)
     }
-    for (const path of before.keys()) {
-      if (!after.has(path)) this.sql.exec(`DELETE FROM dex_files WHERE path = ?`, path)
+    const removed = [...before.keys()].filter((path) => !after.has(path))
+    if (written.size > 0 || removed.length > 0) {
+      try {
+        this.apply(written, removed)
+      } catch (error) {
+        const stderr = result.stderr && !result.stderr.endsWith("\n") ? `${result.stderr}\n` : result.stderr
+        const note = `dex: nothing this command changed in ${WORKSPACE_ROOT} was saved: ${errorText(error)}\n`
+        return { stdout: result.stdout, stderr: `${stderr}${note}`, exitCode: result.exitCode || 1 }
+      }
     }
-
     return { stdout: result.stdout, stderr: result.stderr, exitCode: result.exitCode }
   }
 }

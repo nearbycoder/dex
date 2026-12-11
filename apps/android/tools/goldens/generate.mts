@@ -50,15 +50,15 @@ const { usd, compact } = load("routes/_app.usage.tsx", ["compactIntFmt", "compac
 
 // ── Formatting ───────────────────────────────────────────────────────────────
 
-const offsets = [0, 5_000, 59_000, 60_000, 89_000, 90_000, 3_569_000, 3_570_000, 3_600_000, 7_200_000, 86_399_000, 86_400_000,
-  172_800_000, 2_592_000_000, 5_184_000_000, 31_536_000_000, 63_072_000_000]
+const offsets = [0, 5_000, 59_000, 60_000, 89_000, 90_000, 3_569_000, 3_570_000, 3_594_000, 3_600_000, 7_200_000, 86_340_000, 86_399_000,
+  86_400_000, 172_800_000, 2_548_800_000, 2_592_000_000, 5_184_000_000, 30_067_200_000, 31_536_000_000, 63_072_000_000]
 write("format.json", {
   now: NOW,
   timeAgo: offsets.flatMap((offset) => [NOW - offset, NOW + offset]).map((at) => ({ at, text: timeAgo(at) })),
-  bytes: [0, 1, 512, 1023, 1024, 1536, 10_240, 1_048_575, 1_048_576, 5_242_880, 1_288_490_189].map((value) => ({ value, text: formatBytes(value) })),
+  bytes: [-1536, 0, 1, 512, 1023, 1024, 1536, 10_240, 1_048_524, 1_048_575, 1_048_576, 5_242_880, 1_073_689_395, 1_288_490_189, 5_497_558_138_880].map((value) => ({ value, text: formatBytes(value) })),
   installs: [0, 7, 999, 1000, 1234, 1250, 9_999, 10_000, 12_345, 999_999, 1_000_000, 2_500_000, 12_345_678].map((value) => ({ value, text: formatInstalls(value) })),
   tokens: [8_192, 32_768, 128_000, 131_072, 200_000, 262_144, 500_000, 999_999, 1_000_000, 1_048_576, 1_050_000, 2_000_000].map((value) => ({ value, text: formatTokens(value) })),
-  usd: [0, 0.001, 0.004, 0.005, 0.01, 0.015, 0.125, 1.005, 3.14159, 9.99, 99.994, 99.996, 100, 1234.5, 98765.4].map((value) => ({ value, text: usd(value) })),
+  usd: [-1234.5, -3.14159, -0.004, 0, 0.001, 0.004, 0.005, 0.01, 0.015, 0.125, 1.005, 3.14159, 9.99, 99.994, 99.996, 100, 1234.5, 98765.4].map((value) => ({ value, text: usd(value) })),
   compact: [0, 7, 950, 999, 1000, 1234, 1250, 1950, 9_999, 12_345, 99_950, 999_999, 1_000_000, 3_456_789, 1_500_000_000].map((value) => ({ value, text: compact(value) }))
 })
 
@@ -156,7 +156,9 @@ write("media.json", {
     "Nothing here https://example.com/a.mp4"
   ].map((text) => ({ text, links: vmMediaLinks(text) })),
   repos: ["owner/repo", "github.com/owner/repo.git", "https://github.com/owner/repo", "https://github.com/owner/repo.git/", "https://gitlab.com/team/app.git",
-    "https://user:pw@github.com/a/b", "http://github.com/a/b", "https://github.com/onlyowner", "nonsense", " owner/repo/ "].map((input) => {
+    "https://user:pw@github.com/a/b", "http://github.com/a/b", "https://github.com/onlyowner", "nonsense", " owner/repo/ ",
+    // `.` and `..` are path steps in a URL, never names.
+    "../owner", "owner/..", "github.com/owner/...git", "https://github.com/owner/..git", "owner/.github"].map((input) => {
     const url = normalizeRepoUrl(input)
     return { input, url, label: repoLabel(url ?? input), dir: repoDirName(url ?? input), fullName: url ? githubFullName(url) : null }
   })

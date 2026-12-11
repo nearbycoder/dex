@@ -23,6 +23,7 @@ import { Collapse } from "~/client/components/collapse"
 import { ActivityRowsSkeleton, MachineSkeleton } from "~/client/components/skeleton"
 import { idleText, useNow, useVmLabel, VM_STATUS } from "~/client/components/vm-status"
 import { useCachedFetch } from "~/client/lib/cache"
+import { applyVmUpdate, mergeVmHistory, type VmActivityUpdate } from "~/client/lib/vm-activity-log"
 import { type DesktopMode, saveDesktopMode, savedDesktopMode, streamSupported, useDesktopUrl } from "~/client/lib/desktop"
 import { useDex } from "~/client/lib/dex"
 import { timeAgo } from "~/client/lib/format"
@@ -33,34 +34,39 @@ import { ask } from "~/client/components/confirm-dialog"
 /** One VM: its live desktop, activity, terminal, and ports. `vmKey` is the chat id, or `shared`. */
 export const Route = createFileRoute("/_app/machine/$vmKey")({ component: MachinePage })
 
-const MAX_OUTPUT = 64_000
-
-/** One VM's activity log, kept live from the agent's broadcasts. */
+/**
+ * One VM's activity log, kept live from the agent's broadcasts. Live updates show at once and don't cancel the history
+ * load under way: each load keeps the ones that come meanwhile and applies them again on top of what it loads.
+ */
 function useVmActivity(vmKey: string | null) {
   const { stub, listen, connected } = useDex()
-  const load = useCallback(() => (vmKey ? stub.vmActivity(vmKey, 150) : Promise.resolve([])) as Promise<VmActivity[]>, [stub, vmKey])
-  const { data: items, setData } = useCachedFetch(vmKey && `vm-activity:${vmKey}`, load, connected && vmKey !== null)
-  const setItems = (update: (current: VmActivity[]) => VmActivity[]) => setData((current) => update(current ?? []))
+  const loads = useRef(new Set<VmActivityUpdate[]>())
+  const load = useCallback(
+    async (before: VmActivity[] | undefined) => {
+      if (!vmKey) return []
+      const during: VmActivityUpdate[] = []
+      loads.current.add(during)
+      try {
+        return mergeVmHistory((await stub.vmActivity(vmKey, 150)) as VmActivity[], before ?? [], during)
+      } finally {
+        loads.current.delete(during)
+      }
+    },
+    [stub, vmKey]
+  )
+  const { data: items, mutate } = useCachedFetch(vmKey && `vm-activity:${vmKey}`, load, connected && vmKey !== null)
 
   useEffect(
     () =>
       listen((message) => {
-        if ((message.type === "dex.vm.activity" || message.type === "dex.vm.output") && message.vmKey !== vmKey) return
-        if (message.type === "dex.vm.activity") {
-          setItems((current) => {
-            const index = current.findIndex((item) => item.id === message.activity.id)
-            if (index === -1) return [...current.slice(-299), message.activity]
-            const next = [...current]
-            next[index] = message.activity
-            return next
-          })
-        } else if (message.type === "dex.vm.output") {
-          setItems((current) =>
-            current.map((item) => (item.id === message.id ? { ...item, output: (item.output + message.data).slice(-MAX_OUTPUT) } : item))
-          )
-        }
+        if (message.type !== "dex.vm.activity" && message.type !== "dex.vm.output") return
+        if (message.vmKey !== vmKey) return
+        const update: VmActivityUpdate =
+          message.type === "dex.vm.activity" ? { type: "activity", activity: message.activity } : { type: "output", id: message.id, data: message.data }
+        for (const during of loads.current) during.push(update)
+        mutate((current) => applyVmUpdate(current ?? [], update))
       }),
-    [listen, vmKey, setData]
+    [listen, vmKey, mutate]
   )
 
   return items

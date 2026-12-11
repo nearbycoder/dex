@@ -2,6 +2,7 @@ import { AudioLines, Hand, LoaderCircle, Mic, MicOff, PhoneOff, SendHorizontal, 
 import { useEffect, useMemo, useRef, useState } from "react"
 import { AgentAvatar, CharacterAvatar } from "~/client/components/agent-avatar"
 import { type DisplayItem, displayItemsWithStreaming, recordedDisplayItems, type TranscriptState } from "~/client/lib/transcript"
+import { useUnsaved } from "~/client/lib/unsaved"
 import { type CallReply, type CallSnapshot, VoiceCall } from "~/client/voice/call"
 import type { AgentProfile } from "~/shared/agents"
 import type { CharacterProfile } from "~/shared/characters"
@@ -122,6 +123,8 @@ export function VoiceCallPanel({
 
   const { phase, pushToTalk, holding, muted, heard, saying, turns } = snapshot
   const over = phase === "ended" || phase === "failed"
+  // A quiet reload after a deploy would hang up.
+  useUnsaved(!over)
 
   // Animate avatar & live mic aura at 60fps when speaking or listening.
   const face = useRef<HTMLDivElement>(null)

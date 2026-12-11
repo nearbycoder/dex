@@ -158,10 +158,16 @@ public enum Spaces {
         return "No threads yet"
     }
 
-    /// The thread updates in a coordinator message, or nil if it isn't one (parseSpaceUpdates).
+    /// The thread updates in a coordinator message, or nil if it isn't one (parseSpaceUpdates). Joined updates are cut at
+    /// the separator only before the next update's first line (SPACE_UPDATE_BREAK): a body (a thread's last reply, as it
+    /// was) may have its own `---` rules, which the separator alone would cut it at.
     public static func parseUpdates(_ text: String) -> [SpaceUpdate]? {
         guard text.hasPrefix(updatePrefix) else { return nil }
-        return text.components(separatedBy: updateSeparator).compactMap { part in
+        let parts = text.split(
+            separator: /\n\n---\n\n(?=\[Space update\] Thread “.*?” \([^)\s]+\) (?:finished|failed|stopped)\.(?:\n\n|\s*\z))/,
+            omittingEmptySubsequences: false
+        )
+        return parts.compactMap { part in
             let trimmed = part.trimmingCharacters(in: .whitespacesAndNewlines)
             guard let match = trimmed.wholeMatch(of: /\[Space update\] Thread “(.*?)” \(([^)\s]+)\) (finished|failed|stopped)\.(?:\n\n([\s\S]*))?/),
                   let outcome = SpaceUpdate.Outcome(rawValue: String(match.3)) else { return nil }

@@ -24,6 +24,18 @@ object Undefined {
 object Js {
     fun isNullish(value: Any?) = value == null || value === Undefined
 
+    /** JavaScript's whitespace (`\s`, and what `trim` removes): Kotlin's adds U+001C–U+001F and leaves out U+FEFF. */
+    fun isSpace(c: Char): Boolean = when (c) {
+        '\t', '\n', '\u000B', '\u000C', '\r', ' ', '\u00A0', '\u1680', '\u2028', '\u2029', '\u202F', '\u205F', '\u3000', '\uFEFF' -> true
+        else -> c in '\u2000'..'\u200A'
+    }
+
+    /** `String.prototype.trim`. */
+    fun trim(text: String): String = text.trim(::isSpace)
+
+    /** `String.prototype.trimEnd`. */
+    fun trimEnd(text: String): String = text.trimEnd(::isSpace)
+
     fun truthy(value: Any?): Boolean = when (value) {
         null, Undefined -> false
         is Boolean -> value
@@ -139,6 +151,14 @@ object Js {
         return jsToNumber(a) == jsToNumber(b)
     }
 
+    /** JavaScript's `===`: numbers, strings, and booleans by value (NaN is never equal), anything else by identity. */
+    fun strictEquals(a: Any?, b: Any?): Boolean = when {
+        a is Number && b is Number -> a.toDouble() == b.toDouble()
+        a is String && b is String -> a == b
+        a is Boolean && b is Boolean -> a == b
+        else -> a === b
+    }
+
     /** `Object.is`, as the store compares values. */
     fun same(a: Any?, b: Any?): Boolean = when {
         a is Double && b is Double -> a.equals(b)
@@ -166,6 +186,9 @@ object Js {
             "typeName" -> value.typeName
             "props" -> value.props
             "partial" -> value.partial
+            "hasDynamicProps" -> value.hasDynamicProps ?: Undefined
+            "statementId" -> value.statementId ?: Undefined
+            "componentId" -> value.componentId ?: Undefined
             else -> Undefined
         }
         else -> Undefined

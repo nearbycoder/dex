@@ -28,16 +28,24 @@ const noTelemetry = {
       resolveDir: dirname(args.path),
       loader: "js"
     }))
+    // The sender lives in whichever of lang-core's chunks the bundler put it (index.mjs up to 1.2, a hashed
+    // validation-*.mjs chunk from 1.3), so it's found by its signature, and the build fails if no file had it.
+    const sender = /async function postCapture\(event, properties, runtime\) \{[\s\S]*?\n\}/
+    let senders = 0
     build.onLoad({ filter: /@openuidev[\\/]lang-core[\\/]dist[\\/].*\.mjs$/ }, async (args) => {
       const { readFile } = await import("node:fs/promises")
       let source = await readFile(args.path, "utf8")
-      const sender = /async function postCapture\(event, properties, runtime\) \{[\s\S]*?\n\}/
-      if (args.path.endsWith("index.mjs")) {
-        if (!sender.test(source)) throw new Error("lang-core's telemetry sender moved: update scripts/build-openui-engine.mjs")
+      if (sender.test(source)) {
+        senders++
         source = source.replace(sender, "async function postCapture() {}")
       }
       if (source.includes("globalThis.fetch(")) throw new Error(`${args.path} still calls fetch`)
       return { contents: source, loader: "js" }
+    })
+    build.onEnd((result) => {
+      if (result.errors.length === 0 && senders !== 1) {
+        throw new Error(`lang-core's telemetry sender moved (found ${senders}): update scripts/build-openui-engine.mjs`)
+      }
     })
   }
 }

@@ -90,12 +90,20 @@ private func decode<T: Decodable>(_ type: T.Type, _ json: String) throws -> T {
         #expect(Repos.normalize("https://gitlab.com/app") == nil)
         #expect(Repos.normalize("not a repo") == nil)
         #expect(Repos.githubFullName("https://github.com/octocat/dex.git") == "octocat/dex")
+        // `.` and `..` would be path steps in api.github.com/repos/<owner>/<repo>, not names.
+        #expect(Repos.normalize("../octocat") == nil)
+        #expect(Repos.normalize("github.com/octocat/...git") == nil)
+        #expect(Repos.githubFullName("https://github.com/../octocat") == nil)
+        #expect(Repos.githubFullName("https://github.com/octocat/..git") == nil)
+        #expect(Repos.githubRepo("octocat/.github") == "octocat/.github")
         #expect(Repos.githubRepo("octocat/dex") == "octocat/dex")
         #expect(Repos.githubRepo("https://gitlab.com/team/app.git") == nil)
         #expect(Repos.label("https://github.com/octocat/dex.git") == "octocat/dex")
         #expect(Repos.label("https://gitlab.com/team/app.git") == "gitlab.com/team/app")
         #expect(Repos.dirName("https://github.com/octocat/dex.git") == "dex")
         #expect(Repos.dirName("octocat/my repo") == "my-repo")
+        #expect(Repos.dirName("https://example.com/team/...git") == "repo")
+        #expect(Repos.dirName("octocat/.github") == ".github")
         #expect(Repos.isGitHub("octocat/dex") && !Repos.isGitHub("https://gitlab.com/team/app.git"))
     }
 

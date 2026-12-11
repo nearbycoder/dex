@@ -14,8 +14,8 @@ let package = Package(
     ],
     dependencies: [
         // Runs Reverb-TTS (XNNPACK + CoreML) and Whisper (CoreML) on-device via ExecuTorch.
-        // Pinned to an exact SwiftPM release commit (swiftpm-1.6.0.20261130) with CoreML + XNNPACK delegates.
-        .package(url: "https://github.com/pytorch/executorch", revision: "75dee83109eab7200ead7684c77b1fcea38307b9")
+        // Pinned to an exact SwiftPM release commit (swiftpm-1.7.0.20261211) with CoreML + XNNPACK delegates.
+        .package(url: "https://github.com/pytorch/executorch", revision: "1cd39217b6f17e1c312439377353cebf35876e70")
     ],
     targets: [
         .target(

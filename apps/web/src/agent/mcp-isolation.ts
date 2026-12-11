@@ -116,12 +116,15 @@ export function buildMcpSpawnCommand(spec: LocalMcpLaunchSpec, stageDir: string)
           `  sudo -n install -m 700 -o ${qUser} -g ${qUser} ${qStage}/run.sh ${qDir}/run.sh`,
           `  sudo -n touch ${qDir}/log && sudo -n chown ${qUser}:${qUser} ${qDir}/log && sudo -n chmod 640 ${qDir}/log`,
           `  rm -rf ${qStage} ${qLegacy}`,
-          `  if sudo -n -u ${qUser} env -i HOME=${qDir} PATH="$BASE_PATH" command -v npx >/dev/null 2>&1; then`,
-          `    sudo -n -u ${qUser} env -i HOME=${qDir} PATH="$BASE_PATH" bash ${qDir}/run.sh > ${qDir}/log 2>&1`,
+          // Both run in the server user's own shell: `command` is a shell builtin (`env command …` finds no such
+          // program), and only that user can open files in its mode-0700 directory (not this shell, running as user).
+          `  if sudo -n -u ${qUser} env -i HOME=${qDir} PATH="$BASE_PATH" sh -c 'command -v npx' >/dev/null 2>&1; then`,
+          `    sudo -n -u ${qUser} env -i HOME=${qDir} PATH="$BASE_PATH" bash -c 'exec bash "$1/run.sh" > "$1/log" 2>&1' _ ${qDir}`,
           `  else`,
           // Fallback only if node/npx lives inside a non-world-executable path (e.g. private ~/.nvm): keep mode-0700 dir.
           `    sudo -n chown -R user:user ${qDir}`,
-          `    HOME=${qDir} PATH="$BASE_PATH" bash ${qDir}/run.sh > ${qDir}/log 2>&1`,
+          `    echo "dex: node isn't reachable for ${user}, so this server runs as user, without its own account" > ${qDir}/log`,
+          `    HOME=${qDir} PATH="$BASE_PATH" bash ${qDir}/run.sh >> ${qDir}/log 2>&1`,
           `  fi`
         ]),
     `else`,

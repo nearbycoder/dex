@@ -35,6 +35,15 @@ test("sentences don't break after titles, initials, or times", () => {
   ])
 })
 
+test("a sentence ends after “No.” or a small letter, and the next starts with a capital in any script", () => {
+  assert.deepEqual(sentences("Is it raining? No. It is sunny."), ["Is it raining?", "No.", "It is sunny."])
+  assert.deepEqual(sentences("No. 5 is next."), ["No. 5 is next."])
+  assert.deepEqual(sentences("Pick option b. Then go."), ["Pick option b.", "Then go."])
+  assert.deepEqual(sentences("Il est là. Élise arrive. Ça va."), ["Il est là.", "Élise arrive.", "Ça va."])
+  assert.deepEqual(sentences("¿Qué tal? ¡Muy bien! Gracias."), ["¿Qué tal?", "¡Muy bien!", "Gracias."])
+  assert.deepEqual(sentences("He said “hi.” Then left."), ["He said “hi.”", "Then left."])
+})
+
 test("finished adds a full stop only where the text has no mark", () => {
   assert.equal(finished("Hi there"), "Hi there.")
   assert.equal(finished("Wait,"), "Wait,")

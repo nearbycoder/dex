@@ -131,6 +131,8 @@ class FakeDex(private val chunkMs: Long = 30, private val clock: () -> Long = Sy
     val voiceModels = ConcurrentHashMap<String, java.io.File>()
     /** Callables this agent doesn't have yet, like a live agent still on an older build. */
     @Volatile var missing: Set<String> = emptySet()
+    /** Callables that fail this many more times, like requests lost on a flaky network. */
+    val failing = ConcurrentHashMap<String, Int>()
 
     private val customVoices = ConcurrentHashMap<String, CustomVoiceData>()
 
@@ -376,6 +378,11 @@ class FakeDex(private val chunkMs: Long = 30, private val clock: () -> Long = Sy
                 calls += method to args
                 val reply = try {
                     if (method in missing) error("Method $method does not exist")
+                    val failures = failing[method] ?: 0
+                    if (failures > 0) {
+                        failing[method] = failures - 1
+                        error("$method failed")
+                    }
                     buildJsonObject { put("type", "rpc"); put("id", id); put("success", true); put("result", rpc(connection, method, args) ?: JsonNull); put("done", true) }
                 } catch (error: Exception) {
                     buildJsonObject { put("type", "rpc"); put("id", id); put("success", false); put("error", error.message ?: "Failed") }

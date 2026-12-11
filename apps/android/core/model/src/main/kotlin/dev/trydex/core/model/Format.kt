@@ -15,18 +15,29 @@ import kotlin.math.log10
 
 /** Formatting that matches the web app exactly (apps/web/src/client/lib/format.ts and the pages' helpers). */
 object Format {
-    private val units = listOf("year" to 31_536_000L, "month" to 2_592_000L, "day" to 86_400L, "hour" to 3_600L, "minute" to 60L)
+    /** Each unit: its length in seconds, and how many of it make the next unit. */
+    private val units = listOf(
+        Triple("minute", 60L, 60L),
+        Triple("hour", 3_600L, 24L),
+        Triple("day", 86_400L, 30L),
+        Triple("month", 2_592_000L, 12L),
+        Triple("year", 31_536_000L, Long.MAX_VALUE),
+    )
 
     /**
-     * How long ago (or until) a time was, as `Intl.RelativeTimeFormat("en", { numeric: "auto", style: "short" })` writes
-     * it: "5 min. ago", "yesterday", "in 2 hr.". Under a minute either way is "just now".
+     * How long ago a past time was, as `Intl.RelativeTimeFormat("en", { numeric: "auto", style: "short" })` writes it:
+     * "5 min. ago", "yesterday", "last yr.". Rounds within a unit but never says a count that makes the next unit
+     * ("60 min." is "1 hr. ago"). Under a minute is "just now", and so is a time ahead of this device's clock (the
+     * agent's clock and this one can disagree).
      */
     fun timeAgo(timestamp: Long, now: Long = System.currentTimeMillis()): String {
-        val seconds = (timestamp - now) / 1000.0
-        for ((unit, size) in units) {
-            if (abs(seconds) >= size) return relative(jsRound(seconds / size), unit)
+        val seconds = (now - timestamp) / 1000.0
+        if (seconds < 60) return "just now"
+        for ((unit, size, next) in units) {
+            val count = jsRound(seconds / size)
+            if (count < next) return relative(-count, unit)
         }
-        return "just now"
+        return ""
     }
 
     private fun relative(value: Long, unit: String): String {
@@ -50,11 +61,20 @@ object Format {
     /** JavaScript's Math.round (halves towards +∞). */
     fun jsRound(value: Double): Long = floor(value + 0.5).toLong()
 
-    /** 512 → "512 B", 1536 → "1.5 KB", 5242880 → "5.0 MB". */
-    fun bytes(bytes: Long): String = when {
-        bytes < 1024 -> "$bytes B"
-        bytes < 1_048_576 -> "${fixed(bytes / 1024.0, 1)} KB"
-        else -> "${fixed(bytes / 1_048_576.0, 1)} MB"
+    private val byteUnits = listOf("KB", "MB", "GB", "TB", "PB", "EB")
+
+    /** 512 → "512 B", 1536 → "1.5 KB", 5242880 → "5.0 MB". Never "1024.0 KB": that's "1.0 MB". */
+    fun bytes(bytes: Long): String {
+        val sign = if (bytes < 0) "-" else ""
+        val size = abs(bytes.toDouble())
+        if (size < 1024) return "$sign${size.toLong()} B"
+        var value = size / 1024
+        var unit = 0
+        while (unit < byteUnits.size - 1 && fixed(value, 1).toDouble() >= 1024) {
+            value /= 1024
+            unit++
+        }
+        return "$sign${fixed(value, 1)} ${byteUnits[unit]}"
     }
 
     /** Number.prototype.toFixed: rounds half away from zero on the decimal value. */
@@ -67,8 +87,10 @@ object Format {
         else -> count.toString()
     }
 
-    /** The Usage page's dollars: "$0.00", "<$0.01", "$3.14", "$1,234". */
+    /** The Usage page's dollars: "$0.00", "<$0.01", "$3.14", "$1,234", and a refund as "-$3.14". */
     fun usd(value: Double): String = when {
+        !value.isFinite() -> "—"
+        value < 0 -> "-${usd(-value)}"
         value == 0.0 -> "$0.00"
         value < 0.01 -> "<$0.01"
         value < 100 -> "$${fixed(value, 2)}"

@@ -347,9 +347,25 @@ import Testing
     @Test func bytesAndDurations() {
         #expect(Format.bytes(512) == "512 B")
         #expect(Format.bytes(35_021) == "34.2 KB")
+        #expect(Format.bytes(-1536) == "-1.5 KB")
+        // Just under a unit is the next one, never "1024 KB".
+        #expect(Format.bytes(1_048_064) == "1.0 MB")
+        #expect(Format.bytes(1_048_524) == "1.0 MB")
+        #expect(Format.bytes(1_073_689_395) == "1.0 GB")
+        #expect(Format.bytes(1_047_552) == "1023 KB")
         #expect(Format.duration(36_000) == "36s")
         #expect(Format.duration(252_000) == "4m 12s")
         #expect(Format.tokens(1_250_000) == "1.2M")
+    }
+
+    @Test func agoIsNeverInTheFuture() {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let ms = { (secondsAgo: Double) in (now.timeIntervalSince1970 - secondsAgo) * 1000 }
+        #expect(Format.ago(ms(30), now: now) == "just now")
+        // The agent's clock can run ahead of this one.
+        #expect(Format.ago(ms(-300), now: now) == "just now")
+        #expect(Format.ago(ms(3_600), now: now).hasSuffix("ago"))
+        #expect(Format.ago(.nan, now: now) == "")
     }
 
     @Test func skillInvocation() {

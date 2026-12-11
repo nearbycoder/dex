@@ -136,9 +136,14 @@ export async function handleVmDesktop(request: Request, env: Env): Promise<Respo
       response = await relay(upstream)
     }
     if (response.status === 101 || response.webSocket) {
-      if (upgrade) return response
-      void response.body?.cancel()
-      return new Response("Not found", { status: 404 })
+      if (!upgrade || !response.webSocket) {
+        void response.body?.cancel()
+        return new Response("Not found", { status: 404 })
+      }
+      // The VM's handshake headers stay behind like any other response's: a Set-Cookie on the 101 would land on
+      // Dex's origin. Only the subprotocol the browser asked for goes through.
+      const protocol = response.headers.get("sec-websocket-protocol")
+      return new Response(null, { status: 101, webSocket: response.webSocket, headers: protocol ? { "sec-websocket-protocol": protocol } : {} })
     }
     // No redirects from the VM: they'd make Dex's origin bounce you anywhere.
     if (response.status >= 300 && response.status < 400) {

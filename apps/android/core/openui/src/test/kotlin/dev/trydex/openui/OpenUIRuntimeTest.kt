@@ -85,6 +85,102 @@ class OpenUIRuntimeTest {
         assertThat(tools.calls).hasSize(2)
     }
 
+    @Test fun queriesWaitForTheQueriesTheyRead() = runTest {
+        var listed = 0
+        val tools = FakeTools { name, args ->
+            if (name == "app_list_sessions") mapOf("rows" to listOf(mapOf("id" to "s${++listed}"))) else mapOf("title" to "Session ${args["id"]}")
+        }
+        val runtime = runtime(tools)
+        runtime.update(
+            """
+            sessions = Query("app_list_sessions", {}, {rows: []})
+            detail = Query("app_get_session", {id: sessions.rows[0].id}, {title: "..."})
+            root = Card([TextContent(detail.title)])
+            """.trimIndent(),
+            isStreaming = false,
+        )
+        val text = { runtime.state.value.root!!.child(0).props["text"] }
+        // detail waits for sessions' result, and counts as loading until then.
+        assertThat(text()).isEqualTo("...")
+        assertThat(runtime.queries.isLoading("detail")).isTrue()
+        assertThat(runtime.state.value.queryLoading).isTrue()
+        runCurrent()
+        assertThat(tools.calls).containsExactly("app_list_sessions" to emptyMap<String, Any?>(), "app_get_session" to mapOf("id" to "s1")).inOrder()
+        assertThat(text()).isEqualTo("Session s1")
+        assertThat(runtime.state.value.queryLoading).isFalse()
+
+        // A new result runs its readers again.
+        runtime.queries.invalidate(listOf("sessions"))
+        runCurrent()
+        assertThat(tools.calls.last()).isEqualTo("app_get_session" to mapOf("id" to "s2"))
+        assertThat(text()).isEqualTo("Session s2")
+    }
+
+    @Test fun aFailedQueryStaysFailedUntilRetried() = runTest {
+        var fail = true
+        val tools = FakeTools { _, _ -> if (fail) throw ToolError("VM is off") else mapOf("ok" to true) }
+        val runtime = runtime(tools)
+        runtime.update("${'$'}x = \"a\"\ns = Query(\"app_vm_status\", {}, null)\nroot = Card([TextContent(${'$'}x)])", isStreaming = false)
+        runCurrent()
+        assertThat(runtime.state.value.queryErrors.map { it.statementId }).containsExactly("s")
+        // Queries run again when state changes; a failure isn't fetched again for it.
+        runtime.store.set("\$x", "b")
+        runCurrent()
+        assertThat(runtime.state.value.root!!.child(0).props["text"]).isEqualTo("b")
+        assertThat(tools.calls).hasSize(1)
+        assertThat(runtime.state.value.queryErrors).hasSize(1)
+        fail = false
+        runtime.retryQueries()
+        runCurrent()
+        assertThat(tools.calls).hasSize(2)
+        assertThat(runtime.state.value.queryErrors).isEmpty()
+    }
+
+    @Test fun queriesOnTheSameCallShareOneFetchAndItsFailure() = runTest {
+        var fail = true
+        val tools = FakeTools { _, _ -> if (fail) throw ToolError("VM is off") else mapOf("ok" to true) }
+        val runtime = runtime(tools)
+        runtime.update("a = Query(\"app_vm_status\", {}, null)\nb = Query(\"app_vm_status\", {}, null)\nroot = Card([TextContent(\"x\")])", isStreaming = false)
+        runCurrent()
+        assertThat(tools.calls).hasSize(1)
+        assertThat(runtime.state.value.queryErrors.map { it.statementId }).containsExactly("a", "b").inOrder()
+        fail = false
+        runtime.retryQueries()
+        runCurrent()
+        assertThat(tools.calls).hasSize(2)
+        assertThat(runtime.state.value.queryErrors).isEmpty()
+        assertThat(runtime.queries.result("b")).isEqualTo(mapOf("ok" to true))
+    }
+
+    @Test fun queriesThatReadEachOtherNeverRun() = runTest {
+        val tools = FakeTools { _, _ -> mapOf("rows" to emptyList<Any?>()) }
+        val runtime = runtime(tools)
+        runtime.update(
+            "a = Query(\"app_list_sessions\", {x: b.rows}, {rows: []})\nb = Query(\"app_list_sessions\", {y: a.rows}, {rows: []})\nroot = Card([TextContent(\"x\")])",
+            isStreaming = false,
+        )
+        runCurrent()
+        assertThat(tools.calls).isEmpty()
+        assertThat(runtime.state.value.queryLoading).isFalse()
+        val cycle = runtime.state.value.errors.single { it.code == "query-cycle" }
+        assertThat(cycle.statementId).isEqualTo("a")
+        assertThat(cycle.message).isEqualTo("Queries a, b read each other's results, so none of them can run first. They do not run")
+    }
+
+    @Test fun clearingTheProgramStopsItsQueries() = runTest {
+        val tools = FakeTools { _, _ -> throw ToolError("nope") }
+        val runtime = runtime(tools)
+        runtime.update("s = Query(\"app_usage\", {}, null, 10)\nroot = Card([TextContent(\"x\")])", isStreaming = false)
+        runCurrent()
+        assertThat(runtime.state.value.queryErrors).hasSize(1)
+        runtime.update(null, isStreaming = false)
+        runCurrent()
+        assertThat(runtime.state.value.queryErrors).isEmpty()
+        advanceTimeBy(30_000)
+        runCurrent()
+        assertThat(tools.calls).hasSize(1)
+    }
+
     @Test fun refreshIntervals() = runTest {
         val tools = FakeTools { _, _ -> mapOf("n" to 1.0) }
         val runtime = runtime(tools)
@@ -97,6 +193,17 @@ class OpenUIRuntimeTest {
         advanceTimeBy(10_000)
         runCurrent()
         assertThat(tools.calls).hasSize(3)
+    }
+
+    @Test fun aNumericStringRefreshIntervalCountsAsItsNumber() = runTest {
+        val tools = FakeTools { _, _ -> mapOf("n" to 1.0) }
+        val runtime = runtime(tools)
+        runtime.update("""s = Query("app_usage", {}, null, "10")""" + "\nroot = Card([TextContent(\"x\")])", isStreaming = false)
+        runCurrent()
+        assertThat(tools.calls).hasSize(1)
+        advanceTimeBy(10_001)
+        runCurrent()
+        assertThat(tools.calls).hasSize(2)
     }
 
     @Test fun planStepsRunInOrderAndStopWhenAMutationFails() = runTest {
@@ -231,6 +338,15 @@ class OpenUIRuntimeTest {
         assertThat(FormValidation.validate("abc", listOf(Rule("pattern", "^[0-9]+$")))).isEqualTo("Invalid format")
         assertThat(FormValidation.validate("not a url", listOf(Rule("url")))).isEqualTo("Please enter a valid URL")
         assertThat(FormValidation.validate("https://example.com", listOf(Rule("url")))).isNull()
+    }
+
+    @Test fun lexerSkipsLineComments() {
+        // lang-core 1.3.0's tokenize() of the same text, without its source offsets.
+        assertThat(Lexer.tokenize("a = 1 # c\nb = 2 // d\nc = 3 / 4 #x")).containsExactly(
+            Token(T.Ident, "a"), Token(T.Equals), Token(T.Num, 1.0), Token(T.Newline),
+            Token(T.Ident, "b"), Token(T.Equals), Token(T.Num, 2.0), Token(T.Newline),
+            Token(T.Ident, "c"), Token(T.Equals), Token(T.Num, 3.0), Token(T.Slash), Token(T.Num, 4.0), Token(T.EOF),
+        ).inOrder()
     }
 
     @Test fun jsSemantics() {

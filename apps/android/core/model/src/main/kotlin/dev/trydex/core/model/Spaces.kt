@@ -114,10 +114,16 @@ object Spaces {
 
     private val updatePattern = Regex("^\\[Space update] Thread “(.*?)” \\(([^)\\s]+)\\) (finished|failed|stopped)\\.(?:\\n\\n([\\s\\S]*))?$")
 
+    /**
+     * Where one joined update ends and the next starts: the separator before the next update's first line. A body (a
+     * thread's last reply, as it was) may have its own `---` rules, which the separator alone would cut it at.
+     */
+    private val updateBreak = Regex("\\n\\n---\\n\\n(?=\\[Space update] Thread “.*?” \\([^)\\s]+\\) (?:finished|failed|stopped)\\.(?:\\n\\n|\\s*\\z))")
+
     /** The thread updates in a coordinator message, or null if it isn't one (parseSpaceUpdates). */
     fun parseUpdates(text: String): List<SpaceUpdate>? {
         if (!text.startsWith(UPDATE_PREFIX)) return null
-        return text.split(UPDATE_SEPARATOR).mapNotNull { part ->
+        return text.split(updateBreak).mapNotNull { part ->
             val match = updatePattern.find(part.trim()) ?: return@mapNotNull null
             SpaceUpdate(match.groupValues[2], match.groupValues[1], SpaceUpdate.Outcome.fromId(match.groupValues[3])!!, match.groups[4]?.value ?: "")
         }

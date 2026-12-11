@@ -124,7 +124,21 @@ const shortDateUtcFmt = new Intl.DateTimeFormat("en", { month: "short", day: "nu
 const shortDateLocalFmt = new Intl.DateTimeFormat("en", { month: "short", day: "numeric" })
 const runDateFmt = new Intl.DateTimeFormat("en", { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })
 
-const usd = (value: number) => (value === 0 ? "$0.00" : value < 0.01 ? "<$0.01" : value < 100 ? `$${value.toFixed(2)}` : `$${Math.round(value).toLocaleString()}`)
+// Dollars: "$0.00", "<$0.01" under a cent, "$4.20", "$1,234" from $100 on. Below zero (a credit or refund) it's the same
+// with its sign, "-$4.20", where it read "<$0.01"; an amount that isn't one is "—". Keep it self-contained: Android's
+// golden generator evaluates this declaration on its own (apps/android/tools/goldens), and tests/format.test.ts too.
+const usd = (value: number): string =>
+  !Number.isFinite(value)
+    ? "—"
+    : value < 0
+      ? `-${usd(-value)}`
+      : value === 0
+        ? "$0.00"
+        : value < 0.01
+          ? "<$0.01"
+          : value < 100
+            ? `$${value.toFixed(2)}`
+            : `$${Math.round(value).toLocaleString()}`
 
 const compact = (value: number) => (value < 1000 ? compactIntFmt : compactDecFmt).format(value)
 
@@ -1292,7 +1306,8 @@ function OverviewTab({ report, visible, clineConnected }: { report: UsageReport;
     ...report.daily.map(pick),
     ...Array.from({ length: isMonth ? Math.max(0, daysInMonth - report.daily.length) : 0 }, () => 0)
   ]
-  const monthName = new Date(report.until).toLocaleDateString("en", { month: "long" })
+  // The report's month is a UTC month (its days are UTC dates), as daysInMonth counts it.
+  const monthName = new Date(report.until).toLocaleDateString("en", { month: "long", timeZone: "UTC" })
 
   const insights = [
     modelPlans > 0 &&

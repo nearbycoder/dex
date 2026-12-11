@@ -3,7 +3,8 @@ import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "re
 import { type DraftAttachment, uploadAttachment } from "~/client/lib/attachments"
 import { ATTACHMENT_LIMITS, type ChatAttachment } from "~/shared/attachments"
 import { FileIcon } from "~/client/components/file-icon"
-import { canDictate, startComposerDictation } from "~/client/voice/call"
+import { useUnsaved } from "~/client/lib/unsaved"
+import { canDictate, type Dictation, startComposerDictation } from "~/client/voice/call"
 import { MentionMenu, type MentionMenuHandle } from "./mention-menu"
 import { SkillMenu, type SkillMenuHandle } from "./skill-menu"
 
@@ -46,7 +47,10 @@ function useDraftAttachments() {
       file
     }))
     if (added.length === 0) return
-    setDrafts((list) => [...list, ...added.map(({ file: _file, ...draft }) => draft)])
+    const drafted = added.map(({ file: _file, ...draft }) => draft)
+    // Counted at once: another add before the next render (two drops, a drop and a paste) sees these.
+    live.current = [...live.current, ...drafted]
+    setDrafts((list) => [...list, ...drafted])
     for (const draft of added) {
       const controller = new AbortController()
       uploads.current.set(draft.id, controller)
@@ -73,16 +77,35 @@ function useDraftAttachments() {
     })
   }
 
-  const clear = () => {
-    for (const controller of uploads.current.values()) controller.abort()
-    uploads.current.clear()
-    setDrafts((list) => {
-      list.forEach((draft) => draft.preview && URL.revokeObjectURL(draft.preview))
-      return []
-    })
+  const mounted = useRef(true)
+  useEffect(() => {
+    mounted.current = true
+    return () => {
+      mounted.current = false
+    }
+  }, [])
+  /**
+   * Takes every attachment out of the composer for a message being sent (they're all uploaded by then). Their previews
+   * stay alive until `settle`: freed once the message is sent, or the attachments put back if it failed and nothing's
+   * been attached since.
+   */
+  const take = () => {
+    const taken = live.current
+    live.current = []
+    setDrafts([])
+    return taken
+  }
+  const free = (list: ReadonlyArray<DraftAttachment>) => list.forEach((draft) => draft.preview && URL.revokeObjectURL(draft.preview))
+  const settle = (taken: ReadonlyArray<DraftAttachment>, putBack: boolean) => {
+    if (!putBack || !mounted.current || live.current.length > 0) return free(taken)
+    live.current = [...taken]
+    setDrafts([...taken])
   }
 
-  return { drafts, add, remove, clear, skipped }
+  /** How many files are attached now, including any added since the last render. */
+  const count = () => live.current.length
+
+  return { drafts, add, remove, take, settle, count, skipped }
 }
 
 function AttachmentChip({ draft, onRemove }: { draft: DraftAttachment; onRemove: () => void }) {
@@ -120,6 +143,7 @@ function AttachmentChip({ draft, onRemove }: { draft: DraftAttachment; onRemove:
 }
 
 export function Composer(props: {
+  /** The box is cleared at once; if the promise rejects, the message and its files go back in it with the reason. */
   onSend: (text: string, attachments: ChatAttachment[]) => void | Promise<void>
   onStop?: () => void
   /** Starts a live voice call from the composer (one tap when text is empty). */
@@ -146,11 +170,13 @@ export function Composer(props: {
     setText(value)
   }
   const picker = useRef<HTMLInputElement>(null)
-  const { drafts, add, remove, clear, skipped } = useDraftAttachments()
+  const { drafts, add, remove, take, settle, count, skipped } = useDraftAttachments()
   const [dragging, setDragging] = useState(false)
   const [dictating, setDictating] = useState<"idle" | "recording" | "transcribing">("idle")
   const [dictationError, setDictationError] = useState<string | null>(null)
-  const dictationRef = useRef<{ stop(): Promise<string>; cancel(): void } | null>(null)
+  /** Why the last message wasn't sent (it's back in the box to try again). */
+  const [sendError, setSendError] = useState<string | null>(null)
+  const dictationRef = useRef<Dictation | null>(null)
   const dictationPrefixRef = useRef("")
   const [supportsDictation, setSupportsDictation] = useState(false)
   useEffect(() => {
@@ -160,6 +186,8 @@ export function Composer(props: {
       dictationRef.current = null
     }
   }, [])
+  // Attachments and dictation live only in this page: a quiet reload after a deploy would lose them.
+  useUnsaved(drafts.length > 0 || dictating !== "idle")
 
   const toggleDictation = () => {
     if (dictating === "recording") {
@@ -170,20 +198,33 @@ export function Composer(props: {
     setDictationError(null)
     const existing = (ref.current?.value ?? text).trim()
     dictationPrefixRef.current = existing
-    const session = startComposerDictation({
-      onStatus: (status) => setDictating(status),
+    // Set once startComposerDictation returns (it can end before then, when the microphone won't start).
+    let session: Dictation | null = null
+    let ended = false
+    const current = () => session !== null && dictationRef.current === session
+    session = startComposerDictation({
+      onStatus: (status) => {
+        if (!ended && (session === null || current())) setDictating(status)
+      },
       onTranscript: (spoken) => {
+        // A session that's been replaced, cancelled by sending, or ended says nothing more into the box.
+        if (ended || !current()) return
         const prefix = dictationPrefixRef.current
         const combined = prefix ? `${prefix} ${spoken}`.trim() : spoken
         replaceText(combined)
       },
-      onError: (message) => setDictationError(message),
+      onError: (message) => {
+        if (!ended && (session === null || current())) setDictationError(message)
+      },
       onEnd: () => {
-        if (dictationRef.current === session) dictationRef.current = null
-        setDictating("idle")
+        ended = true
+        if (session === null || current()) {
+          dictationRef.current = null
+          setDictating("idle")
+        }
       }
     })
-    dictationRef.current = session
+    if (!ended) dictationRef.current = session
   }
 
   const uploading = drafts.some((draft) => draft.status === "uploading")
@@ -239,9 +280,25 @@ export function Composer(props: {
     // The box itself, in case dictation hasn't reported its last words yet.
     const value = (ref.current?.value ?? text).trim()
     if (!(value || ready.length) || uploading || failed.length > 0 || props.disabled) return
+    setSendError(null)
     replaceText("")
-    clear()
-    void props.onSend(value, ready)
+    const attached = take()
+    let sending: void | Promise<void>
+    try {
+      sending = props.onSend(value, ready)
+    } catch (error) {
+      sending = Promise.reject(error)
+    }
+    Promise.resolve(sending).then(
+      () => settle(attached, false),
+      (error: unknown) => {
+        setSendError(`Not sent: ${error instanceof Error ? error.message : String(error)}`)
+        // Back in the box to try again, unless something new is in it by now.
+        const empty = !(ref.current?.value ?? "").trim() && count() === 0
+        if (empty) replaceText(value)
+        settle(attached, empty)
+      }
+    )
     // Still inside the tap, so iOS keeps the keyboard up.
     if (Date.now() - blurredAt.current < 500) ref.current?.focus()
   }
@@ -307,6 +364,11 @@ export function Composer(props: {
         </div>
       )}
       {dictationError && <p className="px-4 pt-2 text-xs text-red-400">{dictationError}</p>}
+      {sendError && (
+        <p role="alert" className="px-4 pt-2 text-xs text-red-400">
+          {sendError}
+        </p>
+      )}
       <textarea
         ref={ref}
         rows={1}

@@ -5,6 +5,7 @@ import { Check, ShieldAlert, Wrench, X } from "lucide-react"
 import { memo, useContext, useEffect, useMemo, useRef, useState } from "react"
 import { ChatSecretsContext } from "~/client/lib/chat-secrets"
 import { OpenUIHostContext } from "~/client/lib/openui-host"
+import { isMutationCall, type ParsedProgram } from "~/client/lib/openui-calls"
 import { library } from "~/client/openui/library"
 import { uiActionMessage } from "~/shared/ui-action"
 // Loaded with this lazy chunk rather than on every page; its layer order is fixed in styles.css.
@@ -184,7 +185,12 @@ export default memo(function OpenUIBlock(props: {
   // Live data that didn't load and buttons that failed: the program only shows these if the model thought to.
   const [toolErrors, setToolErrors] = useState<ReadonlyArray<string>>([])
   const [problems, setProblems] = useState<ReadonlyArray<string>>([])
-  const mutationOnly = useRef<ReadonlySet<string>>(new Set())
+  // Tools only Mutation()s call, in the program as last parsed, with the code it was parsed from. The library runs
+  // Queries in an effect that comes before it reports the parse they're from (onParseResult), so a call is checked
+  // against the code on screen: until that code's parse is in, every call counts as a Query and may only read.
+  const parsed = useRef<ParsedProgram | null>(null)
+  const onScreen = useRef({ code: props.code, streaming: props.streaming })
+  onScreen.current = { code: props.code, streaming: props.streaming }
   const wantsRows = useRef<ReadonlySet<string>>(new Set())
   // Sticky set of password field names & `$var` bindings seen in the AST or DOM (covers unmounted tabs/steps).
   const knownPasswordKeys = useRef<Set<string>>(new Set())
@@ -242,7 +248,7 @@ export default memo(function OpenUIBlock(props: {
       run
         ? {
             async callTool({ name, arguments: args = {} }) {
-              const query = !mutationOnly.current.has(name)
+              const query = !isMutationCall(name, parsed.current, onScreen.current)
               try {
                 if (query) await whenVisible()
                 let outcome = await run(name, args, { query })
@@ -369,7 +375,7 @@ export default memo(function OpenUIBlock(props: {
             }}
             onParseResult={(result) => {
               if (!result) return
-              mutationOnly.current = mutationOnlyTools(result)
+              parsed.current = { code: props.code, streaming: props.streaming, mutationOnly: mutationOnlyTools(result) }
               wantsRows.current = rowsTools(result, props.code)
               astPasswordKeys(result, knownPasswordKeys.current)
             }}

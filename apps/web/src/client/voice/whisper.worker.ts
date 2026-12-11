@@ -8,8 +8,8 @@ import type { ReverbLanguage } from "~/shared/voice"
  * Runs multilingual Whisper (onnx-community/whisper-base) on demand in a Web Worker using transformers.js.
  *
  * All model files stream through Dex's authenticated /api/voice/model/whisper/... proxy so CSP keeps
- * connect-src 'self', and browser Cache Storage keeps the model across visits. Uses WebGPU when available
- * and falls back cleanly to WASM.
+ * connect-src 'self', and browser Cache Storage keeps the model across visits. It runs on WASM, with q8
+ * weights on one thread.
  */
 
 export type WhisperTask = "transcribe" | "translate"

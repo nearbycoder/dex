@@ -8,6 +8,8 @@ import {
   type SkillPreview,
   skillSlug
 } from "~/shared/skills"
+import { readBoundedText } from "~/server/active-session"
+import { isGithubFullName } from "~/shared/projects"
 
 const SEARCH_URL = "https://skills.sh/api/search"
 const MAX_FILES = 60
@@ -46,7 +48,6 @@ export interface SkillHost {
   readonly githubToken: () => Promise<string | null>
 }
 
-const GH_REPO = /^(?!\.+$)[\w.-]{1,100}\/(?!\.+$)[\w.-]{1,100}$/
 const UTF8 = new TextEncoder()
 const bytes = (value: string) => UTF8.encode(value).length
 const encodePath = (path: string) => path.split("/").map(encodeURIComponent).join("/")
@@ -253,7 +254,7 @@ export class SkillCenter {
       .flatMap((entry): DirectorySkill[] => {
         const source = typeof entry.source === "string" ? entry.source : ""
         const skillId = typeof entry.skillId === "string" ? entry.skillId : ""
-        if (!GH_REPO.test(source) || !skillId) return []
+        if (!isGithubFullName(source) || !skillId) return []
         return [
           {
             id: `${source}/${skillId}`,
@@ -272,7 +273,7 @@ export class SkillCenter {
 
   /** Reads a skill from its GitHub repo: finds its SKILL.md and the text files beside it. */
   async fetch(source: string, skillId: string): Promise<Fetched> {
-    if (!GH_REPO.test(source)) throw new Error(`Not a GitHub repo: ${source}`)
+    if (!isGithubFullName(source)) throw new Error(`Not a GitHub repo: ${source}`)
     if (!/^[\w.:@ -]{1,100}$/.test(skillId)) throw new Error(`Not a skill name: ${skillId}`)
     const token = await this.host.githubToken()
     const headers: Record<string, string> = { accept: "application/vnd.github+json", "user-agent": "Dex (skills)", ...(token ? { authorization: `Bearer ${token}` } : {}) }
@@ -294,10 +295,13 @@ export class SkillCenter {
         void response.body?.cancel()
         throw new Error(`Couldn't read ${path} from ${source} (${response.status}).`)
       }
-      return response.text()
+      // The tree's sizes decide what's fetched; this holds even when one is missing or wrong.
+      const text = await readBoundedText(response, MAX_FILE_BYTES)
+      if (text === "too-large") throw new Error(`${path} in ${source} is too big (${MAX_FILE_BYTES / 1024} KB at most).`)
+      return text
     }
 
-    const manifests = blobs.filter((entry) => /(^|\/)SKILL\.md$/i.test(entry.path))
+    const manifests = blobs.filter((entry) => /(^|\/)SKILL\.md$/i.test(entry.path) && (entry.size ?? 0) <= MAX_FILE_BYTES)
     const folder = (path: string) => (path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "")
     const depth = (path: string) => path.split("/").length
     const wanted = skillId.toLowerCase()

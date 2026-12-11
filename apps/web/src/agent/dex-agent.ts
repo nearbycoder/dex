@@ -17,9 +17,10 @@ import {
 } from "@earendil-works/pi-durable"
 import { createToolSearchExtension } from "@earendil-works/pi-durable/tool-search"
 import { createInlineCodemodeSandbox } from "@earendil-works/pi-codemode/cloudflare"
-import { Agent, callable, type Connection, getCurrentAgent, type Schedule, type WSMessage } from "agents"
+import { Agent, callable, type Connection, type ConnectionContext, getCurrentAgent, type Schedule, type WSMessage } from "agents"
 import { PiHarness } from "agents/harness/pi"
 import { Effect, Layer, ManagedRuntime, Option, Redacted, Schema } from "effect"
+import { SESSION_ISSUED_AT_HEADER } from "~/server/active-session"
 import { AppConfig, envConfigProvider } from "~/server/config"
 import { Keys } from "~/server/crypto"
 import { GitHubOAuth, type GitHubGrant } from "~/server/github"
@@ -114,13 +115,13 @@ import { catalogChanges, catalogVersion, fetchModelCatalog } from "./model-catal
 import { OpenCodeGoClient, openCodeGoProvider } from "./opencode-go"
 import { checkOpenRouterKey, openRouterAccount, OpenRouterError, openRouterProvider } from "./openrouter"
 import { CommandCodeError, commandCodeProvider, type CommandCodeListed, listCommandCodeModels, planModels } from "./commandcode"
-import { isMcpExtension, type McpCallResult, mcpExtension, mcpExtensionName, type McpToolSpec, toToolResult } from "./mcp-tools"
+import { isMcpExtension, type McpCallResult, mcpExtension, mcpExtensionName, type McpToolSpec, retryUnreached, toToolResult } from "./mcp-tools"
 import { AccessCenter, parseAccessToken } from "./access"
 import { MediaCenter, type SharedMedia } from "./media"
 import { mediaTools } from "./tools/media-tools"
 import { GitHubRepos } from "./github-repos"
 import { checkServer, searchRegistry, searchSmithery } from "./mcp-registry"
-import { MessageQueue } from "./queue"
+import { MessageQueue, sendNext, sendQueued } from "./queue"
 import { findImage, slimEntry, slimEvents, withoutImages } from "./transcript-images"
 import { diffConversationView, viewToSnapshot } from "./view-bridge"
 import { AccountSecrets, SecretVault, VM_ENV_FILE, VM_ENV_HOOK } from "./secrets"
@@ -335,6 +336,8 @@ interface RelayRow {
   to_label: string
   depth: number
   created_at: number
+  /** The submission whose answer it waits for. Null in rows from before: those take the next run's end. */
+  operation_id: string | null
   [key: string]: SqlStorageValue
 }
 
@@ -365,12 +368,30 @@ interface ScheduledPayload {
 
 const MCP_TRANSPORTS = new Set<McpTransport>(["auto", "streamable-http", "sse"])
 /** The stdio → Streamable HTTP bridge local MCP servers run behind on the MCP VM (pinned: it handles every request). */
-const SUPERGATEWAY_VERSION = "4.2.0"
+const SUPERGATEWAY_VERSION = "4.4.0"
 /** Local MCP servers get ports from here up, one each. */
 const LOCAL_MCP_PORT = 8100
 const MCP_AUTHS = new Set<McpAuth>(["none", "headers", "oauth"])
 const MCP_APPROVALS = new Set<McpApproval>(["auto", "writes", "always"])
 const errorMessage = (error: unknown) => (error instanceof Error ? error.message : String(error))
+/** The schedule a scheduled callback is running for (its second argument): still listed until the callback returns. */
+type RunningSchedule = { readonly id: string }
+/** What a chat waiting on another's answer is told: the answer (from pi's settled result, which survives a restart), or why there's none. */
+const relayBody = (settled: unknown, last: { text: string; error: string | null } | undefined) => {
+  const result = typeof settled === "object" && settled !== null ? (settled as { status?: unknown; reason?: unknown; text?: unknown }) : {}
+  if (result.status === "done") {
+    const text = typeof result.text === "string" && result.text ? result.text : (last?.text ?? "")
+    return text.length > 8_000 ? `${text.slice(0, 8_000)}\n… (cut; app_read_session has the rest)` : text || "(no text reply)"
+  }
+  if (stoppedRun(settled)) return "They were stopped before they answered (app_read_session shows how far they got)."
+  if (result.status === "unanswered") return `They ran into a problem: ${last?.error ?? (typeof result.reason === "string" ? result.reason : "the model request failed.")}`
+  return "Their run ended, but Dex couldn't read its answer: app_read_session has it."
+}
+/** A run's wait() settled because it was stopped: pi ends a stopped run's inputs unanswered, as aborted. */
+const stoppedRun = (settled: unknown) => {
+  const record = typeof settled === "object" && settled !== null ? (settled as { status?: unknown; reason?: unknown }) : {}
+  return record.status === "unanswered" && record.reason === "aborted"
+}
 const parseIds = (value: string | null | undefined): string[] => {
   try {
     const parsed: unknown = JSON.parse(value ?? "[]")
@@ -461,7 +482,7 @@ export class DexAgent extends Agent<Env, DexState> {
       })
     )
   )
-  readonly workspace = new Workspace(this.ctx.storage.sql)
+  readonly workspace = new Workspace(this.ctx.storage, { onChange: (change) => this.searchIndex.fileChanged(change) })
   readonly registry = createRegistry()
   readonly ledger = new UsageLedger(this.ctx.storage.sql)
   /** Cloudflare analytics by date range, cached briefly to stay under GraphQL rate limits. */
@@ -502,7 +523,7 @@ export class DexAgent extends Agent<Env, DexState> {
     state: () => this.state,
     publish: (access) => this.publish({ access }),
     sign: (payload) => this.runtime.runPromise(Keys.use((keys) => keys.sign(payload))),
-    tellChat: (sessionId, text) => this.sendMessage(sessionId, text),
+    tellChat: (sessionId, text) => this.postMessage(sessionId, text),
     runMcpTool: async (serverId, tool, args) => {
       const result = await this.callMcpTool(serverId, tool, args, undefined)
       const text = (result.output ?? [])
@@ -530,19 +551,19 @@ export class DexAgent extends Agent<Env, DexState> {
     },
     deliver: async (target, message, sourceName) => {
       if (target.kind === "session") {
-        await this.sendMessage(target.sessionId, message)
+        await this.postMessage(target.sessionId, message)
         return { sessionId: target.sessionId }
       }
       if (target.kind === "space") {
         const space = this.spaceById(target.spaceId)
         if (!space) throw new Error("Target space no longer exists.")
-        await this.sendMessage(space.sessionId, message)
+        await this.postMessage(space.sessionId, message)
         return { sessionId: space.sessionId }
       }
       const agent = this.agentById(target.agentId)
       if (!agent) throw new Error("Target agent no longer exists.")
       const created = await this.createSession({ agentId: agent.id, title: `${sourceName}`.slice(0, 60) })
-      await this.sendMessage(created.id, message)
+      await this.postMessage(created.id, message)
       return { sessionId: created.id }
     }
   })
@@ -749,6 +770,8 @@ export class DexAgent extends Agent<Env, DexState> {
       to_session_id TEXT NOT NULL, to_label TEXT NOT NULL, depth INTEGER NOT NULL DEFAULT 1,
       created_at INTEGER NOT NULL)`)
     ctx.storage.sql.exec(`CREATE INDEX IF NOT EXISTS dex_sidekick_relays_to ON dex_sidekick_relays (to_session_id, created_at)`)
+    const relayColumns = ctx.storage.sql.exec<{ name: string }>(`PRAGMA table_info(dex_sidekick_relays)`).toArray().map((column) => column.name)
+    if (!relayColumns.includes("operation_id")) ctx.storage.sql.exec(`ALTER TABLE dex_sidekick_relays ADD COLUMN operation_id TEXT`)
     ctx.storage.sql.exec(`CREATE INDEX IF NOT EXISTS dex_sidekick_relays_from ON dex_sidekick_relays (from_session_id, created_at)`)
     ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS dex_projects (
       id TEXT PRIMARY KEY, data TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)`)
@@ -1471,6 +1494,9 @@ export class DexAgent extends Agent<Env, DexState> {
       if (Option.isNone(refreshToken)) return null
 
       const result = await refreshBoatGrant({ ...config, refreshToken: refreshToken.value })
+      // A disconnect or a new connection while this waited replaced the token it refreshed: leave theirs alone (as
+      // renewGitHubToken does).
+      if (this.secret("boat_refresh_token") !== sealedRefresh) return null
       if (!result.ok) {
         if (result.rejected) {
           this.setSecrets({ boat_expired: "1", boat_expired_at: String(Date.now()), boat_expired_reason: result.error.slice(0, 300) })
@@ -1548,11 +1574,12 @@ export class DexAgent extends Agent<Env, DexState> {
     const existingSource = this.boatSource()
     const existingVia = this.secret("boat_via")
     const existingAccount = this.secret("boat_account")
-    // Allow seamless reconnect to the same OAuth account (e.g. after expiry/revocation) without deleting VMs.
+    // Allow seamless reconnect to the same OAuth account (e.g. after expiry/revocation) without deleting VMs. An
+    // expired connection whose account is unknown gets the benefit of the doubt; a known, different one doesn't.
     const sameAccountReconnect =
       existingSource === "user" &&
       existingVia === "oauth" &&
-      ((existingAccount && account && existingAccount.toLowerCase() === account.toLowerCase()) || this.secret("boat_expired") === "1")
+      (existingAccount && account ? existingAccount.toLowerCase() === account.toLowerCase() : this.secret("boat_expired") === "1")
     const blocked = existingSource && !sameAccountReconnect ? this.vmsBlockingKeyChange() : null
     if (blocked) return { ok: false, error: blocked }
 
@@ -1903,12 +1930,28 @@ export class DexAgent extends Agent<Env, DexState> {
   }
 
   /**
-   * `spoken`: said on a voice call (the apps' call screens), so the reply is written to be read aloud. The chat
-   * answers that way until a message comes that wasn't spoken.
+   * Your message, sent from an app: the socket it came from follows that chat. `spoken`: said on a voice call (the
+   * apps' call screens), so the reply is written to be read aloud. The chat answers that way until a message comes
+   * that wasn't spoken.
    */
   @callable()
-  async sendMessage(sessionId: string, text: string, attachments?: readonly ChatAttachment[], options?: { spoken?: boolean }) {
+  async sendMessage(sessionId: string, text: string, attachments?: readonly ChatAttachment[], options?: { spoken?: boolean; operationId?: string }) {
+    return this.postMessage(sessionId, text, attachments, { ...options, follow: true })
+  }
+
+  /**
+   * A message into a chat. Only your own send (`follow`) moves the socket it came from to that chat: one a card's
+   * button, a relay, a webhook, or a space posts leaves whoever caused it looking where they were.
+   */
+  async postMessage(
+    sessionId: string,
+    text: string,
+    attachments?: readonly ChatAttachment[],
+    options?: { spoken?: boolean; operationId?: string; follow?: boolean }
+  ) {
     const content = (typeof text === "string" ? text : "").trim()
+    // A caller's idempotency key (a reply relay waits for exactly this submission): sending it twice sends it once.
+    const operationId = typeof options?.operationId === "string" && /^[\w-]{8,64}$/.test(options.operationId) ? options.operationId : undefined
     const row = this.ctx.storage.sql.exec<SessionRow>(`SELECT * FROM dex_sessions WHERE id = ?`, sessionId).toArray()[0]
     if (!row) throw new Error("Chat not found")
     // Checked now, so a message that can't go fails here rather than later in the queue. Stored files become this chat's.
@@ -1930,7 +1973,7 @@ export class DexAgent extends Agent<Env, DexState> {
     }
 
     const { connection } = getCurrentAgent()
-    if (connection) await this.subscribe(connection, sessionId)
+    if (options?.follow && connection) await this.subscribe(connection, sessionId)
 
     // Sending something picks a stopped chat back up: this message goes now, and the queue after it.
     const held = this.messageQueue.held(sessionId)
@@ -1944,13 +1987,13 @@ export class DexAgent extends Agent<Env, DexState> {
       await this.harness.session(sessionId).abort().catch(() => false)
     } else if (!held && ((await this.isBusy(sessionId)) || this.messageQueue.list(sessionId).length > 0)) {
       // A busy typed chat (or one with messages already waiting) queues it, where it can still be edited or reordered.
-      this.messageQueue.add(sessionId, content, files)
+      this.messageQueue.add(sessionId, content, files, operationId)
       this.publishQueue(sessionId)
       await this.ensureQueueCheck()
       await this.drainQueue(sessionId)
       return
     }
-    await this.deliver(sessionId, content, { attachments: files })
+    await this.deliver(sessionId, content, { attachments: files, operationId })
     if (held) this.publishQueue(sessionId)
   }
 
@@ -1962,7 +2005,7 @@ export class DexAgent extends Agent<Env, DexState> {
   }
 
   /** Hands a message to the chat: a new run, or with `steer`, into the run that's going (after its current tool). */
-  private async deliver(sessionId: string, content: string, { steer = false, attachments = [] as readonly ChatAttachment[] } = {}) {
+  private async deliver(sessionId: string, content: string, { steer = false, attachments = [] as readonly ChatAttachment[], operationId = undefined as string | undefined } = {}) {
     const row = this.ctx.storage.sql.exec<SessionRow>(`SELECT * FROM dex_sessions WHERE id = ?`, sessionId).toArray()[0]
     if (!row) return
     // The provider retired this chat's model since its last message: it continues on the default one.
@@ -2015,13 +2058,18 @@ export class DexAgent extends Agent<Env, DexState> {
     // Read again: the chat may have just moved to the default model.
     const model = this.ctx.storage.sql.exec<{ model: string }>(`SELECT model FROM dex_sessions WHERE id = ?`, sessionId).toArray()[0]?.model ?? row.model
     const vision = this.catalog.findModel(model)?.input.includes("image") ?? false
-    const receipt = await session.submit(messageContent(text, attachments, vision), steer ? { whenBusy: "steer" } : undefined)
-    const title = row.title === "New chat" ? (withoutUiAction(content) || attachmentSummary(attachments)).replace(/\s+/g, " ").slice(0, 60) : row.title
-    this.ctx.storage.sql.exec(`UPDATE dex_sessions SET title = ?, updated_at = ?, read_at = ? WHERE id = ?`, title, Date.now(), Date.now(), sessionId)
-    // Something new in it: back to the inbox, whether it was settled or snoozed.
-    await this.returnToInbox(sessionId)
-    await this.refreshSessions()
+    const receipt = await session.submit(messageContent(text, attachments, vision), { ...(steer && { whenBusy: "steer" as const }), ...(operationId && { operationId }) })
+    // It's sent: from here nothing throws, so a queued message is never put back (and sent again) once pi has it.
     this.afterRun(sessionId, receipt.operationId, "reply")
+    try {
+      const title = row.title === "New chat" ? (withoutUiAction(content) || attachmentSummary(attachments)).replace(/\s+/g, " ").slice(0, 60) : row.title
+      this.ctx.storage.sql.exec(`UPDATE dex_sessions SET title = ?, updated_at = ?, read_at = ? WHERE id = ?`, title, Date.now(), Date.now(), sessionId)
+      // Something new in it: back to the inbox, whether it was settled or snoozed.
+      await this.returnToInbox(sessionId)
+      await this.refreshSessions()
+    } catch (error) {
+      console.error(`Updating ${sessionId} after sending to it failed:`, error)
+    }
   }
 
   /**
@@ -2029,18 +2077,27 @@ export class DexAgent extends Agent<Env, DexState> {
    * sends what's queued next. The wait lives in memory, so onStart waits again for runs a restart left going.
    */
   private afterRun(sessionId: string, operationId: string, kind: "reply" | "scheduled", prompt?: string) {
-    const finished = async () => {
-      this.ctx.storage.sql.exec(`UPDATE dex_sessions SET updated_at = ? WHERE id = ?`, Date.now(), sessionId)
-      const refreshed = await this.notifyRunEnd(sessionId, kind, prompt)
-      if (!refreshed) await this.refreshSessions()
-      const meta = this.state.sessions.find((candidate) => candidate.id === sessionId)
-      if (meta) {
-        const page = await this.harness
-          .conversation(sessionId)
-          .then((conv) => conv.entries({ order: "descending" }, 24, undefined, BACKGROUND_CONTEXT))
-          .catch(() => null)
-        if (page) this.searchIndex.indexSessionTranscript(meta, [...page.items].reverse())
+    const finished = async (settled: unknown) => {
+      // Read before notifyRunEnd hands it over.
+      const last = this.lastResponses.get(sessionId)
+      try {
+        this.ctx.storage.sql.exec(`UPDATE dex_sessions SET updated_at = ? WHERE id = ?`, Date.now(), sessionId)
+        const refreshed = await this.notifyRunEnd(sessionId, kind, prompt, stoppedRun(settled))
+        if (!refreshed) await this.refreshSessions()
+        const meta = this.state.sessions.find((candidate) => candidate.id === sessionId)
+        if (meta) {
+          const page = await this.harness
+            .conversation(sessionId)
+            .then((conv) => conv.entries({ order: "descending" }, 24, undefined, BACKGROUND_CONTEXT))
+            .catch(() => null)
+          if (page) this.searchIndex.indexSessionTranscript(meta, [...page.items].reverse())
+        }
+      } catch (error) {
+        console.error(`Ending the run in ${sessionId} failed:`, error)
       }
+      // A chat or sidekick waiting for this answer gets it (a space's thread too, and when it was stopped or failed).
+      await this.deliverRelays(sessionId, operationId, settled, last).catch((error) => console.error(`Relaying ${sessionId}'s reply failed:`, error))
+      // Whatever went wrong above, what's queued next still goes.
       await this.drainQueue(sessionId)
     }
     this.ctx.waitUntil(this.harness.session(sessionId).wait(operationId).then(finished, finished))
@@ -2061,11 +2118,12 @@ export class DexAgent extends Agent<Env, DexState> {
         }
         return
       }
-      const next = this.messageQueue.peekNext(sessionId)
-      if (next === null) return
-      await this.deliver(sessionId, next.text, { attachments: next.attachments })
-      this.messageQueue.remove(sessionId, next.id)
-      this.publishQueue(sessionId)
+      // Claimed while it's delivered (which can take a while: mentions fetch, the commit yields), so an edit, a delete,
+      // or Send now meanwhile is refused rather than lost or sent twice.
+      const sent = await sendNext(this.messageQueue, sessionId, (next) =>
+        this.deliver(sessionId, next.text, { attachments: next.attachments, operationId: next.operationId })
+      )
+      if (sent) this.publishQueue(sessionId)
     } finally {
       this.draining.delete(sessionId)
     }
@@ -2075,16 +2133,22 @@ export class DexAgent extends Agent<Env, DexState> {
    * The fallback that keeps queues moving if a run's end was missed (the object restarted mid-run): every minute
    * while anything waits, send what's due.
    */
-  async drainQueues() {
+  async drainQueues(_payload?: unknown, running?: RunningSchedule) {
     for (const sessionId of this.messageQueue.sessions()) {
-      if (!this.hasSession(sessionId)) this.messageQueue.clear(sessionId)
-      else await this.drainQueue(sessionId)
+      try {
+        if (!this.hasSession(sessionId)) this.messageQueue.clear(sessionId)
+        else await this.drainQueue(sessionId)
+      } catch (error) {
+        // One chat's message that won't go doesn't hold up the others'.
+        console.error(`Sending the queued message in ${sessionId} failed:`, error)
+      }
     }
-    if (this.messageQueue.sessions().some((id) => !this.messageQueue.held(id))) await this.ensureQueueCheck()
+    if (this.messageQueue.sessions().some((id) => !this.messageQueue.held(id))) await this.ensureQueueCheck(running?.id)
   }
 
-  private async ensureQueueCheck() {
-    if (!this.getSchedules().some((schedule) => schedule.callback === "drainQueues")) await this.schedule(60, "drainQueues")
+  /** A minute check, unless one's pending. A check that's running doesn't count: it's deleted once it returns. */
+  private async ensureQueueCheck(running?: string) {
+    if (!this.getSchedules().some((schedule) => schedule.callback === "drainQueues" && schedule.id !== running)) await this.schedule(60, "drainQueues")
   }
 
   private queueMessage(sessionId: string): ServerMessage {
@@ -2131,10 +2195,11 @@ export class DexAgent extends Agent<Env, DexState> {
   /** Sends a queued message now: into the run that's going as a steer (after its current tool), or as the next run. */
   @callable()
   async steerQueued(sessionId: string, id: string) {
-    const message = this.messageQueue.peek(sessionId, id)
-    const steer = await this.isBusy(sessionId)
-    await this.deliver(sessionId, message.text, { steer, attachments: message.attachments })
-    this.messageQueue.remove(sessionId, message.id)
+    let steer = false
+    await sendQueued(this.messageQueue, sessionId, id, async (message) => {
+      steer = await this.isBusy(sessionId)
+      await this.deliver(sessionId, message.text, { steer, attachments: message.attachments, operationId: message.operationId })
+    })
     this.messageQueue.release(sessionId)
     this.publishQueue(sessionId)
     // Pi reads a steer between steps: cut the current one short so it's read now, not when a long tool call ends.
@@ -2466,7 +2531,7 @@ export class DexAgent extends Agent<Env, DexState> {
    * Deletes the VMs whose chat is gone. Runs when a chat is deleted and whenever the agent starts; if boat.dev
    * can't be reached, it tries again in five minutes, so a deleted chat never leaves a VM (and its bill) behind.
    */
-  async reapOrphanVms() {
+  async reapOrphanVms(_payload?: unknown, running?: RunningSchedule) {
     const live = new Set(this.ctx.storage.sql.exec<{ id: string }>(`SELECT id FROM dex_sessions`).toArray().map((row) => row.id))
     const orphans = storedVmKeys(this.ctx.storage.sql).filter((key) => key !== SHARED_VM && key !== MCP_VM && !live.has(chatOfVm(key)))
     if (!orphans.length) return
@@ -2485,7 +2550,7 @@ export class DexAgent extends Agent<Env, DexState> {
       })
     )
     this.publishVms()
-    if (failed && !this.getSchedules().some((schedule) => schedule.callback === "reapOrphanVms")) await this.schedule(300, "reapOrphanVms")
+    if (failed && !this.getSchedules().some((schedule) => schedule.callback === "reapOrphanVms" && schedule.id !== running?.id)) await this.schedule(300, "reapOrphanVms")
   }
 
   // ── Live transcript streaming ─────────────────────────────────────────────
@@ -2657,14 +2722,11 @@ export class DexAgent extends Agent<Env, DexState> {
   @callable()
   async writeFile(path: string, content: string) {
     this.workspace.write(path, content)
-    this.searchIndex.indexFile(path, content)
   }
 
   @callable()
   async deleteFile(path: string) {
-    const removed = this.workspace.remove(path)
-    if (removed) this.searchIndex.remove("file", path)
-    return removed
+    return this.workspace.remove(path)
   }
 
   // ── Custom agents ─────────────────────────────────────────────────────────
@@ -2863,7 +2925,7 @@ export class DexAgent extends Agent<Env, DexState> {
       },
       messageThread: async (threadId, message, steer) => {
         if (steer && (await this.isBusy(threadId))) await this.deliver(threadId, message, { steer: true })
-        else await this.sendMessage(threadId, message)
+        else await this.postMessage(threadId, message)
       },
       readThread: async (threadId, limit) => {
         const session = this.state.sessions.find((candidate) => candidate.id === threadId)
@@ -2884,11 +2946,11 @@ export class DexAgent extends Agent<Env, DexState> {
   /** Tells a chat something happened (a space thread or VM helper finished): now if it's idle, else joined in its queue. */
   private async tellChat(id: string, update: string) {
     if (!this.hasSession(id)) return
-    const queued = this.messageQueue.list(id)
-    const last = queued.at(-1)
-    if (last?.text.startsWith(SPACE_UPDATE_PREFIX)) this.messageQueue.edit(id, last.id, `${last.text}${SPACE_UPDATE_SEPARATOR}${update}`)
-    else if (this.messageQueue.held(id) || queued.length || (await this.isBusy(id))) this.messageQueue.add(id, update)
-    else return this.deliver(id, update)
+    // Joined to the last update still waiting (not one that's being sent: it would go without this).
+    if (!this.messageQueue.joinLast(id, SPACE_UPDATE_PREFIX, SPACE_UPDATE_SEPARATOR, update)) {
+      if (!this.messageQueue.held(id) && !this.messageQueue.has(id) && !(await this.isBusy(id))) return this.deliver(id, update)
+      this.messageQueue.add(id, update)
+    }
     this.publishQueue(id)
     await this.ensureQueueCheck()
     await this.drainQueue(id)
@@ -2913,7 +2975,12 @@ export class DexAgent extends Agent<Env, DexState> {
       try {
         sessionId = (await this.openSession({ title: name, spaceId: id, coordinator: true }, null)).id
       } catch (error) {
+        // Nothing of a failed save is kept: a new space goes, an existing one is as it was.
         if (!existing) this.ctx.storage.sql.exec(`DELETE FROM dex_spaces WHERE id = ?`, id)
+        else {
+          const previous = { name: existing.name, goal: existing.goal, projectId: existing.projectId ?? null }
+          this.ctx.storage.sql.exec(`UPDATE dex_spaces SET data = ?, session_id = ?, updated_at = ? WHERE id = ?`, JSON.stringify(previous), existing.sessionId, existing.updatedAt, id)
+        }
         throw error
       }
     } else this.ctx.storage.sql.exec(`UPDATE dex_sessions SET title = ? WHERE id = ?`, name, sessionId)
@@ -3182,8 +3249,8 @@ export class DexAgent extends Agent<Env, DexState> {
     return row ? `chat "${row.title}"` : `chat ${sessionId}`
   }
 
-  /** Records a pending relay so when `toSessionId` finishes its run, its reply is delivered back to `fromSessionId`. */
-  registerReplyRelay(fromSessionId: string, toSessionId: string): boolean {
+  /** Records a pending relay so when `toSessionId` answers `operationId`, its reply is delivered back to `fromSessionId`. */
+  registerReplyRelay(fromSessionId: string, toSessionId: string, operationId: string): boolean {
     if (!fromSessionId || !toSessionId || fromSessionId === toSessionId) return false
     if (!this.hasSession(fromSessionId) || !this.hasSession(toSessionId)) return false
     const now = Date.now()
@@ -3200,15 +3267,16 @@ export class DexAgent extends Agent<Env, DexState> {
     if (incoming >= 2) return false
     const id = crypto.randomUUID().slice(0, 12)
     this.ctx.storage.sql.exec(
-      `INSERT INTO dex_sidekick_relays (id, from_session_id, from_label, to_session_id, to_label, depth, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO dex_sidekick_relays (id, from_session_id, from_label, to_session_id, to_label, depth, created_at, operation_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
       id,
       fromSessionId,
       this.sessionLabel(fromSessionId),
       toSessionId,
       this.sessionLabel(toSessionId),
       incoming + 1,
-      now
+      now,
+      operationId
     )
     return true
   }
@@ -3230,24 +3298,27 @@ export class DexAgent extends Agent<Env, DexState> {
     }
     const sender = fromSessionId ? this.sessionLabel(fromSessionId) : null
     const attributed = sender ? `[Message from ${sender} (${fromSessionId})]\n${content}` : content
-    const willRelayReply = options?.waitForReply !== false && Boolean(fromSessionId) && this.registerReplyRelay(fromSessionId!, sidekick.sessionId)
-    await this.sendMessage(sidekick.sessionId, attributed)
+    const operationId = crypto.randomUUID()
+    const willRelayReply = options?.waitForReply !== false && Boolean(fromSessionId) && this.registerReplyRelay(fromSessionId!, sidekick.sessionId, operationId)
+    await this.postMessage(sidekick.sessionId, attributed, undefined, { operationId })
     return { sidekickId: sidekick.id, name: sidekick.name, sessionId: sidekick.sessionId, sent: true, willRelayReply }
   }
 
-  /** Delivers completed replies to any chats/sidekicks waiting via `dex_sidekick_relays`. */
-  private async deliverRelays(sessionId: string, failed: boolean, replyText: string, errorText: string | null) {
+  /**
+   * Delivers the answer to `operationId` to the chats waiting for it (`dex_sidekick_relays`): its text, or that it was
+   * stopped or failed. Keyed by the submission, so another message's run ending in that chat never answers for it.
+   */
+  private async deliverRelays(sessionId: string, operationId: string, settled: unknown, last: { text: string; error: string | null } | undefined) {
     const now = Date.now()
     const rows = this.ctx.storage.sql
-      .exec<RelayRow>(`SELECT * FROM dex_sidekick_relays WHERE to_session_id = ? ORDER BY created_at ASC`, sessionId)
+      .exec<RelayRow>(
+        `SELECT * FROM dex_sidekick_relays WHERE to_session_id = ? AND (operation_id = ? OR operation_id IS NULL) ORDER BY created_at ASC`,
+        sessionId, operationId
+      )
       .toArray()
     if (!rows.length) return
-    this.ctx.storage.sql.exec(`DELETE FROM dex_sidekick_relays WHERE to_session_id = ?`, sessionId)
-    const body = failed
-      ? `They ran into a problem: ${errorText ?? "the model request failed."}`
-      : replyText.length > 8_000
-        ? `${replyText.slice(0, 8_000)}\n… (cut; app_read_session has the rest)`
-        : replyText || "(no text reply)"
+    for (const row of rows) this.ctx.storage.sql.exec(`DELETE FROM dex_sidekick_relays WHERE id = ?`, row.id)
+    const body = relayBody(settled, last)
     const seen = new Set<string>()
     for (const relay of rows) {
       if (now - relay.created_at > 2 * 60 * 60_000) continue
@@ -3255,7 +3326,7 @@ export class DexAgent extends Agent<Env, DexState> {
       seen.add(relay.from_session_id)
       const note = `[Reply from ${relay.to_label} (${sessionId})]\n${body}`
       try {
-        await this.sendMessage(relay.from_session_id, note)
+        await this.postMessage(relay.from_session_id, note)
       } catch (cause) {
         console.error("Failed to relay reply back to", relay.from_session_id, cause)
       }
@@ -3690,13 +3761,13 @@ export class DexAgent extends Agent<Env, DexState> {
     const local = Boolean(this.mcpRow(id)?.local)
     const call = () => this.mcp.callTool({ serverId: id, name: tool, arguments: args }, { signal, timeout: 5 * 60_000 })
     try {
-      const result = await call().catch(async (error: unknown) => {
-        // A local server may have stopped with its VM: start it again and retry once.
+      // A local server may have stopped with its VM: start it again and retry once, but only when the call provably
+      // never reached it (a tool that acted before the stream dropped mustn't act twice).
+      const result = await retryUnreached(call, async () => {
         const row = this.mcpRow(id)
-        if (!row?.local || signal?.aborted) throw error
+        if (!row?.local || signal?.aborted) return false
         await this.connectMcp(row, { fresh: true })
-        if (await this.ensureMcpReady(id)) throw error
-        return call()
+        return !(await this.ensureMcpReady(id))
       })
       // Using it keeps the MCP VM awake, like any other VM use.
       if (local) this.vmFor(MCP_VM).touch()
@@ -4512,15 +4583,23 @@ export class DexAgent extends Agent<Env, DexState> {
     this.vms.get(key)?.touch()
   }
 
+  /** The idle check that's running: it's deleted once it returns, so it doesn't count as the next one. */
+  private runningIdleCheck: string | null = null
+
   private async scheduleVmIdleCheck() {
-    if (this.getSchedules().some((schedule) => schedule.callback === "vmIdleCheck")) return
+    if (this.getSchedules().some((schedule) => schedule.callback === "vmIdleCheck" && schedule.id !== this.runningIdleCheck)) return
     await this.schedule(60, "vmIdleCheck")
   }
 
-  async vmIdleCheck() {
-    await this.discardVmCopies()
-    const results = await Promise.all([...this.vms.values()].map((vm) => vm.idleCheck()))
-    if (results.some(Boolean)) await this.schedule(60, "vmIdleCheck")
+  async vmIdleCheck(_payload?: unknown, running?: RunningSchedule) {
+    this.runningIdleCheck = running?.id ?? null
+    try {
+      await this.discardVmCopies()
+      const results = await Promise.all([...this.vms.values()].map((vm) => vm.idleCheck()))
+      if (results.some(Boolean)) await this.scheduleVmIdleCheck()
+    } finally {
+      this.runningIdleCheck = null
+    }
   }
 
   @callable()
@@ -4978,7 +5057,7 @@ export class DexAgent extends Agent<Env, DexState> {
   // ── Push notifications ────────────────────────────────────────────────────
 
   /** Tells your devices how a chat's run ended: its reply, or what went wrong. Stopped runs stay quiet. Returns whether sessions were refreshed. */
-  private async notifyRunEnd(sessionId: string, kind: "reply" | "scheduled", prompt?: string): Promise<boolean> {
+  private async notifyRunEnd(sessionId: string, kind: "reply" | "scheduled", prompt?: string, stopped = false): Promise<boolean> {
     // Files the reply linked on the VM go into the chat now, while the VM is still up to serve them.
     const links = this.runVmLinks.get(sessionId)
     this.runVmLinks.delete(sessionId)
@@ -4986,7 +5065,9 @@ export class DexAgent extends Agent<Env, DexState> {
     const row = this.ctx.storage.sql.exec<SessionRow>(`SELECT * FROM dex_sessions WHERE id = ?`, sessionId).toArray()[0]
     const last = this.lastResponses.get(sessionId)
     this.lastResponses.delete(sessionId)
-    if (!row || !last || last.stopReason === "aborted") return false
+    // Stopped (Stop, a coordinator's space_stop_thread, a voice barge-in): the last response kept may be a tool step from
+    // before the stop, which isn't an answer.
+    if (!row || !last || stopped || last.stopReason === "aborted") return false
     // Unread until someone looks, unless someone is looking now.
     const now = Date.now()
     const failed = last.stopReason === "error"
@@ -5003,8 +5084,6 @@ export class DexAgent extends Agent<Env, DexState> {
       await this.tellCoordinator(threadOf, spaceUpdate({ id: sessionId, title: row.title }, failed ? "failed" : "finished", body))
       return true
     }
-    // Any chat or sidekick waiting for this sidekick/chat's reply gets it delivered automatically.
-    await this.deliverRelays(sessionId, failed, last.text, last.error)
     if (row.muted === 1) return true
     const character = this.characterForSession(sessionId)
     if (character) {
@@ -5610,6 +5689,19 @@ export class DexAgent extends Agent<Env, DexState> {
     return issuedAt > this.sessionsValidAfter
   }
 
+  /**
+   * Runs as a socket opens, before it's sent anything. The Worker checked its session a moment earlier; a "Sign out
+   * everywhere" that landed in between closes it here (signOutEverywhere only closes sockets already open).
+   */
+  shouldSendProtocolMessages(connection: Connection, ctx: ConnectionContext): boolean {
+    const issuedAt = Number(ctx.request.headers.get(SESSION_ISSUED_AT_HEADER))
+    if (issuedAt > 0 && !this.isSessionCurrent(issuedAt)) {
+      connection.close(4001, "Signed out everywhere")
+      return false
+    }
+    return super.shouldSendProtocolMessages(connection, ctx)
+  }
+
   private restarting = false
 
   /**
@@ -5725,21 +5817,39 @@ export class DexAgent extends Agent<Env, DexState> {
     return response === null ? { status: 202, body: null } : { status: 200, body: response }
   }
 
-  async runScheduledPrompt(payload: ScheduledPayload) {
-    const sessionId =
-      payload.sessionId && this.hasSession(payload.sessionId)
-        ? payload.sessionId
-        : (await this.createSession({ title: `⏰ ${payload.prompt.slice(0, 50)}` })).id
+  async runScheduledPrompt(payload: ScheduledPayload, running?: RunningSchedule & { readonly time?: number }) {
+    // An occurrence runs once: run again (the callback threw and was retried, or the object restarted mid-run), it
+    // reuses the chat it made, and pi takes its prompt once (the operation id is the occurrence's).
+    const occurrence = running ? `${running.id}:${running.time ?? 0}` : null
+    const sessionId = payload.sessionId && this.hasSession(payload.sessionId) ? payload.sessionId : await this.occurrenceChat(occurrence, payload.prompt)
     this.voiceCalls.delete(sessionId)
     const row = this.ctx.storage.sql.exec<{ model: string }>(`SELECT model FROM dex_sessions WHERE id = ?`, sessionId).toArray()[0]
     if (row && !this.catalog.findModel(row.model)) await this.configureSession(sessionId, {})
     const session = this.harness.session(sessionId)
-    const receipt = await session.submit(`[Scheduled task] ${payload.prompt}`)
+    const receipt = await session.submit(`[Scheduled task] ${payload.prompt}`, occurrence ? { operationId: `scheduled:${occurrence}` } : undefined)
     await this.returnToInbox(sessionId)
     this.ctx.storage.sql.exec(`UPDATE dex_sessions SET updated_at = ? WHERE id = ?`, Date.now(), sessionId)
     await this.refreshSessions()
     // In the background, so a long run doesn't hold up the scheduler.
     this.afterRun(sessionId, receipt.operationId, "scheduled", payload.prompt)
+  }
+
+  /** The chat a scheduled prompt's occurrence runs in: made once, and found again if the occurrence runs again. */
+  private async occurrenceChat(occurrence: string | null, prompt: string): Promise<string> {
+    const sql = this.ctx.storage.sql
+    // Only the latest occurrence of a schedule is kept, and only while the schedule exists.
+    const live = new Set(this.getSchedules().map((schedule) => schedule.id))
+    for (const { key } of sql.exec<{ key: string }>(`SELECT key FROM dex_meta WHERE substr(key, 1, 15) = 'scheduled_chat:'`).toArray()) {
+      if (!live.has(key.slice("scheduled_chat:".length))) sql.exec(`DELETE FROM dex_meta WHERE key = ?`, key)
+    }
+    const key = occurrence ? `scheduled_chat:${occurrence.slice(0, occurrence.lastIndexOf(":"))}` : null
+    if (key) {
+      const [at, id] = (sql.exec<{ value: string }>(`SELECT value FROM dex_meta WHERE key = ?`, key).toArray()[0]?.value ?? "").split(" ")
+      if (at === occurrence && id && this.hasSession(id)) return id
+    }
+    const id = (await this.createSession({ title: `⏰ ${prompt.slice(0, 50)}` })).id
+    if (key) sql.exec(`INSERT OR REPLACE INTO dex_meta (key, value) VALUES (?, ?)`, key, `${occurrence} ${id}`)
+    return id
   }
 }
 

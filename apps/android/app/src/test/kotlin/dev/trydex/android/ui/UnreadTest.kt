@@ -68,6 +68,27 @@ class UnreadTest {
         rule.awaitTag("unread-chat-muse")
     }
 
+    @Test fun markingUnreadIsntUndoneWhileTheChatAnimatesAway() {
+        harness.setContent(rule)
+        rule.awaitTag("character-muse").performClick()
+        rule.awaitTag("chat-options").performClick()
+        rule.awaitText("Mark as unread")
+        // Hold the chat on its way out, so the agent's answer lands while it's still composed.
+        rule.mainClock.autoAdvance = false
+        rule.onNodeWithText("Mark as unread").performClick()
+        rule.waitUntil(10_000) { harness.fake.state.session("chat-muse")?.unread == true }
+        repeat(10) {
+            rule.waitForIdle()
+            rule.mainClock.advanceTimeByFrame()
+            Thread.sleep(20)
+        }
+        rule.mainClock.autoAdvance = true
+        rule.awaitTag("chat-list")
+        val calls = harness.fake.calls.map { it.first }
+        assertThat(calls.drop(calls.lastIndexOf("markSessionUnread") + 1)).doesNotContain("markSessionRead")
+        assertThat(harness.fake.state.session("chat-muse")?.unread).isTrue()
+    }
+
     @Test fun theBellInTheirChatTurnsTheirNotificationsOff() {
         harness.setContent(rule)
         rule.awaitTag("character-muse").performClick()

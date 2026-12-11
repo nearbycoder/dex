@@ -120,9 +120,10 @@ function Chat() {
     return () => clearTimeout(timer)
   }, [pending])
 
-  // Stable, so finished replies (memoized in MessageList) don't re-render when the page does.
+  // Stable, so finished replies (memoized in MessageList) don't re-render when the page does. Rejects when the message
+  // wasn't sent, so the composer can put it back with the reason.
   const send = useCallback(
-    (text: string, attachments: ChatAttachment[] = []) => {
+    async (text: string, attachments: ChatAttachment[] = []) => {
       const trimmed = text.trim()
       if (!trimmed && attachments.length === 0) return
       // Shown until the agent records it; a message of only files shows their names.
@@ -130,12 +131,17 @@ function Chat() {
       // A busy chat queues it instead, and the queue panel shows it.
       const willQueue = live.current.running || live.current.queued > 0
       if (!willQueue) setPending((list) => [...list, { text: label, after: live.current.userCount + list.length, at: Date.now() }])
-      void stub
-        .sendMessage(sessionId, trimmed, attachments.length ? attachments : undefined)
-        .catch(() => setPending((list) => list.filter((item) => item.text !== label)))
+      try {
+        await stub.sendMessage(sessionId, trimmed, attachments.length ? attachments : undefined)
+      } catch (error) {
+        setPending((list) => list.filter((item) => item.text !== label))
+        throw error
+      }
     },
     [stub, sessionId]
   )
+  // Messages sent from inside the transcript (generated UIs' buttons, Fix it), which have no box to put them back in.
+  const sendFromTranscript = useCallback((text: string) => void send(text).catch(() => undefined), [send])
   const pendingTexts = useMemo(() => pending.map((item) => item.text), [pending])
   const continueRun = useCallback(async () => {
     await stub.continueSession(sessionId)
@@ -484,7 +490,7 @@ function Chat() {
                 <MessageList
                   key={sessionId}
                   transcript={transcript}
-                  onSend={send}
+                  onSend={sendFromTranscript}
                   onLoadEarlier={loadEarlier}
                   onContinue={connected ? continueRun : undefined}
                   pending={pendingTexts}

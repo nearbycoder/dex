@@ -105,16 +105,39 @@ export async function decodeAudioClip(
   }
 }
 
-/** Records mono audio from the user's microphone into a Blob (WebM/MP4) for up to `maxSeconds`. */
-export async function startMicRecorder(maxSeconds = REVERB_MAX_SECONDS): Promise<{
+/**
+ * Decodes a recording into mono 16 kHz samples for Whisper, whatever its length: no minimum and no cap (Whisper reads
+ * long audio in 30 s windows). Dictation uses this; voice cloning's `decodeAudioClip` wants 3 to 20 s.
+ */
+export async function decodeForWhisper(file: Blob | ArrayBuffer): Promise<Float32Array> {
+  const bytes = file instanceof ArrayBuffer ? file.slice(0) : await file.arrayBuffer()
+  const ctx = new AudioContext()
+  try {
+    const decoded = await ctx.decodeAudioData(bytes)
+    return await resampleMono(toMono(decoded), decoded.sampleRate, WHISPER_SAMPLE_RATE)
+  } finally {
+    void ctx.close().catch(() => undefined)
+  }
+}
+
+export interface MicRecording {
+  /** Stops recording (if it hasn't stopped by itself) and resolves with everything recorded. */
   stop(): Promise<Blob>
   cancel(): void
-}> {
+}
+
+/**
+ * Records mono audio from the user's microphone into a Blob (WebM/MP4) for up to `maxSeconds` (null: no limit).
+ * `onEnded` is called when recording stops by itself (the limit, or the microphone went away), not on `stop` or `cancel`.
+ */
+export async function startMicRecorder(maxSeconds: number | null = REVERB_MAX_SECONDS, onEnded?: () => void): Promise<MicRecording> {
   const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } })
   const mime = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4"].find((t) => typeof MediaRecorder !== "undefined" && MediaRecorder.isTypeSupported(t)) ?? ""
   const recorder = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream)
   const chunks: Blob[] = []
   let resolved = false
+  /** `stop` or `cancel` was called: a stop that follows isn't recording stopping by itself. */
+  let asked = false
   let onStop: ((blob: Blob) => void) | null = null
   const release = () => {
     for (const track of stream.getTracks()) track.stop()
@@ -128,14 +151,20 @@ export async function startMicRecorder(maxSeconds = REVERB_MAX_SECONDS): Promise
       resolved = true
       onStop?.(new Blob(chunks, { type: recorder.mimeType || "audio/webm" }))
     }
+    if (!asked) onEnded?.()
   }
-  const timer = setTimeout(() => {
-    if (recorder.state === "recording") recorder.stop()
-  }, maxSeconds * 1000)
+  // A limit past setTimeout's range would fire at once.
+  const timer =
+    maxSeconds !== null && maxSeconds * 1000 < 2 ** 31
+      ? setTimeout(() => {
+          if (recorder.state === "recording") recorder.stop()
+        }, maxSeconds * 1000)
+      : undefined
   recorder.start(250)
   return {
     stop: () =>
       new Promise<Blob>((resolve) => {
+        asked = true
         clearTimeout(timer)
         if (resolved) return resolve(new Blob(chunks, { type: recorder.mimeType || "audio/webm" }))
         onStop = resolve
@@ -147,6 +176,7 @@ export async function startMicRecorder(maxSeconds = REVERB_MAX_SECONDS): Promise
         }
       }),
     cancel: () => {
+      asked = true
       clearTimeout(timer)
       resolved = true
       if (recorder.state === "recording") recorder.stop()

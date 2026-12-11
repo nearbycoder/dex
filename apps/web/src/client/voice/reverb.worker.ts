@@ -62,6 +62,8 @@ export type ReverbRequest =
 export type ReverbReply =
   | { type: "progress"; stage: "tts" | "encoder"; loaded: number; total: number }
   | { type: "ready" }
+  /** The answer to `prewarm-if-cached` when the weights aren't downloaded yet: nothing was loaded. */
+  | { type: "not-cached" }
   | { type: "audio"; id: number; samples: Float32Array }
   | { type: "done"; id: number }
   | {
@@ -371,7 +373,7 @@ self.onmessage = ({ data }: MessageEvent<ReverbRequest>) => {
         if (await hasCachedTtsWeights()) {
           await Promise.all([loadTts(), data.voiceId ? loadVoiceRef(data.voiceId, data.voiceUpdatedAt).catch(() => undefined) : Promise.resolve()])
           post({ type: "ready" })
-        }
+        } else post({ type: "not-cached" })
         return
       }
       if (data.type === "load-tts") {

@@ -95,9 +95,11 @@ class ChatActions(private val scope: CoroutineScope, private val snackbar: Snack
     fun mute(session: SessionMeta) = run { api.setSessionMuted(session.id, !session.muted) }
 
     /**
-     * Unread again, to come back to later. Leaves the chat first: one on screen is read as soon as it's shown.
+     * Unread again, to come back to later. Leaves the chat first: one on screen is read as soon as it's shown, and it
+     * stays composed while it animates away, so it stops counting as on screen before it goes.
      */
     fun markUnread(session: SessionMeta) {
+        app.graph.repository.setOnScreen(session.id, false)
         app.navigator.close(Chat(session.id))
         run { api.markSessionUnread(session.id) }
     }

@@ -220,6 +220,28 @@ import Testing
         #expect(mutation.args["id"] == "a")
     }
 
+    @Test func aQueryThatReadsAnotherWaitsForIt() async throws {
+        let document = OpenUIDocument(runtime: runtime)
+        var calls: [OpenUIToolCall] = []
+        document.onTool = { call in
+            calls.append(call)
+            switch call.name {
+            case "app_list_sessions": return .success(["rows": [["id": "s1", "title": "First"]]])
+            case "app_get_session": return .success(["id": "s1", "title": "First"])
+            default: return .success(.null)
+            }
+        }
+        document.setCode("""
+        sessions = Query("app_list_sessions", {limit: 5}, {rows: []})
+        detail = Query("app_get_session", {id: sessions.rows[0].id}, null)
+        root = Card([TextContent(detail.title)])
+        """, streaming: false)
+        await document.settle()
+        let details = calls.filter { $0.name == "app_get_session" }
+        #expect(details.count == 1, "fetched once, after the list")
+        #expect(details.first?.args["id"] == "s1", "not first without an id")
+    }
+
     @Test func dexFunctionsAndActions() async throws {
         let code = """
         root = Card([t, b1, b2, b3])

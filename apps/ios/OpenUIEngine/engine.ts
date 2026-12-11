@@ -390,27 +390,8 @@ class Doc {
       const programChanged = result !== this.queriedResult
       this.queriedResult = result
       this.queriedSnapshot = snapshot
-      const nodes = (result.queryStatements as Rec[]).map((statement) => {
-        const deps: Rec = {}
-        for (const ref of statement.deps ?? []) deps[ref] = snapshot[ref]
-        const run = (ast: unknown) => {
-          try {
-            return ast ? evaluate(ast as any, this.context as any) : null
-          } catch {
-            return null
-          }
-        }
-        return {
-          statementId: statement.statementId,
-          toolName: statement.toolAST ? (run(statement.toolAST) as string) : "",
-          args: run(statement.argsAST),
-          defaults: run(statement.defaultsAST),
-          refreshInterval: statement.refreshAST ? (run(statement.refreshAST) as number) : undefined,
-          deps: Object.keys(deps).length > 0 ? deps : undefined,
-          complete: statement.complete
-        }
-      })
-      this.queries.evaluateQueries(nodes as any)
+      // As react-lang does: a query that reads another's result waits for it, and runs again when it changes.
+      this.queries.evaluateStatements(result.queryStatements as any, this.context as any)
       if (programChanged) this.queries.registerMutations(
         (result.mutationStatements as Rec[]).map((statement) => ({
           statementId: statement.statementId,

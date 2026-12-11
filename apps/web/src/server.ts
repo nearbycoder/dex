@@ -1,6 +1,6 @@
 import handler from "@tanstack/react-start/server-entry"
 import { routeAgentRequest } from "agents"
-import { sessionUnavailable, viewerOrUnavailable } from "./server/active-session"
+import { SESSION_ISSUED_AT_HEADER, sessionIssuedAt, sessionUnavailable, viewerOrUnavailable } from "./server/active-session"
 import { serveTour, TOUR_PATH } from "./server/tour"
 import { handleWorkspacePreview, WORKSPACE_PREVIEW_PATH } from "./server/workspace-preview"
 import { handleVmDesktop, VM_DESKTOP_PREFIX } from "./server/vm-desktop"
@@ -27,6 +27,13 @@ const authorizeAgent = (env: Env, url: URL) => async (request: Request, route: {
   if (viewer === "unavailable") return sessionUnavailable()
   if (!viewer) return new Response("Unauthorized", { status: 401 })
   if (viewer.id !== route.name) return new Response("Forbidden", { status: 403 })
+  if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") return
+  // The socket opens a moment after this check: tell the agent which session it was, so it can check again then.
+  const headers = new Headers(request.headers)
+  headers.delete(SESSION_ISSUED_AT_HEADER)
+  const issuedAt = await sessionIssuedAt(request, env)
+  if (issuedAt) headers.set(SESSION_ISSUED_AT_HEADER, String(issuedAt))
+  return new Request(request, { headers })
 }
 
 /**

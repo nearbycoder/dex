@@ -16,6 +16,7 @@
        },
        "partial": false,
        "hasDynamicProps": false,
+       "componentId": "header",
        "statementId": "header"
       },
       {
@@ -26,6 +27,7 @@
        },
        "partial": false,
        "hasDynamicProps": false,
+       "componentId": "intro",
        "statementId": "intro"
       },
       {
@@ -45,6 +47,7 @@
           },
           "partial": false,
           "hasDynamicProps": false,
+          "componentId": "h1",
           "statementId": "h1"
          },
          {
@@ -58,6 +61,7 @@
           },
           "partial": false,
           "hasDynamicProps": false,
+          "componentId": "h2",
           "statementId": "h2"
          },
          {
@@ -72,6 +76,7 @@
           },
           "partial": false,
           "hasDynamicProps": false,
+          "componentId": "h3",
           "statementId": "h3"
          }
         ],
@@ -96,6 +101,7 @@
        },
        "partial": false,
        "hasDynamicProps": true,
+       "componentId": "highlights",
        "statementId": "highlights"
       },
       {
@@ -107,6 +113,7 @@
        },
        "partial": false,
        "hasDynamicProps": false,
+       "componentId": "statsHeader",
        "statementId": "statsHeader"
       },
       {
@@ -132,6 +139,7 @@
               },
               "partial": false,
               "hasDynamicProps": false,
+              "componentId": "ov1icon",
               "statementId": "ov1icon"
              },
              "iconVariant": "neutral",
@@ -143,6 +151,7 @@
             },
             "partial": false,
             "hasDynamicProps": false,
+            "componentId": "ov1top",
             "statementId": "ov1top"
            },
            "bottom": {
@@ -158,11 +167,13 @@
             },
             "partial": false,
             "hasDynamicProps": false,
+            "componentId": "ov1metric",
             "statementId": "ov1metric"
            }
           },
           "partial": false,
           "hasDynamicProps": false,
+          "componentId": "ov1",
           "statementId": "ov1"
          },
          {
@@ -183,6 +194,7 @@
               },
               "partial": false,
               "hasDynamicProps": false,
+              "componentId": "ov2icon",
               "statementId": "ov2icon"
              },
              "iconVariant": "neutral",
@@ -194,6 +206,7 @@
             },
             "partial": false,
             "hasDynamicProps": false,
+            "componentId": "ov2top",
             "statementId": "ov2top"
            },
            "bottom": {
@@ -205,11 +218,13 @@
             },
             "partial": false,
             "hasDynamicProps": false,
+            "componentId": "ov2metric",
             "statementId": "ov2metric"
            }
           },
           "partial": false,
           "hasDynamicProps": false,
+          "componentId": "ov2",
           "statementId": "ov2"
          },
          {
@@ -230,6 +245,7 @@
               },
               "partial": false,
               "hasDynamicProps": false,
+              "componentId": "ov3icon",
               "statementId": "ov3icon"
              },
              "iconVariant": "neutral",
@@ -241,6 +257,7 @@
             },
             "partial": false,
             "hasDynamicProps": false,
+            "componentId": "ov3top",
             "statementId": "ov3top"
            },
            "bottom": {
@@ -252,11 +269,13 @@
             },
             "partial": false,
             "hasDynamicProps": false,
+            "componentId": "ov3metric",
             "statementId": "ov3metric"
            }
           },
           "partial": false,
           "hasDynamicProps": false,
+          "componentId": "ov3",
           "statementId": "ov3"
          }
         ],
@@ -265,6 +284,7 @@
        },
        "partial": false,
        "hasDynamicProps": false,
+       "componentId": "statsCards",
        "statementId": "statsCards"
       },
       {
@@ -300,6 +320,7 @@
                   },
                   "partial": false,
                   "hasDynamicProps": false,
+                  "componentId": "lm1body",
                   "statementId": "lm1body"
                  },
                  "id": "eiffel-tower",
@@ -318,6 +339,7 @@
                     },
                     "partial": false,
                     "hasDynamicProps": false,
+                    "componentId": "lm1tagIcon",
                     "statementId": "lm1tagIcon"
                    },
                    "size": "sm",
@@ -325,12 +347,14 @@
                   },
                   "partial": false,
                   "hasDynamicProps": false,
+                  "componentId": "lm1tag",
                   "statementId": "lm1tag"
                  },
                  "bgImageAlt": "Aerial view of the Eiffel Tower"
                 },
                 "partial": false,
                 "hasDynamicProps": false,
+                "componentId": "lm1",
                 "statementId": "lm1"
                },
                {
@@ -349,6 +373,7 @@
                   },
                   "partial": false,
                   "hasDynamicProps": false,
+                  "componentId": "lm2body",
                   "statementId": "lm2body"
                  },
                  "id": "the-louvre",
@@ -367,6 +392,7 @@
                     },
                     "partial": false,
                     "hasDynamicProps": false,
+                    "componentId": "lm2tagIcon",
                     "statementId": "lm2tagIcon"
                    },
                    "size": "sm",
@@ -374,12 +400,14 @@
                   },
                   "partial": false,
                   "hasDynamicProps": false,
+                  "componentId": "lm2tag",
                   "statementId": "lm2tag"
                  },
                  "bgImageAlt": "Exterior of the Louvre museum"
                 },
                 "partial": false,
                 "hasDynamicProps": false,
+                "componentId": "lm2",
                 "statementId": "lm2"
                },
                {
@@ -398,6 +426,7 @@
                   },
                   "partial": false,
                   "hasDynamicProps": false,
+                  "componentId": "lm3body",
                   "statementId": "lm3body"
                  },
                  "id": "notre-dame",
@@ -416,6 +445,7 @@
                     },
                     "partial": false,
                     "hasDynamicProps": false,
+                    "componentId": "lm3tagIcon",
                     "statementId": "lm3tagIcon"
                    },
                    "size": "sm",
@@ -423,12 +453,14 @@
                   },
                   "partial": false,
                   "hasDynamicProps": false,
+                  "componentId": "lm3tag",
                   "statementId": "lm3tag"
                  },
                  "bgImageAlt": "Notre-Dame cathedral facade"
                 },
                 "partial": false,
                 "hasDynamicProps": false,
+                "componentId": "lm3",
                 "statementId": "lm3"
                },
                {
@@ -447,6 +479,7 @@
                   },
                   "partial": false,
                   "hasDynamicProps": false,
+                  "componentId": "lm4body",
                   "statementId": "lm4body"
                  },
                  "id": "versailles",
@@ -465,6 +498,7 @@
                     },
                     "partial": false,
                     "hasDynamicProps": false,
+                    "componentId": "lm4tagIcon",
                     "statementId": "lm4tagIcon"
                    },
                    "size": "sm",
@@ -472,12 +506,14 @@
                   },
                   "partial": false,
                   "hasDynamicProps": false,
+                  "componentId": "lm4tag",
                   "statementId": "lm4tag"
                  },
                  "bgImageAlt": "Latona Fountain at Versailles"
                 },
                 "partial": false,
                 "hasDynamicProps": false,
+                "componentId": "lm4",
                 "statementId": "lm4"
                }
               ],
@@ -502,12 +538,14 @@
              },
              "partial": false,
              "hasDynamicProps": true,
+             "componentId": "landmarksCarousel",
              "statementId": "landmarksCarousel"
             }
            ]
           },
           "partial": false,
           "hasDynamicProps": true,
+          "componentId": "secLandmarks",
           "statementId": "secLandmarks"
          },
          {
@@ -534,6 +572,7 @@
                 },
                 "partial": false,
                 "hasDynamicProps": false,
+                "componentId": "f1",
                 "statementId": "f1"
                },
                {
@@ -548,6 +587,7 @@
                 },
                 "partial": false,
                 "hasDynamicProps": false,
+                "componentId": "f2",
                 "statementId": "f2"
                },
                {
@@ -562,6 +602,7 @@
                 },
                 "partial": false,
                 "hasDynamicProps": false,
+                "componentId": "f3",
                 "statementId": "f3"
                }
               ],
@@ -586,12 +627,14 @@
              },
              "partial": false,
              "hasDynamicProps": true,
+             "componentId": "foodCards",
              "statementId": "foodCards"
             }
            ]
           },
           "partial": false,
           "hasDynamicProps": true,
+          "componentId": "secFood",
           "statementId": "secFood"
          },
          {
@@ -645,6 +688,7 @@
                       },
                       "partial": false,
                       "hasDynamicProps": true,
+                      "componentId": "sp1",
                       "statementId": "sp1"
                      },
                      {
@@ -674,6 +718,7 @@
                       },
                       "partial": false,
                       "hasDynamicProps": true,
+                      "componentId": "sp2",
                       "statementId": "sp2"
                      },
                      {
@@ -703,6 +748,7 @@
                       },
                       "partial": false,
                       "hasDynamicProps": true,
+                      "componentId": "sp3",
                       "statementId": "sp3"
                      }
                     ],
@@ -710,12 +756,14 @@
                    },
                    "partial": false,
                    "hasDynamicProps": true,
+                   "componentId": "springList",
                    "statementId": "springList"
                   }
                  ]
                 },
                 "partial": false,
                 "hasDynamicProps": true,
+                "componentId": "tabSpring",
                 "statementId": "tabSpring"
                },
                {
@@ -757,6 +805,7 @@
                       },
                       "partial": false,
                       "hasDynamicProps": true,
+                      "componentId": "su1",
                       "statementId": "su1"
                      },
                      {
@@ -786,6 +835,7 @@
                       },
                       "partial": false,
                       "hasDynamicProps": true,
+                      "componentId": "su2",
                       "statementId": "su2"
                      },
                      {
@@ -815,6 +865,7 @@
                       },
                       "partial": false,
                       "hasDynamicProps": true,
+                      "componentId": "su3",
                       "statementId": "su3"
                      }
                     ],
@@ -822,24 +873,28 @@
                    },
                    "partial": false,
                    "hasDynamicProps": true,
+                   "componentId": "summerList",
                    "statementId": "summerList"
                   }
                  ]
                 },
                 "partial": false,
                 "hasDynamicProps": true,
+                "componentId": "tabSummer",
                 "statementId": "tabSummer"
                }
               ]
              },
              "partial": false,
              "hasDynamicProps": true,
+             "componentId": "whenTabs",
              "statementId": "whenTabs"
             }
            ]
           },
           "partial": false,
           "hasDynamicProps": true,
+          "componentId": "secWhen",
           "statementId": "secWhen"
          }
         ],
@@ -847,6 +902,7 @@
        },
        "partial": false,
        "hasDynamicProps": true,
+       "componentId": "sectionsBlock",
        "statementId": "sectionsBlock"
       },
       {
@@ -879,6 +935,7 @@
           },
           "partial": false,
           "hasDynamicProps": true,
+          "componentId": "btn1",
           "statementId": "btn1"
          },
          {
@@ -906,6 +963,7 @@
           },
           "partial": false,
           "hasDynamicProps": true,
+          "componentId": "btn2",
           "statementId": "btn2"
          },
          {
@@ -933,6 +991,7 @@
           },
           "partial": false,
           "hasDynamicProps": true,
+          "componentId": "btn3",
           "statementId": "btn3"
          }
         ],
@@ -940,6 +999,7 @@
        },
        "partial": false,
        "hasDynamicProps": true,
+       "componentId": "actionBtns",
        "statementId": "actionBtns"
       }
      ],
@@ -958,6 +1018,7 @@
     },
     "partial": false,
     "hasDynamicProps": true,
+    "componentId": "root",
     "statementId": "root"
    },
    "meta": {
@@ -989,6 +1050,7 @@
        },
        "partial": false,
        "hasDynamicProps": false,
+       "componentId": "pageHeader",
        "statementId": "pageHeader"
       },
       {
@@ -1014,6 +1076,7 @@
               },
               "partial": false,
               "hasDynamicProps": false,
+              "componentId": "kpi1icon",
               "statementId": "kpi1icon"
              },
              "iconVariant": "neutral",
@@ -1025,6 +1088,7 @@
             },
             "partial": false,
             "hasDynamicProps": false,
+            "componentId": "kpi1lhs",
             "statementId": "kpi1lhs"
            },
            "rhs": {
@@ -1039,11 +1103,13 @@
             },
             "partial": false,
             "hasDynamicProps": false,
+            "componentId": "kpi1rhs",
             "statementId": "kpi1rhs"
            }
           },
           "partial": false,
           "hasDynamicProps": false,
+          "componentId": "kpi1",
           "statementId": "kpi1"
          },
          {
@@ -1064,6 +1130,7 @@
               },
               "partial": false,
               "hasDynamicProps": false,
+              "componentId": "kpi2icon",
               "statementId": "kpi2icon"
              },
              "iconVariant": "neutral",
@@ -1075,6 +1142,7 @@
             },
             "partial": false,
             "hasDynamicProps": false,
+            "componentId": "kpi2lhs",
             "statementId": "kpi2lhs"
            },
            "rhs": {
@@ -1089,11 +1157,13 @@
             },
             "partial": false,
             "hasDynamicProps": false,
+            "componentId": "kpi2rhs",
             "statementId": "kpi2rhs"
            }
           },
           "partial": false,
           "hasDynamicProps": false,
+          "componentId": "kpi2",
           "statementId": "kpi2"
          },
          {
@@ -1114,6 +1184,7 @@
               },
               "partial": false,
               "hasDynamicProps": false,
+              "componentId": "kpi3icon",
               "statementId": "kpi3icon"
              },
              "iconVariant": "neutral",
@@ -1125,6 +1196,7 @@
             },
             "partial": false,
             "hasDynamicProps": false,
+            "componentId": "kpi3lhs",
             "statementId": "kpi3lhs"
            },
            "rhs": {
@@ -1139,11 +1211,13 @@
             },
             "partial": false,
             "hasDynamicProps": false,
+            "componentId": "kpi3rhs",
             "statementId": "kpi3rhs"
            }
           },
           "partial": false,
           "hasDynamicProps": false,
+          "componentId": "kpi3",
           "statementId": "kpi3"
          },
          {
@@ -1164,6 +1238,7 @@
               },
               "partial": false,
               "hasDynamicProps": false,
+              "componentId": "kpi4icon",
               "statementId": "kpi4icon"
              },
              "iconVariant": "neutral",
@@ -1175,6 +1250,7 @@
             },
             "partial": false,
             "hasDynamicProps": false,
+            "componentId": "kpi4lhs",
             "statementId": "kpi4lhs"
            },
            "rhs": {
@@ -1189,11 +1265,13 @@
             },
             "partial": false,
             "hasDynamicProps": false,
+            "componentId": "kpi4rhs",
             "statementId": "kpi4rhs"
            }
           },
           "partial": false,
           "hasDynamicProps": false,
+          "componentId": "kpi4",
           "statementId": "kpi4"
          }
         ],
@@ -1202,6 +1280,7 @@
        },
        "partial": false,
        "hasDynamicProps": false,
+       "componentId": "kpiBlock",
        "statementId": "kpiBlock"
       },
       {
@@ -1269,6 +1348,7 @@
                       },
                       "partial": false,
                       "hasDynamicProps": false,
+                      "componentId": "dauSeries",
                       "statementId": "dauSeries"
                      },
                      {
@@ -1293,6 +1373,7 @@
                       },
                       "partial": false,
                       "hasDynamicProps": false,
+                      "componentId": "mauSeries",
                       "statementId": "mauSeries"
                      }
                     ],
@@ -1302,12 +1383,14 @@
                    },
                    "partial": false,
                    "hasDynamicProps": false,
+                   "componentId": "growthChart",
                    "statementId": "growthChart"
                   }
                  ]
                 },
                 "partial": false,
                 "hasDynamicProps": false,
+                "componentId": "tabGrowth",
                 "statementId": "tabGrowth"
                },
                {
@@ -1348,6 +1431,7 @@
                       },
                       "partial": false,
                       "hasDynamicProps": false,
+                      "componentId": "cohortJan",
                       "statementId": "cohortJan"
                      },
                      {
@@ -1367,6 +1451,7 @@
                       },
                       "partial": false,
                       "hasDynamicProps": false,
+                      "componentId": "cohortFeb",
                       "statementId": "cohortFeb"
                      },
                      {
@@ -1386,6 +1471,7 @@
                       },
                       "partial": false,
                       "hasDynamicProps": false,
+                      "componentId": "cohortMar",
                       "statementId": "cohortMar"
                      }
                     ],
@@ -1395,24 +1481,28 @@
                    },
                    "partial": false,
                    "hasDynamicProps": false,
+                   "componentId": "retentionChart",
                    "statementId": "retentionChart"
                   }
                  ]
                 },
                 "partial": false,
                 "hasDynamicProps": false,
+                "componentId": "tabRetention",
                 "statementId": "tabRetention"
                }
               ]
              },
              "partial": false,
              "hasDynamicProps": false,
+             "componentId": "userTabs",
              "statementId": "userTabs"
             }
            ]
           },
           "partial": false,
           "hasDynamicProps": false,
+          "componentId": "secUsers",
           "statementId": "secUsers"
          },
          {
@@ -1463,6 +1553,7 @@
                       },
                       "partial": false,
                       "hasDynamicProps": false,
+                      "componentId": "channelSeries",
                       "statementId": "channelSeries"
                      }
                     ],
@@ -1472,12 +1563,14 @@
                    },
                    "partial": false,
                    "hasDynamicProps": false,
+                   "componentId": "channelBarChart",
                    "statementId": "channelBarChart"
                   }
                  ]
                 },
                 "partial": false,
                 "hasDynamicProps": false,
+                "componentId": "tabChannelBar",
                 "statementId": "tabChannelBar"
                },
                {
@@ -1509,6 +1602,7 @@
                       },
                       "partial": false,
                       "hasDynamicProps": false,
+                      "componentId": "colChannel",
                       "statementId": "colChannel"
                      },
                      {
@@ -1528,6 +1622,7 @@
                       },
                       "partial": false,
                       "hasDynamicProps": false,
+                      "componentId": "colLeads",
                       "statementId": "colLeads"
                      },
                      {
@@ -1547,6 +1642,7 @@
                       },
                       "partial": false,
                       "hasDynamicProps": false,
+                      "componentId": "colConv",
                       "statementId": "colConv"
                      },
                      {
@@ -1566,6 +1662,7 @@
                       },
                       "partial": false,
                       "hasDynamicProps": false,
+                      "componentId": "colCac",
                       "statementId": "colCac"
                      },
                      {
@@ -1585,6 +1682,7 @@
                       },
                       "partial": false,
                       "hasDynamicProps": false,
+                      "componentId": "colRevenue",
                       "statementId": "colRevenue"
                      },
                      {
@@ -1604,30 +1702,35 @@
                       },
                       "partial": false,
                       "hasDynamicProps": false,
+                      "componentId": "colStatus",
                       "statementId": "colStatus"
                      }
                     ]
                    },
                    "partial": false,
                    "hasDynamicProps": false,
+                   "componentId": "channelTable",
                    "statementId": "channelTable"
                   }
                  ]
                 },
                 "partial": false,
                 "hasDynamicProps": false,
+                "componentId": "tabChannelTable",
                 "statementId": "tabChannelTable"
                }
               ]
              },
              "partial": false,
              "hasDynamicProps": false,
+             "componentId": "channelTabs",
              "statementId": "channelTabs"
             }
            ]
           },
           "partial": false,
           "hasDynamicProps": false,
+          "componentId": "secChannels",
           "statementId": "secChannels"
          }
         ],
@@ -1635,6 +1738,7 @@
        },
        "partial": false,
        "hasDynamicProps": false,
+       "componentId": "sections",
        "statementId": "sections"
       },
       {
@@ -1646,6 +1750,7 @@
        },
        "partial": false,
        "hasDynamicProps": false,
+       "componentId": "deepDiveHeader",
        "statementId": "deepDiveHeader"
       },
       {
@@ -1671,6 +1776,7 @@
               },
               "partial": false,
               "hasDynamicProps": false,
+              "componentId": "supportIcon",
               "statementId": "supportIcon"
              },
              "iconVariant": "neutral",
@@ -1682,6 +1788,7 @@
             },
             "partial": false,
             "hasDynamicProps": false,
+            "componentId": "supportHeader",
             "statementId": "supportHeader"
            },
            "body": [
@@ -1698,6 +1805,7 @@
              },
              "partial": false,
              "hasDynamicProps": false,
+             "componentId": "supportMetric",
              "statementId": "supportMetric"
             },
             {
@@ -1725,6 +1833,7 @@
                 },
                 "partial": false,
                 "hasDynamicProps": false,
+                "componentId": "openSeries",
                 "statementId": "openSeries"
                },
                {
@@ -1741,6 +1850,7 @@
                 },
                 "partial": false,
                 "hasDynamicProps": false,
+                "componentId": "resolvedSeries",
                 "statementId": "resolvedSeries"
                }
               ],
@@ -1750,6 +1860,7 @@
              },
              "partial": false,
              "hasDynamicProps": false,
+             "componentId": "supportChart",
              "statementId": "supportChart"
             },
             {
@@ -1777,12 +1888,14 @@
              },
              "partial": false,
              "hasDynamicProps": false,
+             "componentId": "supportList",
              "statementId": "supportList"
             }
            ]
           },
           "partial": false,
           "hasDynamicProps": false,
+          "componentId": "cardSupport",
           "statementId": "cardSupport"
          },
          {
@@ -1803,6 +1916,7 @@
               },
               "partial": false,
               "hasDynamicProps": false,
+              "componentId": "marketingIcon",
               "statementId": "marketingIcon"
              },
              "iconVariant": "neutral",
@@ -1814,6 +1928,7 @@
             },
             "partial": false,
             "hasDynamicProps": false,
+            "componentId": "marketingHeader",
             "statementId": "marketingHeader"
            },
            "body": [
@@ -1830,6 +1945,7 @@
              },
              "partial": false,
              "hasDynamicProps": false,
+             "componentId": "marketingMetric",
              "statementId": "marketingMetric"
             },
             {
@@ -1857,6 +1973,7 @@
                 },
                 "partial": false,
                 "hasDynamicProps": false,
+                "componentId": "spendSeries",
                 "statementId": "spendSeries"
                },
                {
@@ -1873,6 +1990,7 @@
                 },
                 "partial": false,
                 "hasDynamicProps": false,
+                "componentId": "pipelineSeries",
                 "statementId": "pipelineSeries"
                }
               ],
@@ -1882,6 +2000,7 @@
              },
              "partial": false,
              "hasDynamicProps": false,
+             "componentId": "marketingChart",
              "statementId": "marketingChart"
             },
             {
@@ -1909,12 +2028,14 @@
              },
              "partial": false,
              "hasDynamicProps": false,
+             "componentId": "marketingList",
              "statementId": "marketingList"
             }
            ]
           },
           "partial": false,
           "hasDynamicProps": false,
+          "componentId": "cardMarketing",
           "statementId": "cardMarketing"
          }
         ],
@@ -1939,6 +2060,7 @@
        },
        "partial": false,
        "hasDynamicProps": true,
+       "componentId": "compositeCards",
        "statementId": "compositeCards"
       },
       {
@@ -1971,6 +2093,7 @@
           },
           "partial": false,
           "hasDynamicProps": true,
+          "componentId": "btnChannels",
           "statementId": "btnChannels"
          },
          {
@@ -1998,6 +2121,7 @@
           },
           "partial": false,
           "hasDynamicProps": true,
+          "componentId": "btnForecast",
           "statementId": "btnForecast"
          }
         ],
@@ -2005,12 +2129,14 @@
        },
        "partial": false,
        "hasDynamicProps": true,
+       "componentId": "actionButtons",
        "statementId": "actionButtons"
       }
      ]
     },
     "partial": false,
     "hasDynamicProps": true,
+    "componentId": "root",
     "statementId": "root"
    },
    "meta": {
@@ -2042,6 +2168,7 @@
        },
        "partial": false,
        "hasDynamicProps": false,
+       "componentId": "header",
        "statementId": "header"
       },
       {
@@ -2052,6 +2179,7 @@
        },
        "partial": false,
        "hasDynamicProps": false,
+       "componentId": "intro",
        "statementId": "intro"
       },
       {
@@ -2075,6 +2203,7 @@
             },
             "partial": false,
             "hasDynamicProps": false,
+            "componentId": "insp1body",
             "statementId": "insp1body"
            },
            "id": "inspo-beach",
@@ -2093,6 +2222,7 @@
               },
               "partial": false,
               "hasDynamicProps": false,
+              "componentId": "insp1icon",
               "statementId": "insp1icon"
              },
              "size": "sm",
@@ -2100,12 +2230,14 @@
             },
             "partial": false,
             "hasDynamicProps": false,
+            "componentId": "insp1tag",
             "statementId": "insp1tag"
            },
            "bgImageAlt": "Maldives overwater villas"
           },
           "partial": false,
           "hasDynamicProps": false,
+          "componentId": "insp1",
           "statementId": "insp1"
          },
          {
@@ -2124,6 +2256,7 @@
             },
             "partial": false,
             "hasDynamicProps": false,
+            "componentId": "insp2body",
             "statementId": "insp2body"
            },
            "id": "inspo-mountain",
@@ -2142,6 +2275,7 @@
               },
               "partial": false,
               "hasDynamicProps": false,
+              "componentId": "insp2icon",
               "statementId": "insp2icon"
              },
              "size": "sm",
@@ -2149,12 +2283,14 @@
             },
             "partial": false,
             "hasDynamicProps": false,
+            "componentId": "insp2tag",
             "statementId": "insp2tag"
            },
            "bgImageAlt": "Trekking in the Peruvian Andes"
           },
           "partial": false,
           "hasDynamicProps": false,
+          "componentId": "insp2",
           "statementId": "insp2"
          }
         ],
@@ -2179,6 +2315,7 @@
        },
        "partial": false,
        "hasDynamicProps": true,
+       "componentId": "inspoCards",
        "statementId": "inspoCards"
       },
       {
@@ -2216,6 +2353,7 @@
             },
             "partial": false,
             "hasDynamicProps": true,
+            "componentId": "btnSubmit",
             "statementId": "btnSubmit"
            },
            {
@@ -2243,6 +2381,7 @@
             },
             "partial": false,
             "hasDynamicProps": true,
+            "componentId": "btnSkip",
             "statementId": "btnSkip"
            }
           ],
@@ -2250,6 +2389,7 @@
          },
          "partial": false,
          "hasDynamicProps": true,
+         "componentId": "formButtons",
          "statementId": "formButtons"
         },
         "fields": [
@@ -2268,12 +2408,14 @@
             },
             "partial": false,
             "hasDynamicProps": false,
+            "componentId": "destinationInput",
             "statementId": "destinationInput"
            },
            "hint": "Leave blank if you'd like suggestions"
           },
           "partial": false,
           "hasDynamicProps": false,
+          "componentId": "fcDestination",
           "statementId": "fcDestination"
          },
          {
@@ -2293,12 +2435,14 @@
             },
             "partial": false,
             "hasDynamicProps": false,
+            "componentId": "datesPicker",
             "statementId": "datesPicker"
            },
            "hint": "Select your start and end dates"
           },
           "partial": false,
           "hasDynamicProps": false,
+          "componentId": "fcDates",
           "statementId": "fcDates"
          },
          {
@@ -2321,6 +2465,7 @@
                },
                "partial": false,
                "hasDynamicProps": false,
+               "componentId": "tr1",
                "statementId": "tr1"
               },
               {
@@ -2332,6 +2477,7 @@
                },
                "partial": false,
                "hasDynamicProps": false,
+               "componentId": "tr2",
                "statementId": "tr2"
               },
               {
@@ -2343,6 +2489,7 @@
                },
                "partial": false,
                "hasDynamicProps": false,
+               "componentId": "tr3",
                "statementId": "tr3"
               },
               {
@@ -2354,6 +2501,7 @@
                },
                "partial": false,
                "hasDynamicProps": false,
+               "componentId": "tr4",
                "statementId": "tr4"
               }
              ],
@@ -2364,12 +2512,14 @@
             },
             "partial": false,
             "hasDynamicProps": false,
+            "componentId": "travellersSelect",
             "statementId": "travellersSelect"
            },
            "hint": "How many people are travelling?"
           },
           "partial": false,
           "hasDynamicProps": false,
+          "componentId": "fcTravellers",
           "statementId": "fcTravellers"
          },
          {
@@ -2400,11 +2550,13 @@
                  },
                  "partial": false,
                  "hasDynamicProps": false,
+                 "componentId": "oc1icon",
                  "statementId": "oc1icon"
                 }
                },
                "partial": false,
                "hasDynamicProps": false,
+               "componentId": "oc1",
                "statementId": "oc1"
               },
               {
@@ -2423,11 +2575,13 @@
                  },
                  "partial": false,
                  "hasDynamicProps": false,
+                 "componentId": "oc2icon",
                  "statementId": "oc2icon"
                 }
                },
                "partial": false,
                "hasDynamicProps": false,
+               "componentId": "oc2",
                "statementId": "oc2"
               },
               {
@@ -2446,11 +2600,13 @@
                  },
                  "partial": false,
                  "hasDynamicProps": false,
+                 "componentId": "oc3icon",
                  "statementId": "oc3icon"
                 }
                },
                "partial": false,
                "hasDynamicProps": false,
+               "componentId": "oc3",
                "statementId": "oc3"
               },
               {
@@ -2469,11 +2625,13 @@
                  },
                  "partial": false,
                  "hasDynamicProps": false,
+                 "componentId": "oc4icon",
                  "statementId": "oc4icon"
                 }
                },
                "partial": false,
                "hasDynamicProps": false,
+               "componentId": "oc4",
                "statementId": "oc4"
               }
              ],
@@ -2483,12 +2641,14 @@
             },
             "partial": false,
             "hasDynamicProps": false,
+            "componentId": "tripTypeCards",
             "statementId": "tripTypeCards"
            },
            "hint": "What kind of trip are you planning?"
           },
           "partial": false,
           "hasDynamicProps": false,
+          "componentId": "fcTripType",
           "statementId": "fcTripType"
          },
          {
@@ -2512,12 +2672,14 @@
             },
             "partial": false,
             "hasDynamicProps": false,
+            "componentId": "budgetSlider",
             "statementId": "budgetSlider"
            },
            "hint": "Drag to set your per-person budget in USD"
           },
           "partial": false,
           "hasDynamicProps": false,
+          "componentId": "fcBudget",
           "statementId": "fcBudget"
          },
          {
@@ -2547,11 +2709,13 @@
                  },
                  "partial": false,
                  "hasDynamicProps": false,
+                 "componentId": "ch1icon",
                  "statementId": "ch1icon"
                 }
                },
                "partial": false,
                "hasDynamicProps": false,
+               "componentId": "ch1",
                "statementId": "ch1"
               },
               {
@@ -2569,11 +2733,13 @@
                  },
                  "partial": false,
                  "hasDynamicProps": false,
+                 "componentId": "ch2icon",
                  "statementId": "ch2icon"
                 }
                },
                "partial": false,
                "hasDynamicProps": false,
+               "componentId": "ch2",
                "statementId": "ch2"
               },
               {
@@ -2591,11 +2757,13 @@
                  },
                  "partial": false,
                  "hasDynamicProps": false,
+                 "componentId": "ch3icon",
                  "statementId": "ch3icon"
                 }
                },
                "partial": false,
                "hasDynamicProps": false,
+               "componentId": "ch3",
                "statementId": "ch3"
               },
               {
@@ -2613,11 +2781,13 @@
                  },
                  "partial": false,
                  "hasDynamicProps": false,
+                 "componentId": "ch4icon",
                  "statementId": "ch4icon"
                 }
                },
                "partial": false,
                "hasDynamicProps": false,
+               "componentId": "ch4",
                "statementId": "ch4"
               }
              ],
@@ -2628,12 +2798,14 @@
             },
             "partial": false,
             "hasDynamicProps": false,
+            "componentId": "stayChips",
             "statementId": "stayChips"
            },
            "hint": "Select all that apply"
           },
           "partial": false,
           "hasDynamicProps": false,
+          "componentId": "fcStay",
           "statementId": "fcStay"
          },
          {
@@ -2651,24 +2823,28 @@
             },
             "partial": false,
             "hasDynamicProps": false,
+            "componentId": "notesArea",
             "statementId": "notesArea"
            },
            "hint": "Any dietary needs, accessibility requirements, or specific interests?"
           },
           "partial": false,
           "hasDynamicProps": false,
+          "componentId": "fcNotes",
           "statementId": "fcNotes"
          }
         ]
        },
        "partial": false,
        "hasDynamicProps": true,
+       "componentId": "form",
        "statementId": "form"
       }
      ]
     },
     "partial": false,
     "hasDynamicProps": true,
+    "componentId": "root",
     "statementId": "root"
    },
    "meta": {
@@ -2700,6 +2876,7 @@
        },
        "partial": false,
        "hasDynamicProps": false,
+       "componentId": "header",
        "statementId": "header"
       },
       {
@@ -2710,6 +2887,7 @@
        },
        "partial": false,
        "hasDynamicProps": false,
+       "componentId": "intro",
        "statementId": "intro"
       },
       {
@@ -2733,6 +2911,7 @@
             },
             "partial": false,
             "hasDynamicProps": false,
+            "componentId": "v1body",
             "statementId": "v1body"
            },
            "id": "tamma",
@@ -2751,6 +2930,7 @@
               },
               "partial": false,
               "hasDynamicProps": false,
+              "componentId": "v1icon",
               "statementId": "v1icon"
              },
              "size": "sm",
@@ -2758,12 +2938,14 @@
             },
             "partial": false,
             "hasDynamicProps": false,
+            "componentId": "v1tag",
             "statementId": "v1tag"
            },
            "bgImageAlt": "Tamma Tamma video poster"
           },
           "partial": false,
           "hasDynamicProps": false,
+          "componentId": "v1",
           "statementId": "v1"
          },
          {
@@ -2782,6 +2964,7 @@
             },
             "partial": false,
             "hasDynamicProps": false,
+            "componentId": "v2body",
             "statementId": "v2body"
            },
            "id": "sajan",
@@ -2800,6 +2983,7 @@
               },
               "partial": false,
               "hasDynamicProps": false,
+              "componentId": "v2icon",
               "statementId": "v2icon"
              },
              "size": "sm",
@@ -2807,12 +2991,14 @@
             },
             "partial": false,
             "hasDynamicProps": false,
+            "componentId": "v2tag",
             "statementId": "v2tag"
            },
            "bgImageAlt": "Sajan Re video poster"
           },
           "partial": false,
           "hasDynamicProps": false,
+          "componentId": "v2",
           "statementId": "v2"
          }
         ],
@@ -2837,6 +3023,7 @@
        },
        "partial": false,
        "hasDynamicProps": true,
+       "componentId": "posters",
        "statementId": "posters"
       },
       {
@@ -2848,6 +3035,7 @@
        },
        "partial": false,
        "hasDynamicProps": false,
+       "componentId": "linksHeader",
        "statementId": "linksHeader"
       },
       {
@@ -2873,6 +3061,7 @@
               },
               "partial": false,
               "hasDynamicProps": false,
+              "componentId": "t1icon",
               "statementId": "t1icon"
              },
              "iconVariant": "neutral",
@@ -2884,6 +3073,7 @@
             },
             "partial": false,
             "hasDynamicProps": false,
+            "componentId": "t1h",
             "statementId": "t1h"
            },
            "body": [
@@ -2899,6 +3089,7 @@
              },
              "partial": false,
              "hasDynamicProps": false,
+             "componentId": "t1body",
              "statementId": "t1body"
             },
             {
@@ -2912,6 +3103,7 @@
              },
              "partial": false,
              "hasDynamicProps": false,
+             "componentId": "t1tags",
              "statementId": "t1tags"
             }
            ],
@@ -2941,12 +3133,14 @@
              },
              "partial": false,
              "hasDynamicProps": true,
+             "componentId": "t1btn",
              "statementId": "t1btn"
             }
            }
           },
           "partial": false,
           "hasDynamicProps": true,
+          "componentId": "t1",
           "statementId": "t1"
          },
          {
@@ -2967,6 +3161,7 @@
               },
               "partial": false,
               "hasDynamicProps": false,
+              "componentId": "t2icon",
               "statementId": "t2icon"
              },
              "iconVariant": "neutral",
@@ -2978,6 +3173,7 @@
             },
             "partial": false,
             "hasDynamicProps": false,
+            "componentId": "t2h",
             "statementId": "t2h"
            },
            "body": [
@@ -2993,6 +3189,7 @@
              },
              "partial": false,
              "hasDynamicProps": false,
+             "componentId": "t2body",
              "statementId": "t2body"
             },
             {
@@ -3006,6 +3203,7 @@
              },
              "partial": false,
              "hasDynamicProps": false,
+             "componentId": "t2tags",
              "statementId": "t2tags"
             }
            ],
@@ -3035,12 +3233,14 @@
              },
              "partial": false,
              "hasDynamicProps": true,
+             "componentId": "t2btn",
              "statementId": "t2btn"
             }
            }
           },
           "partial": false,
           "hasDynamicProps": true,
+          "componentId": "t2",
           "statementId": "t2"
          }
         ],
@@ -3049,6 +3249,7 @@
        },
        "partial": false,
        "hasDynamicProps": true,
+       "componentId": "trackCards",
        "statementId": "trackCards"
       }
      ],
@@ -3067,6 +3268,7 @@
     },
     "partial": false,
     "hasDynamicProps": true,
+    "componentId": "root",
     "statementId": "root"
    },
    "meta": {
@@ -3098,6 +3300,7 @@
        },
        "partial": false,
        "hasDynamicProps": false,
+       "componentId": "title",
        "statementId": "title"
       },
       {
@@ -3117,7 +3320,8 @@
            ]
           },
           "partial": false,
-          "hasDynamicProps": false
+          "hasDynamicProps": false,
+          "componentId": "tbl.0"
          },
          {
           "type": "element",
@@ -3131,7 +3335,8 @@
            ]
           },
           "partial": false,
-          "hasDynamicProps": false
+          "hasDynamicProps": false,
+          "componentId": "tbl.1"
          },
          {
           "type": "element",
@@ -3145,12 +3350,14 @@
            ]
           },
           "partial": false,
-          "hasDynamicProps": false
+          "hasDynamicProps": false,
+          "componentId": "tbl.2"
          }
         ]
        },
        "partial": false,
        "hasDynamicProps": false,
+       "componentId": "tbl",
        "statementId": "tbl"
       },
       {
@@ -3166,6 +3373,7 @@
           },
           "partial": false,
           "hasDynamicProps": false,
+          "componentId": "fu1",
           "statementId": "fu1"
          },
          {
@@ -3176,18 +3384,21 @@
           },
           "partial": false,
           "hasDynamicProps": false,
+          "componentId": "fu2",
           "statementId": "fu2"
          }
         ]
        },
        "partial": false,
        "hasDynamicProps": false,
+       "componentId": "followUps",
        "statementId": "followUps"
       }
      ]
     },
     "partial": false,
     "hasDynamicProps": false,
+    "componentId": "root",
     "statementId": "root"
    },
    "meta": {
@@ -3217,12 +3428,14 @@
         "text": "Hello"
        },
        "partial": false,
-       "hasDynamicProps": false
+       "hasDynamicProps": false,
+       "componentId": "root.0"
       }
      ]
     },
     "partial": false,
     "hasDynamicProps": false,
+    "componentId": "root",
     "statementId": "root"
    },
    "meta": {
@@ -3254,6 +3467,7 @@
        },
        "partial": false,
        "hasDynamicProps": false,
+       "componentId": "header",
        "statementId": "header"
       },
       {
@@ -3265,12 +3479,14 @@
        },
        "partial": false,
        "hasDynamicProps": false,
+       "componentId": "body",
        "statementId": "body"
       }
      ]
     },
     "partial": false,
     "hasDynamicProps": false,
+    "componentId": "root",
     "statementId": "root"
    },
    "meta": {
@@ -3301,12 +3517,14 @@
        },
        "partial": false,
        "hasDynamicProps": false,
+       "componentId": "t",
        "statementId": "t"
       }
      ]
     },
     "partial": false,
     "hasDynamicProps": false,
+    "componentId": "root",
     "statementId": "root"
    },
    "meta": {
@@ -3338,12 +3556,14 @@
        },
        "partial": false,
        "hasDynamicProps": false,
+       "componentId": "t",
        "statementId": "t"
       }
      ]
     },
     "partial": false,
     "hasDynamicProps": false,
+    "componentId": "root",
     "statementId": "root"
    },
    "meta": {
@@ -3373,12 +3593,14 @@
         "title": "ok"
        },
        "partial": false,
-       "hasDynamicProps": false
+       "hasDynamicProps": false,
+       "componentId": "root.0"
       }
      ]
     },
     "partial": false,
     "hasDynamicProps": false,
+    "componentId": "root",
     "statementId": "root"
    },
    "meta": {
@@ -3416,12 +3638,14 @@
         "text": "kept"
        },
        "partial": false,
-       "hasDynamicProps": false
+       "hasDynamicProps": false,
+       "componentId": "root.1"
       }
      ]
     },
     "partial": false,
     "hasDynamicProps": false,
+    "componentId": "root",
     "statementId": "root"
    },
    "meta": {
@@ -3459,12 +3683,14 @@
         "text": "y"
        },
        "partial": false,
-       "hasDynamicProps": false
+       "hasDynamicProps": false,
+       "componentId": "root.1"
       }
      ]
     },
     "partial": false,
     "hasDynamicProps": false,
+    "componentId": "root",
     "statementId": "root"
    },
    "meta": {
@@ -3498,6 +3724,7 @@
     },
     "partial": false,
     "hasDynamicProps": false,
+    "componentId": "root",
     "statementId": "root"
    },
    "meta": {
@@ -3542,7 +3769,8 @@
         "text": "x"
        },
        "partial": false,
-       "hasDynamicProps": false
+       "hasDynamicProps": false,
+       "componentId": "root.0"
       },
       {
        "type": "element",
@@ -3572,17 +3800,20 @@
            }
           },
           "partial": false,
-          "hasDynamicProps": true
+          "hasDynamicProps": true,
+          "componentId": "root.2"
          }
         ]
        },
        "partial": false,
-       "hasDynamicProps": true
+       "hasDynamicProps": true,
+       "componentId": "root.1"
       }
      ]
     },
     "partial": false,
     "hasDynamicProps": true,
+    "componentId": "root",
     "statementId": "root"
    },
    "meta": {
@@ -3628,12 +3859,14 @@
         "subtitle": "b"
        },
        "partial": false,
-       "hasDynamicProps": false
+       "hasDynamicProps": false,
+       "componentId": "root.0"
       }
      ]
     },
     "partial": false,
     "hasDynamicProps": false,
+    "componentId": "root",
     "statementId": "root"
    },
    "meta": {
@@ -3672,12 +3905,14 @@
        },
        "partial": false,
        "hasDynamicProps": false,
+       "componentId": "header",
        "statementId": "header"
       }
      ]
     },
     "partial": false,
     "hasDynamicProps": false,
+    "componentId": "root",
     "statementId": "root"
    },
    "meta": {
@@ -3716,18 +3951,21 @@
           },
           "partial": false,
           "hasDynamicProps": false,
+          "componentId": "b",
           "statementId": "b"
          }
         ]
        },
        "partial": false,
        "hasDynamicProps": false,
+       "componentId": "a",
        "statementId": "a"
       }
      ]
     },
     "partial": false,
     "hasDynamicProps": false,
+    "componentId": "root",
     "statementId": "root"
    },
    "meta": {
@@ -3760,12 +3998,14 @@
        },
        "partial": false,
        "hasDynamicProps": false,
+       "componentId": "a",
        "statementId": "a"
       }
      ]
     },
     "partial": false,
     "hasDynamicProps": false,
+    "componentId": "root",
     "statementId": "root"
    },
    "meta": {
@@ -3822,12 +4062,14 @@
         "text": "fallback"
        },
        "partial": false,
-       "hasDynamicProps": false
+       "hasDynamicProps": false,
+       "componentId": "main.0"
       }
      ]
     },
     "partial": false,
     "hasDynamicProps": false,
+    "componentId": "main",
     "statementId": "main"
    },
    "meta": {
@@ -3901,6 +4143,7 @@
            "v": "dark"
           }
          ],
+         "componentId": "root.1",
          "mappedProps": {
           "text": {
            "k": "Str",
@@ -3911,6 +4154,7 @@
        ]
       }
      ],
+     "componentId": "root.0",
      "mappedProps": {
       "children": {
        "k": "Arr",
@@ -3924,6 +4168,7 @@
            "v": "dark"
           }
          ],
+         "componentId": "root.1",
          "mappedProps": {
           "text": {
            "k": "Str",
@@ -3951,6 +4196,7 @@
            "v": "light"
           }
          ],
+         "componentId": "root.3",
          "mappedProps": {
           "text": {
            "k": "Str",
@@ -3961,6 +4207,7 @@
        ]
       }
      ],
+     "componentId": "root.2",
      "mappedProps": {
       "children": {
        "k": "Arr",
@@ -3974,6 +4221,7 @@
            "v": "light"
           }
          ],
+         "componentId": "root.3",
          "mappedProps": {
           "text": {
            "k": "Str",
@@ -4011,6 +4259,7 @@
     },
     "partial": false,
     "hasDynamicProps": false,
+    "componentId": "root",
     "statementId": "root"
    },
    "meta": {
@@ -4051,6 +4300,7 @@
     },
     "partial": false,
     "hasDynamicProps": false,
+    "componentId": "root",
     "statementId": "root"
    },
    "meta": {
@@ -4244,12 +4494,14 @@
         }
        },
        "partial": false,
-       "hasDynamicProps": true
+       "hasDynamicProps": true,
+       "componentId": "root.0"
       }
      ]
     },
     "partial": false,
     "hasDynamicProps": true,
+    "componentId": "root",
     "statementId": "root"
    },
    "meta": {
@@ -4297,12 +4549,14 @@
        },
        "partial": false,
        "hasDynamicProps": true,
+       "componentId": "label",
        "statementId": "label"
       }
      ]
     },
     "partial": false,
     "hasDynamicProps": true,
+    "componentId": "root",
     "statementId": "root"
    },
    "meta": {
@@ -4334,7 +4588,8 @@
         "text": "x"
        },
        "partial": false,
-       "hasDynamicProps": false
+       "hasDynamicProps": false,
+       "componentId": "root.0"
       },
       {
        "type": "element",
@@ -4356,17 +4611,20 @@
            ]
           },
           "partial": false,
-          "hasDynamicProps": false
+          "hasDynamicProps": false,
+          "componentId": "root.2"
          }
         ]
        },
        "partial": false,
-       "hasDynamicProps": false
+       "hasDynamicProps": false,
+       "componentId": "root.1"
       }
      ]
     },
     "partial": false,
     "hasDynamicProps": false,
+    "componentId": "root",
     "statementId": "root"
    },
    "meta": {
@@ -4396,7 +4654,8 @@
         "text": "tab\there \"quoted\" é \n newline"
        },
        "partial": false,
-       "hasDynamicProps": false
+       "hasDynamicProps": false,
+       "componentId": "root.0"
       },
       {
        "type": "element",
@@ -4405,12 +4664,14 @@
         "text": "single 'quote' \n"
        },
        "partial": false,
-       "hasDynamicProps": false
+       "hasDynamicProps": false,
+       "componentId": "root.1"
       }
      ]
     },
     "partial": false,
     "hasDynamicProps": false,
+    "componentId": "root",
     "statementId": "root"
    },
    "meta": {
@@ -4457,12 +4718,14 @@
         }
        },
        "partial": false,
-       "hasDynamicProps": false
+       "hasDynamicProps": false,
+       "componentId": "root.0"
       }
      ]
     },
     "partial": false,
     "hasDynamicProps": false,
+    "componentId": "root",
     "statementId": "root"
    },
    "meta": {
@@ -4503,7 +4766,8 @@
         }
        },
        "partial": false,
-       "hasDynamicProps": true
+       "hasDynamicProps": true,
+       "componentId": "root.0"
       },
       {
        "type": "element",
@@ -4515,12 +4779,14 @@
         }
        },
        "partial": false,
-       "hasDynamicProps": true
+       "hasDynamicProps": true,
+       "componentId": "root.1"
       }
      ]
     },
     "partial": false,
     "hasDynamicProps": true,
+    "componentId": "root",
     "statementId": "root"
    },
    "meta": {
@@ -4584,12 +4850,14 @@
              }
             },
             "partial": false,
-            "hasDynamicProps": true
+            "hasDynamicProps": true,
+            "componentId": "buttons.0"
            }
           ]
          },
          "partial": false,
          "hasDynamicProps": true,
+         "componentId": "buttons",
          "statementId": "buttons"
         },
         "fields": [
@@ -4615,21 +4883,25 @@
              }
             },
             "partial": false,
-            "hasDynamicProps": true
+            "hasDynamicProps": true,
+            "componentId": "root.2"
            }
           },
           "partial": false,
-          "hasDynamicProps": true
+          "hasDynamicProps": true,
+          "componentId": "root.1"
          }
         ]
        },
        "partial": false,
-       "hasDynamicProps": true
+       "hasDynamicProps": true,
+       "componentId": "root.0"
       }
      ]
     },
     "partial": false,
     "hasDynamicProps": true,
+    "componentId": "root",
     "statementId": "root"
    },
    "meta": {
@@ -4679,12 +4951,14 @@
            }
           },
           "partial": false,
-          "hasDynamicProps": true
+          "hasDynamicProps": true,
+          "componentId": "root.1"
          }
         ]
        },
        "partial": false,
-       "hasDynamicProps": true
+       "hasDynamicProps": true,
+       "componentId": "root.0"
       },
       {
        "type": "element",
@@ -4726,12 +5000,14 @@
         }
        },
        "partial": false,
-       "hasDynamicProps": true
+       "hasDynamicProps": true,
+       "componentId": "root.2"
       }
      ]
     },
     "partial": false,
     "hasDynamicProps": true,
+    "componentId": "root",
     "statementId": "root"
    },
    "meta": {
@@ -4877,12 +5153,14 @@
            }
           },
           "partial": false,
-          "hasDynamicProps": true
+          "hasDynamicProps": true,
+          "componentId": "root.1"
          }
         ]
        },
        "partial": false,
-       "hasDynamicProps": true
+       "hasDynamicProps": true,
+       "componentId": "root.0"
       },
       {
        "type": "element",
@@ -4899,12 +5177,14 @@
         }
        },
        "partial": false,
-       "hasDynamicProps": true
+       "hasDynamicProps": true,
+       "componentId": "root.2"
       }
      ]
     },
     "partial": false,
     "hasDynamicProps": true,
+    "componentId": "root",
     "statementId": "root"
    },
    "meta": {
@@ -5019,6 +5299,7 @@
              ]
             }
            ],
+           "componentId": "root.1",
            "mappedProps": {
             "title": {
              "k": "Member",
@@ -5075,12 +5356,14 @@
         }
        },
        "partial": false,
-       "hasDynamicProps": true
+       "hasDynamicProps": true,
+       "componentId": "root.0"
       }
      ]
     },
     "partial": false,
     "hasDynamicProps": true,
+    "componentId": "root",
     "statementId": "root"
    },
    "meta": {
@@ -5489,12 +5772,14 @@
         }
        },
        "partial": false,
-       "hasDynamicProps": true
+       "hasDynamicProps": true,
+       "componentId": "root.0"
       }
      ]
     },
     "partial": false,
     "hasDynamicProps": true,
+    "componentId": "root",
     "statementId": "root"
    },
    "meta": {
@@ -5540,7 +5825,8 @@
         }
        },
        "partial": false,
-       "hasDynamicProps": true
+       "hasDynamicProps": true,
+       "componentId": "root.0"
       },
       {
        "type": "element",
@@ -5565,7 +5851,8 @@
         }
        },
        "partial": false,
-       "hasDynamicProps": true
+       "hasDynamicProps": true,
+       "componentId": "root.1"
       },
       {
        "type": "element",
@@ -5594,12 +5881,14 @@
         }
        },
        "partial": false,
-       "hasDynamicProps": true
+       "hasDynamicProps": true,
+       "componentId": "root.2"
       }
      ]
     },
     "partial": false,
     "hasDynamicProps": true,
+    "componentId": "root",
     "statementId": "root"
    },
    "meta": {
@@ -5659,7 +5948,8 @@
            }
           },
           "partial": false,
-          "hasDynamicProps": true
+          "hasDynamicProps": true,
+          "componentId": "root.1"
          },
          {
           "type": "element",
@@ -5685,7 +5975,8 @@
            }
           },
           "partial": false,
-          "hasDynamicProps": true
+          "hasDynamicProps": true,
+          "componentId": "root.2"
          },
          {
           "type": "element",
@@ -5704,7 +5995,8 @@
            }
           },
           "partial": false,
-          "hasDynamicProps": true
+          "hasDynamicProps": true,
+          "componentId": "root.3"
          },
          {
           "type": "element",
@@ -5729,17 +6021,20 @@
            }
           },
           "partial": false,
-          "hasDynamicProps": true
+          "hasDynamicProps": true,
+          "componentId": "root.4"
          }
         ]
        },
        "partial": false,
-       "hasDynamicProps": true
+       "hasDynamicProps": true,
+       "componentId": "root.0"
       }
      ]
     },
     "partial": false,
     "hasDynamicProps": true,
+    "componentId": "root",
     "statementId": "root"
    },
    "meta": {
@@ -5790,7 +6085,8 @@
            ]
           },
           "partial": false,
-          "hasDynamicProps": false
+          "hasDynamicProps": false,
+          "componentId": "root.1"
          },
          {
           "type": "element",
@@ -5803,13 +6099,15 @@
            ]
           },
           "partial": false,
-          "hasDynamicProps": false
+          "hasDynamicProps": false,
+          "componentId": "root.2"
          }
         ],
         "variant": "stacked"
        },
        "partial": false,
-       "hasDynamicProps": false
+       "hasDynamicProps": false,
+       "componentId": "root.0"
       },
       {
        "type": "element",
@@ -5826,12 +6124,14 @@
         "variant": "donut"
        },
        "partial": false,
-       "hasDynamicProps": false
+       "hasDynamicProps": false,
+       "componentId": "root.3"
       }
      ]
     },
     "partial": false,
     "hasDynamicProps": false,
+    "componentId": "root",
     "statementId": "root"
    },
    "meta": {
@@ -5862,12 +6162,14 @@
        },
        "partial": true,
        "hasDynamicProps": false,
+       "componentId": "t",
        "statementId": "t"
       }
      ]
     },
     "partial": true,
     "hasDynamicProps": false,
+    "componentId": "root",
     "statementId": "root"
    },
    "meta": {
@@ -5898,6 +6200,7 @@
        },
        "partial": true,
        "hasDynamicProps": false,
+       "componentId": "header",
        "statementId": "header"
       },
       {
@@ -5916,18 +6219,21 @@
            ]
           },
           "partial": true,
-          "hasDynamicProps": false
+          "hasDynamicProps": false,
+          "componentId": "tbl.0"
          }
         ]
        },
        "partial": true,
        "hasDynamicProps": false,
+       "componentId": "tbl",
        "statementId": "tbl"
       }
      ]
     },
     "partial": true,
     "hasDynamicProps": false,
+    "componentId": "root",
     "statementId": "root"
    },
    "meta": {
@@ -5958,12 +6264,14 @@
        },
        "partial": false,
        "hasDynamicProps": false,
+       "componentId": "t",
        "statementId": "t"
       }
      ]
     },
     "partial": false,
     "hasDynamicProps": false,
+    "componentId": "root",
     "statementId": "root"
    },
    "meta": {
@@ -6065,12 +6373,14 @@
         }
        },
        "partial": false,
-       "hasDynamicProps": true
+       "hasDynamicProps": true,
+       "componentId": "root.0"
       }
      ]
     },
     "partial": false,
     "hasDynamicProps": true,
+    "componentId": "root",
     "statementId": "root"
    },
    "meta": {
@@ -6090,6 +6400,3031 @@
      }
     }
    },
+   "queryStatements": [],
+   "mutationStatements": []
+  }
+ },
+ "fenceProseStatements": {
+  "program": "Here is the card:\nroot = Card([t])\nt = TextContent(\"outside\")\n```js\nconst x = 1\n```\nThat is all.",
+  "result": {
+   "root": {
+    "type": "element",
+    "typeName": "Card",
+    "props": {
+     "children": [
+      {
+       "type": "element",
+       "typeName": "TextContent",
+       "props": {
+        "text": "outside"
+       },
+       "partial": false,
+       "hasDynamicProps": false,
+       "componentId": "t",
+       "statementId": "t"
+      }
+     ]
+    },
+    "partial": false,
+    "hasDynamicProps": false,
+    "componentId": "root",
+    "statementId": "root"
+   },
+   "meta": {
+    "incomplete": false,
+    "unresolved": [],
+    "orphaned": [],
+    "statementCount": 2,
+    "errors": []
+   },
+   "stateDeclarations": {},
+   "queryStatements": [],
+   "mutationStatements": []
+  }
+ },
+ "fenceProseWins": {
+  "program": "x = 5 is my guess.\n  ```openui\nroot = Card([TextContent(\"fenced\")])\n  ```",
+  "result": {
+   "root": {
+    "type": "element",
+    "typeName": "Card",
+    "props": {
+     "children": [
+      {
+       "type": "element",
+       "typeName": "TextContent",
+       "props": {
+        "text": "fenced"
+       },
+       "partial": false,
+       "hasDynamicProps": false,
+       "componentId": "root.0"
+      }
+     ]
+    },
+    "partial": false,
+    "hasDynamicProps": false,
+    "componentId": "root",
+    "statementId": "root"
+   },
+   "meta": {
+    "incomplete": false,
+    "unresolved": [],
+    "orphaned": [],
+    "statementCount": 1,
+    "errors": []
+   },
+   "stateDeclarations": {},
+   "queryStatements": [],
+   "mutationStatements": []
+  }
+ },
+ "fenceSeveral": {
+  "program": "First part:\n```openui\nroot = Card([a, b])\n```\nThen the rest:\n```openui\na = TextContent(\"A\")\nb = TextContent(\"B\")\n```\nDone.",
+  "result": {
+   "root": {
+    "type": "element",
+    "typeName": "Card",
+    "props": {
+     "children": [
+      {
+       "type": "element",
+       "typeName": "TextContent",
+       "props": {
+        "text": "A"
+       },
+       "partial": false,
+       "hasDynamicProps": false,
+       "componentId": "a",
+       "statementId": "a"
+      },
+      {
+       "type": "element",
+       "typeName": "TextContent",
+       "props": {
+        "text": "B"
+       },
+       "partial": false,
+       "hasDynamicProps": false,
+       "componentId": "b",
+       "statementId": "b"
+      }
+     ]
+    },
+    "partial": false,
+    "hasDynamicProps": false,
+    "componentId": "root",
+    "statementId": "root"
+   },
+   "meta": {
+    "incomplete": false,
+    "unresolved": [],
+    "orphaned": [],
+    "statementCount": 3,
+    "errors": []
+   },
+   "stateDeclarations": {},
+   "queryStatements": [],
+   "mutationStatements": []
+  }
+ },
+ "fenceScript": {
+  "program": "```openui-js\nfunction helper() { return \"root = Card([])\" }\n```\n```openui\nroot = Card([TextContent(\"kept\")])\n```\n```OpenUI-JS\nignored = 1\n```",
+  "result": {
+   "root": {
+    "type": "element",
+    "typeName": "Card",
+    "props": {
+     "children": [
+      {
+       "type": "element",
+       "typeName": "TextContent",
+       "props": {
+        "text": "kept"
+       },
+       "partial": false,
+       "hasDynamicProps": false,
+       "componentId": "root.0"
+      }
+     ]
+    },
+    "partial": false,
+    "hasDynamicProps": false,
+    "componentId": "root",
+    "statementId": "root"
+   },
+   "meta": {
+    "incomplete": false,
+    "unresolved": [],
+    "orphaned": [],
+    "statementCount": 1,
+    "errors": []
+   },
+   "stateDeclarations": {},
+   "queryStatements": [],
+   "mutationStatements": []
+  }
+ },
+ "fenceOpenerCode": {
+  "program": "```root = Card([t])\nt = TextContent(\"x\")\n```",
+  "result": {
+   "root": {
+    "type": "element",
+    "typeName": "Card",
+    "props": {
+     "children": [
+      {
+       "type": "element",
+       "typeName": "TextContent",
+       "props": {
+        "text": "x"
+       },
+       "partial": false,
+       "hasDynamicProps": false,
+       "componentId": "t",
+       "statementId": "t"
+      }
+     ]
+    },
+    "partial": false,
+    "hasDynamicProps": false,
+    "componentId": "root",
+    "statementId": "root"
+   },
+   "meta": {
+    "incomplete": false,
+    "unresolved": [],
+    "orphaned": [],
+    "statementCount": 2,
+    "errors": []
+   },
+   "stateDeclarations": {},
+   "queryStatements": [],
+   "mutationStatements": []
+  }
+ },
+ "fenceOpenerTag": {
+  "program": "```openui root = Card([openui])\n```\n```openui = TextContent(\"named openui\")\n```\n```openui == nope\n```",
+  "result": {
+   "root": {
+    "type": "element",
+    "typeName": "Card",
+    "props": {
+     "children": [
+      {
+       "type": "element",
+       "typeName": "TextContent",
+       "props": {
+        "text": "named openui"
+       },
+       "partial": false,
+       "hasDynamicProps": false,
+       "componentId": "openui",
+       "statementId": "openui"
+      }
+     ]
+    },
+    "partial": false,
+    "hasDynamicProps": false,
+    "componentId": "root",
+    "statementId": "root"
+   },
+   "meta": {
+    "incomplete": false,
+    "unresolved": [],
+    "orphaned": [],
+    "statementCount": 2,
+    "errors": []
+   },
+   "stateDeclarations": {},
+   "queryStatements": [],
+   "mutationStatements": []
+  }
+ },
+ "fenceInlinePair": {
+  "program": "```root = Card([])``` is inline code\nUse ```x``` too.\n```openui\nroot = Card([TextContent(\"real\")])\n```",
+  "result": {
+   "root": {
+    "type": "element",
+    "typeName": "Card",
+    "props": {
+     "children": [
+      {
+       "type": "element",
+       "typeName": "TextContent",
+       "props": {
+        "text": "real"
+       },
+       "partial": false,
+       "hasDynamicProps": false,
+       "componentId": "root.0"
+      }
+     ]
+    },
+    "partial": false,
+    "hasDynamicProps": false,
+    "componentId": "root",
+    "statementId": "root"
+   },
+   "meta": {
+    "incomplete": false,
+    "unresolved": [],
+    "orphaned": [],
+    "statementCount": 1,
+    "errors": []
+   },
+   "stateDeclarations": {},
+   "queryStatements": [],
+   "mutationStatements": []
+  }
+ },
+ "fenceUnclosed": {
+  "program": "Sure:\n```openui\nroot = Card([t])\nt = TextContent(\"still streaming\")",
+  "result": {
+   "root": {
+    "type": "element",
+    "typeName": "Card",
+    "props": {
+     "children": [
+      {
+       "type": "element",
+       "typeName": "TextContent",
+       "props": {
+        "text": "still streaming"
+       },
+       "partial": false,
+       "hasDynamicProps": false,
+       "componentId": "t",
+       "statementId": "t"
+      }
+     ]
+    },
+    "partial": false,
+    "hasDynamicProps": false,
+    "componentId": "root",
+    "statementId": "root"
+   },
+   "meta": {
+    "incomplete": false,
+    "unresolved": [],
+    "orphaned": [],
+    "statementCount": 2,
+    "errors": []
+   },
+   "stateDeclarations": {},
+   "queryStatements": [],
+   "mutationStatements": []
+  }
+ },
+ "fenceBackticksInString": {
+  "program": "The screen is 5\" wide.\n```openui\nroot = Card([t, c])\nt = TextContent(\"Use ``` to fence code\")\nc = CodeBlock(\"md\", \"```js\nx = 1\n```\")\n```\nAfter.",
+  "result": {
+   "root": {
+    "type": "element",
+    "typeName": "Card",
+    "props": {
+     "children": [
+      {
+       "type": "element",
+       "typeName": "TextContent",
+       "props": {
+        "text": "Use ``` to fence code"
+       },
+       "partial": false,
+       "hasDynamicProps": false,
+       "componentId": "t",
+       "statementId": "t"
+      },
+      {
+       "type": "element",
+       "typeName": "CodeBlock",
+       "props": {
+        "language": "md",
+        "codeString": "```js\nx = 1\n```"
+       },
+       "partial": false,
+       "hasDynamicProps": false,
+       "componentId": "c",
+       "statementId": "c"
+      }
+     ]
+    },
+    "partial": false,
+    "hasDynamicProps": false,
+    "componentId": "root",
+    "statementId": "root"
+   },
+   "meta": {
+    "incomplete": false,
+    "unresolved": [],
+    "orphaned": [],
+    "statementCount": 3,
+    "errors": []
+   },
+   "stateDeclarations": {},
+   "queryStatements": [],
+   "mutationStatements": []
+  }
+ },
+ "fenceBackticksOutside": {
+  "program": "root = Card([c])\nc = CodeBlock(\"md\", \"a\n```\nb\")\n```js\nlet y = 2\n```",
+  "result": {
+   "root": {
+    "type": "element",
+    "typeName": "Card",
+    "props": {
+     "children": [
+      {
+       "type": "element",
+       "typeName": "CodeBlock",
+       "props": {
+        "language": "md",
+        "codeString": "a\n```\nb"
+       },
+       "partial": false,
+       "hasDynamicProps": false,
+       "componentId": "c",
+       "statementId": "c"
+      }
+     ]
+    },
+    "partial": false,
+    "hasDynamicProps": false,
+    "componentId": "root",
+    "statementId": "root"
+   },
+   "meta": {
+    "incomplete": false,
+    "unresolved": [],
+    "orphaned": [],
+    "statementCount": 2,
+    "errors": []
+   },
+   "stateDeclarations": {},
+   "queryStatements": [],
+   "mutationStatements": []
+  }
+ },
+ "fenceOpenQuote": {
+  "program": "width = 5\" is the size\n```openui\nroot = Card([TextContent(\"x\")])\n```",
+  "result": {
+   "root": null,
+   "meta": {
+    "incomplete": true,
+    "unresolved": [],
+    "orphaned": [],
+    "statementCount": 1,
+    "errors": [
+     {
+      "code": "no-root",
+      "component": "Card",
+      "path": "",
+      "message": "No root statement, and no statement calls the root component Card"
+     }
+    ]
+   },
+   "stateDeclarations": {},
+   "queryStatements": [],
+   "mutationStatements": []
+  }
+ },
+ "fenceCrlf": {
+  "program": "Here:\r\n```openui\r\nroot = Card([t])\r\nt = TextContent(\"crlf\")\r\n```\r\n",
+  "result": {
+   "root": {
+    "type": "element",
+    "typeName": "Card",
+    "props": {
+     "children": [
+      {
+       "type": "element",
+       "typeName": "TextContent",
+       "props": {
+        "text": "crlf"
+       },
+       "partial": false,
+       "hasDynamicProps": false,
+       "componentId": "t",
+       "statementId": "t"
+      }
+     ]
+    },
+    "partial": false,
+    "hasDynamicProps": false,
+    "componentId": "root",
+    "statementId": "root"
+   },
+   "meta": {
+    "incomplete": false,
+    "unresolved": [],
+    "orphaned": [],
+    "statementCount": 2,
+    "errors": []
+   },
+   "stateDeclarations": {},
+   "queryStatements": [],
+   "mutationStatements": []
+  }
+ },
+ "componentIdNested": {
+  "program": "root = Card([CardHeader(\"a\"), TextContent(\"b\"), Buttons([Button(\"x\", @ToAssistant(\"go\")), Button(\"y\")])])",
+  "result": {
+   "root": {
+    "type": "element",
+    "typeName": "Card",
+    "props": {
+     "children": [
+      {
+       "type": "element",
+       "typeName": "CardHeader",
+       "props": {
+        "title": "a"
+       },
+       "partial": false,
+       "hasDynamicProps": false,
+       "componentId": "root.0"
+      },
+      {
+       "type": "element",
+       "typeName": "TextContent",
+       "props": {
+        "text": "b"
+       },
+       "partial": false,
+       "hasDynamicProps": false,
+       "componentId": "root.1"
+      },
+      {
+       "type": "element",
+       "typeName": "Buttons",
+       "props": {
+        "buttons": [
+         {
+          "type": "element",
+          "typeName": "Button",
+          "props": {
+           "label": "x",
+           "action": {
+            "k": "Comp",
+            "name": "ToAssistant",
+            "args": [
+             {
+              "k": "Str",
+              "v": "go"
+             }
+            ],
+            "mappedProps": {
+             "message": {
+              "k": "Str",
+              "v": "go"
+             }
+            }
+           }
+          },
+          "partial": false,
+          "hasDynamicProps": true,
+          "componentId": "root.3"
+         },
+         {
+          "type": "element",
+          "typeName": "Button",
+          "props": {
+           "label": "y"
+          },
+          "partial": false,
+          "hasDynamicProps": false,
+          "componentId": "root.4"
+         }
+        ]
+       },
+       "partial": false,
+       "hasDynamicProps": true,
+       "componentId": "root.2"
+      }
+     ]
+    },
+    "partial": false,
+    "hasDynamicProps": true,
+    "componentId": "root",
+    "statementId": "root"
+   },
+   "meta": {
+    "incomplete": false,
+    "unresolved": [],
+    "orphaned": [],
+    "statementCount": 1,
+    "errors": []
+   },
+   "stateDeclarations": {},
+   "queryStatements": [],
+   "mutationStatements": []
+  }
+ },
+ "componentIdRef": {
+  "program": "root = Card([h, Buttons([Button(\"z\")])])\nh = CardHeader(\"t\")",
+  "result": {
+   "root": {
+    "type": "element",
+    "typeName": "Card",
+    "props": {
+     "children": [
+      {
+       "type": "element",
+       "typeName": "CardHeader",
+       "props": {
+        "title": "t"
+       },
+       "partial": false,
+       "hasDynamicProps": false,
+       "componentId": "h",
+       "statementId": "h"
+      },
+      {
+       "type": "element",
+       "typeName": "Buttons",
+       "props": {
+        "buttons": [
+         {
+          "type": "element",
+          "typeName": "Button",
+          "props": {
+           "label": "z"
+          },
+          "partial": false,
+          "hasDynamicProps": false,
+          "componentId": "root.1"
+         }
+        ]
+       },
+       "partial": false,
+       "hasDynamicProps": false,
+       "componentId": "root.0"
+      }
+     ]
+    },
+    "partial": false,
+    "hasDynamicProps": false,
+    "componentId": "root",
+    "statementId": "root"
+   },
+   "meta": {
+    "incomplete": false,
+    "unresolved": [],
+    "orphaned": [],
+    "statementCount": 2,
+    "errors": []
+   },
+   "stateDeclarations": {},
+   "queryStatements": [],
+   "mutationStatements": []
+  }
+ },
+ "componentIdTernary": {
+  "program": "$on = true\nroot = Card([$on ? TextContent(\"on\") : TextContent(\"off\"), TextContent(\"after\")])",
+  "result": {
+   "root": {
+    "type": "element",
+    "typeName": "Card",
+    "props": {
+     "children": [
+      {
+       "k": "Ternary",
+       "cond": {
+        "k": "StateRef",
+        "n": "$on"
+       },
+       "then": {
+        "k": "Comp",
+        "name": "TextContent",
+        "args": [
+         {
+          "k": "Str",
+          "v": "on"
+         }
+        ],
+        "componentId": "root.0",
+        "mappedProps": {
+         "text": {
+          "k": "Str",
+          "v": "on"
+         }
+        }
+       },
+       "else": {
+        "k": "Comp",
+        "name": "TextContent",
+        "args": [
+         {
+          "k": "Str",
+          "v": "off"
+         }
+        ],
+        "componentId": "root.1",
+        "mappedProps": {
+         "text": {
+          "k": "Str",
+          "v": "off"
+         }
+        }
+       }
+      },
+      {
+       "type": "element",
+       "typeName": "TextContent",
+       "props": {
+        "text": "after"
+       },
+       "partial": false,
+       "hasDynamicProps": false,
+       "componentId": "root.2"
+      }
+     ]
+    },
+    "partial": false,
+    "hasDynamicProps": true,
+    "componentId": "root",
+    "statementId": "root"
+   },
+   "meta": {
+    "incomplete": false,
+    "unresolved": [],
+    "orphaned": [],
+    "statementCount": 2,
+    "errors": []
+   },
+   "stateDeclarations": {
+    "$on": true
+   },
+   "queryStatements": [],
+   "mutationStatements": []
+  }
+ },
+ "componentIdEach": {
+  "program": "$rows = [{name: \"a\"}, {name: \"b\"}]\nroot = Card([ListBlock(@Each($rows, \"r\", ListItem(r.name, \"sub\")))])",
+  "result": {
+   "root": {
+    "type": "element",
+    "typeName": "Card",
+    "props": {
+     "children": [
+      {
+       "type": "element",
+       "typeName": "ListBlock",
+       "props": {
+        "items": {
+         "k": "Comp",
+         "name": "Each",
+         "args": [
+          {
+           "k": "StateRef",
+           "n": "$rows"
+          },
+          {
+           "k": "Str",
+           "v": "r"
+          },
+          {
+           "k": "Comp",
+           "name": "ListItem",
+           "args": [
+            {
+             "k": "Member",
+             "obj": {
+              "k": "Ref",
+              "n": "r"
+             },
+             "field": "name"
+            },
+            {
+             "k": "Str",
+             "v": "sub"
+            }
+           ],
+           "componentId": "root.1",
+           "mappedProps": {
+            "title": {
+             "k": "Member",
+             "obj": {
+              "k": "Ref",
+              "n": "r"
+             },
+             "field": "name"
+            },
+            "subtitle": {
+             "k": "Str",
+             "v": "sub"
+            }
+           }
+          }
+         ]
+        }
+       },
+       "partial": false,
+       "hasDynamicProps": true,
+       "componentId": "root.0"
+      }
+     ]
+    },
+    "partial": false,
+    "hasDynamicProps": true,
+    "componentId": "root",
+    "statementId": "root"
+   },
+   "meta": {
+    "incomplete": false,
+    "unresolved": [],
+    "orphaned": [],
+    "statementCount": 2,
+    "errors": []
+   },
+   "stateDeclarations": {
+    "$rows": [
+     {
+      "name": "a"
+     },
+     {
+      "name": "b"
+     }
+    ]
+   },
+   "queryStatements": [],
+   "mutationStatements": []
+  }
+ },
+ "componentIdState": {
+  "program": "$panel = TextContent(\"from state\")\n$parts = [CardHeader(\"h\"), 1]\n$open = true\nroot = Card([$open ? TextContent(\"open\") : TextContent(\"closed\"), Buttons([Button(\"Toggle\", @Set($open, !$open))])])",
+  "result": {
+   "root": {
+    "type": "element",
+    "typeName": "Card",
+    "props": {
+     "children": [
+      {
+       "k": "Ternary",
+       "cond": {
+        "k": "StateRef",
+        "n": "$open"
+       },
+       "then": {
+        "k": "Comp",
+        "name": "TextContent",
+        "args": [
+         {
+          "k": "Str",
+          "v": "open"
+         }
+        ],
+        "componentId": "root.0",
+        "mappedProps": {
+         "text": {
+          "k": "Str",
+          "v": "open"
+         }
+        }
+       },
+       "else": {
+        "k": "Comp",
+        "name": "TextContent",
+        "args": [
+         {
+          "k": "Str",
+          "v": "closed"
+         }
+        ],
+        "componentId": "root.1",
+        "mappedProps": {
+         "text": {
+          "k": "Str",
+          "v": "closed"
+         }
+        }
+       }
+      },
+      {
+       "type": "element",
+       "typeName": "Buttons",
+       "props": {
+        "buttons": [
+         {
+          "type": "element",
+          "typeName": "Button",
+          "props": {
+           "label": "Toggle",
+           "action": {
+            "k": "Comp",
+            "name": "Set",
+            "args": [
+             {
+              "k": "StateRef",
+              "n": "$open"
+             },
+             {
+              "k": "UnaryOp",
+              "op": "!",
+              "operand": {
+               "k": "StateRef",
+               "n": "$open"
+              }
+             }
+            ]
+           }
+          },
+          "partial": false,
+          "hasDynamicProps": true,
+          "componentId": "root.3"
+         }
+        ]
+       },
+       "partial": false,
+       "hasDynamicProps": true,
+       "componentId": "root.2"
+      }
+     ]
+    },
+    "partial": false,
+    "hasDynamicProps": true,
+    "componentId": "root",
+    "statementId": "root"
+   },
+   "meta": {
+    "incomplete": false,
+    "unresolved": [],
+    "orphaned": [],
+    "statementCount": 4,
+    "errors": []
+   },
+   "stateDeclarations": {
+    "$panel": {
+     "type": "element",
+     "typeName": "TextContent",
+     "props": {
+      "text": "from state"
+     },
+     "partial": false,
+     "hasDynamicProps": false,
+     "componentId": "$panel"
+    },
+    "$parts": [
+     {
+      "type": "element",
+      "typeName": "CardHeader",
+      "props": {
+       "title": "h"
+      },
+      "partial": false,
+      "hasDynamicProps": false,
+      "componentId": "$parts.0"
+     },
+     1
+    ],
+    "$open": true
+   },
+   "queryStatements": [],
+   "mutationStatements": []
+  }
+ },
+ "aliases": {
+  "program": "a = CardHeader(\"shared\")\nb = a\nroot = Card([a, b, c])\nc = b",
+  "result": {
+   "root": {
+    "type": "element",
+    "typeName": "Card",
+    "props": {
+     "children": [
+      {
+       "type": "element",
+       "typeName": "CardHeader",
+       "props": {
+        "title": "shared"
+       },
+       "partial": false,
+       "hasDynamicProps": false,
+       "componentId": "a",
+       "statementId": "a"
+      },
+      {
+       "type": "element",
+       "typeName": "CardHeader",
+       "props": {
+        "title": "shared"
+       },
+       "partial": false,
+       "hasDynamicProps": false,
+       "componentId": "a",
+       "statementId": "b"
+      },
+      {
+       "type": "element",
+       "typeName": "CardHeader",
+       "props": {
+        "title": "shared"
+       },
+       "partial": false,
+       "hasDynamicProps": false,
+       "componentId": "a",
+       "statementId": "c"
+      }
+     ]
+    },
+    "partial": false,
+    "hasDynamicProps": false,
+    "componentId": "root",
+    "statementId": "root"
+   },
+   "meta": {
+    "incomplete": false,
+    "unresolved": [],
+    "orphaned": [],
+    "statementCount": 4,
+    "errors": []
+   },
+   "stateDeclarations": {},
+   "queryStatements": [],
+   "mutationStatements": []
+  }
+ },
+ "rootAlias": {
+  "program": "root = main\nmain = Card([TextContent(\"via alias\")])",
+  "result": {
+   "root": {
+    "type": "element",
+    "typeName": "Card",
+    "props": {
+     "children": [
+      {
+       "type": "element",
+       "typeName": "TextContent",
+       "props": {
+        "text": "via alias"
+       },
+       "partial": false,
+       "hasDynamicProps": false,
+       "componentId": "main.0"
+      }
+     ]
+    },
+    "partial": false,
+    "hasDynamicProps": false,
+    "componentId": "main",
+    "statementId": "root"
+   },
+   "meta": {
+    "incomplete": false,
+    "unresolved": [],
+    "orphaned": [],
+    "statementCount": 2,
+    "errors": []
+   },
+   "stateDeclarations": {},
+   "queryStatements": [],
+   "mutationStatements": []
+  }
+ },
+ "sharedRefs": {
+  "program": "bad = TextContent(42)\nroot = Card([bad, bad, wrap, TextContent(\"ok\")])\nwrap = Buttons([Button(5), Button(5)])",
+  "result": {
+   "root": {
+    "type": "element",
+    "typeName": "Card",
+    "props": {
+     "children": [
+      {
+       "type": "element",
+       "typeName": "Buttons",
+       "props": {
+        "buttons": []
+       },
+       "partial": false,
+       "hasDynamicProps": false,
+       "componentId": "wrap",
+       "statementId": "wrap"
+      },
+      {
+       "type": "element",
+       "typeName": "TextContent",
+       "props": {
+        "text": "ok"
+       },
+       "partial": false,
+       "hasDynamicProps": false,
+       "componentId": "root.0"
+      }
+     ]
+    },
+    "partial": false,
+    "hasDynamicProps": false,
+    "componentId": "root",
+    "statementId": "root"
+   },
+   "meta": {
+    "incomplete": false,
+    "unresolved": [],
+    "orphaned": [],
+    "statementCount": 3,
+    "errors": [
+     {
+      "code": "type-mismatch",
+      "component": "TextContent",
+      "path": "/text",
+      "message": "field \"/text\" expects string but got number",
+      "statementId": "bad"
+     },
+     {
+      "code": "type-mismatch",
+      "component": "Button",
+      "path": "/label",
+      "message": "field \"/label\" expects string but got number",
+      "statementId": "wrap"
+     },
+     {
+      "code": "type-mismatch",
+      "component": "Button",
+      "path": "/label",
+      "message": "field \"/label\" expects string but got number",
+      "statementId": "wrap"
+     }
+    ]
+   },
+   "stateDeclarations": {},
+   "queryStatements": [],
+   "mutationStatements": []
+  }
+ },
+ "stateDefaults": {
+  "program": "$base = 10\n$double = $base * 2\n$label = \"n=\" + @Round($double / 3, 1)\n$count = @Count([1, 2, 3])\n$fromFn = @Ago(5)\n$fromQuery = sessions.rows\n$obj = {total: $base + 1, list: [$base, @Abs(-2)], neg: -$base}\n$early = $late + 1\n$late = 5\n$missing = $base.nope\nsessions = Query(\"app_list_sessions\", {}, {rows: []})\nroot = Card([TextContent($label)])",
+  "result": {
+   "root": {
+    "type": "element",
+    "typeName": "Card",
+    "props": {
+     "children": [
+      {
+       "type": "element",
+       "typeName": "TextContent",
+       "props": {
+        "text": {
+         "k": "StateRef",
+         "n": "$label"
+        }
+       },
+       "partial": false,
+       "hasDynamicProps": true,
+       "componentId": "root.0"
+      }
+     ]
+    },
+    "partial": false,
+    "hasDynamicProps": true,
+    "componentId": "root",
+    "statementId": "root"
+   },
+   "meta": {
+    "incomplete": false,
+    "unresolved": [],
+    "orphaned": [],
+    "statementCount": 12,
+    "errors": []
+   },
+   "stateDeclarations": {
+    "$base": 10,
+    "$double": 20,
+    "$label": "n=6.7",
+    "$count": 3,
+    "$fromFn": null,
+    "$fromQuery": null,
+    "$obj": {
+     "total": 11,
+     "list": [
+      10,
+      2
+     ],
+     "neg": -10
+    },
+    "$early": 1,
+    "$late": 5
+   },
+   "queryStatements": [
+    {
+     "statementId": "sessions",
+     "toolAST": {
+      "k": "Str",
+      "v": "app_list_sessions"
+     },
+     "argsAST": {
+      "k": "Obj",
+      "entries": []
+     },
+     "defaultsAST": {
+      "k": "Obj",
+      "entries": [
+       [
+        "rows",
+        {
+         "k": "Arr",
+         "els": []
+        }
+       ]
+      ]
+     },
+     "refreshAST": null,
+     "complete": true
+    }
+   ],
+   "mutationStatements": []
+  }
+ },
+ "queryWaitFor": {
+  "program": "sessions = Query(\"app_list_sessions\", {limit: 5}, {rows: []})\ndetail = Query(\"app_get_session\", {id: sessions.rows[0].id}, null)\ncfg = Query(\"app_get_settings\", {})\ndyn = Query(cfg.tool, {q: detail.title}, {rows: []})\nroot = Card([TextContent(\"x\")])",
+  "result": {
+   "root": {
+    "type": "element",
+    "typeName": "Card",
+    "props": {
+     "children": [
+      {
+       "type": "element",
+       "typeName": "TextContent",
+       "props": {
+        "text": "x"
+       },
+       "partial": false,
+       "hasDynamicProps": false,
+       "componentId": "root.0"
+      }
+     ]
+    },
+    "partial": false,
+    "hasDynamicProps": false,
+    "componentId": "root",
+    "statementId": "root"
+   },
+   "meta": {
+    "incomplete": false,
+    "unresolved": [],
+    "orphaned": [],
+    "statementCount": 5,
+    "errors": []
+   },
+   "stateDeclarations": {},
+   "queryStatements": [
+    {
+     "statementId": "sessions",
+     "toolAST": {
+      "k": "Str",
+      "v": "app_list_sessions"
+     },
+     "argsAST": {
+      "k": "Obj",
+      "entries": [
+       [
+        "limit",
+        {
+         "k": "Num",
+         "v": 5
+        }
+       ]
+      ]
+     },
+     "defaultsAST": {
+      "k": "Obj",
+      "entries": [
+       [
+        "rows",
+        {
+         "k": "Arr",
+         "els": []
+        }
+       ]
+      ]
+     },
+     "refreshAST": null,
+     "complete": true
+    },
+    {
+     "statementId": "detail",
+     "toolAST": {
+      "k": "Str",
+      "v": "app_get_session"
+     },
+     "argsAST": {
+      "k": "Obj",
+      "entries": [
+       [
+        "id",
+        {
+         "k": "Member",
+         "obj": {
+          "k": "Index",
+          "obj": {
+           "k": "Member",
+           "obj": {
+            "k": "RuntimeRef",
+            "n": "sessions",
+            "refType": "query"
+           },
+           "field": "rows"
+          },
+          "index": {
+           "k": "Num",
+           "v": 0
+          }
+         },
+         "field": "id"
+        }
+       ]
+      ]
+     },
+     "defaultsAST": {
+      "k": "Null"
+     },
+     "refreshAST": null,
+     "waitFor": [
+      "sessions"
+     ],
+     "complete": true
+    },
+    {
+     "statementId": "cfg",
+     "toolAST": {
+      "k": "Str",
+      "v": "app_get_settings"
+     },
+     "argsAST": {
+      "k": "Obj",
+      "entries": []
+     },
+     "defaultsAST": null,
+     "refreshAST": null,
+     "complete": true
+    },
+    {
+     "statementId": "dyn",
+     "toolAST": {
+      "k": "Member",
+      "obj": {
+       "k": "RuntimeRef",
+       "n": "cfg",
+       "refType": "query"
+      },
+      "field": "tool"
+     },
+     "argsAST": {
+      "k": "Obj",
+      "entries": [
+       [
+        "q",
+        {
+         "k": "Member",
+         "obj": {
+          "k": "RuntimeRef",
+          "n": "detail",
+          "refType": "query"
+         },
+         "field": "title"
+        }
+       ]
+      ]
+     },
+     "defaultsAST": {
+      "k": "Obj",
+      "entries": [
+       [
+        "rows",
+        {
+         "k": "Arr",
+         "els": []
+        }
+       ]
+      ]
+     },
+     "refreshAST": null,
+     "waitFor": [
+      "cfg",
+      "detail"
+     ],
+     "complete": true
+    }
+   ],
+   "mutationStatements": []
+  }
+ },
+ "queryAliasDeps": {
+  "program": "$q = \"x\"\nfilter = {q: $q, limit: $limit}\ntool = \"app_list_sessions\"\nsessions = Query(tool, filter, {rows: []}, refresh)\nrefresh = 60\nroot = Card([Table([Col(\"Title\", sessions.rows.title)])])",
+  "result": {
+   "root": {
+    "type": "element",
+    "typeName": "Card",
+    "props": {
+     "children": [
+      {
+       "type": "element",
+       "typeName": "Table",
+       "props": {
+        "columns": [
+         {
+          "type": "element",
+          "typeName": "Col",
+          "props": {
+           "label": "Title",
+           "data": {
+            "k": "Member",
+            "obj": {
+             "k": "Member",
+             "obj": {
+              "k": "RuntimeRef",
+              "n": "sessions",
+              "refType": "query"
+             },
+             "field": "rows"
+            },
+            "field": "title"
+           }
+          },
+          "partial": false,
+          "hasDynamicProps": true,
+          "componentId": "root.1"
+         }
+        ]
+       },
+       "partial": false,
+       "hasDynamicProps": true,
+       "componentId": "root.0"
+      }
+     ]
+    },
+    "partial": false,
+    "hasDynamicProps": true,
+    "componentId": "root",
+    "statementId": "root"
+   },
+   "meta": {
+    "incomplete": false,
+    "unresolved": [],
+    "orphaned": [],
+    "statementCount": 6,
+    "errors": []
+   },
+   "stateDeclarations": {
+    "$q": "x",
+    "$limit": null
+   },
+   "queryStatements": [
+    {
+     "statementId": "sessions",
+     "toolAST": {
+      "k": "Str",
+      "v": "app_list_sessions"
+     },
+     "argsAST": {
+      "k": "Obj",
+      "entries": [
+       [
+        "q",
+        {
+         "k": "StateRef",
+         "n": "$q"
+        }
+       ],
+       [
+        "limit",
+        {
+         "k": "StateRef",
+         "n": "$limit"
+        }
+       ]
+      ]
+     },
+     "defaultsAST": {
+      "k": "Obj",
+      "entries": [
+       [
+        "rows",
+        {
+         "k": "Arr",
+         "els": []
+        }
+       ]
+      ]
+     },
+     "refreshAST": {
+      "k": "Num",
+      "v": 60
+     },
+     "deps": [
+      "$q",
+      "$limit"
+     ],
+     "complete": true
+    }
+   ],
+   "mutationStatements": []
+  }
+ },
+ "queryCycle": {
+  "program": "a = Query(\"app_list_sessions\", {x: b.rows}, {rows: []})\nb = Query(\"app_list_sessions\", {y: a.rows}, {rows: []})\nc = Query(\"app_list_sessions\", {z: c.rows})\nd = Query(\"app_list_sessions\", {w: a.rows})\nroot = Card([TextContent(\"x\")])",
+  "result": {
+   "root": {
+    "type": "element",
+    "typeName": "Card",
+    "props": {
+     "children": [
+      {
+       "type": "element",
+       "typeName": "TextContent",
+       "props": {
+        "text": "x"
+       },
+       "partial": false,
+       "hasDynamicProps": false,
+       "componentId": "root.0"
+      }
+     ]
+    },
+    "partial": false,
+    "hasDynamicProps": false,
+    "componentId": "root",
+    "statementId": "root"
+   },
+   "meta": {
+    "incomplete": false,
+    "unresolved": [],
+    "orphaned": [],
+    "statementCount": 5,
+    "errors": [
+     {
+      "code": "query-cycle",
+      "component": "Query",
+      "path": "",
+      "message": "Queries a, b read each other's results, so none of them can run first. They do not run",
+      "statementId": "a"
+     },
+     {
+      "code": "query-cycle",
+      "component": "Query",
+      "path": "",
+      "message": "Queries c read each other's results, so none of them can run first. They do not run",
+      "statementId": "c"
+     }
+    ]
+   },
+   "stateDeclarations": {},
+   "queryStatements": [
+    {
+     "statementId": "a",
+     "toolAST": {
+      "k": "Str",
+      "v": "app_list_sessions"
+     },
+     "argsAST": {
+      "k": "Obj",
+      "entries": [
+       [
+        "x",
+        {
+         "k": "Member",
+         "obj": {
+          "k": "RuntimeRef",
+          "n": "b",
+          "refType": "query"
+         },
+         "field": "rows"
+        }
+       ]
+      ]
+     },
+     "defaultsAST": {
+      "k": "Obj",
+      "entries": [
+       [
+        "rows",
+        {
+         "k": "Arr",
+         "els": []
+        }
+       ]
+      ]
+     },
+     "refreshAST": null,
+     "waitFor": [
+      "b"
+     ],
+     "complete": true
+    },
+    {
+     "statementId": "b",
+     "toolAST": {
+      "k": "Str",
+      "v": "app_list_sessions"
+     },
+     "argsAST": {
+      "k": "Obj",
+      "entries": [
+       [
+        "y",
+        {
+         "k": "Member",
+         "obj": {
+          "k": "RuntimeRef",
+          "n": "a",
+          "refType": "query"
+         },
+         "field": "rows"
+        }
+       ]
+      ]
+     },
+     "defaultsAST": {
+      "k": "Obj",
+      "entries": [
+       [
+        "rows",
+        {
+         "k": "Arr",
+         "els": []
+        }
+       ]
+      ]
+     },
+     "refreshAST": null,
+     "waitFor": [
+      "a"
+     ],
+     "complete": true
+    },
+    {
+     "statementId": "c",
+     "toolAST": {
+      "k": "Str",
+      "v": "app_list_sessions"
+     },
+     "argsAST": {
+      "k": "Obj",
+      "entries": [
+       [
+        "z",
+        {
+         "k": "Member",
+         "obj": {
+          "k": "RuntimeRef",
+          "n": "c",
+          "refType": "query"
+         },
+         "field": "rows"
+        }
+       ]
+      ]
+     },
+     "defaultsAST": null,
+     "refreshAST": null,
+     "waitFor": [
+      "c"
+     ],
+     "complete": true
+    },
+    {
+     "statementId": "d",
+     "toolAST": {
+      "k": "Str",
+      "v": "app_list_sessions"
+     },
+     "argsAST": {
+      "k": "Obj",
+      "entries": [
+       [
+        "w",
+        {
+         "k": "Member",
+         "obj": {
+          "k": "RuntimeRef",
+          "n": "a",
+          "refType": "query"
+         },
+         "field": "rows"
+        }
+       ]
+      ]
+     },
+     "defaultsAST": null,
+     "refreshAST": null,
+     "waitFor": [
+      "a"
+     ],
+     "complete": true
+    }
+   ],
+   "mutationStatements": []
+  }
+ },
+ "queryInvalidCall": {
+  "program": "sessions = Query(\"app_list_sessions\", {since: @DateTime(), label: @Bytes(1024)}, {rows: []})\nstop = Mutation(\"app_stop_vm\", {key: @Nope(1), at: @DateTime(null), ok: @Ago(5)})\nroot = Card([TextContent(\"x\")])",
+  "result": {
+   "root": {
+    "type": "element",
+    "typeName": "Card",
+    "props": {
+     "children": [
+      {
+       "type": "element",
+       "typeName": "TextContent",
+       "props": {
+        "text": "x"
+       },
+       "partial": false,
+       "hasDynamicProps": false,
+       "componentId": "root.0"
+      }
+     ]
+    },
+    "partial": false,
+    "hasDynamicProps": false,
+    "componentId": "root",
+    "statementId": "root"
+   },
+   "meta": {
+    "incomplete": false,
+    "unresolved": [],
+    "orphaned": [],
+    "statementCount": 3,
+    "errors": [
+     {
+      "code": "missing-required",
+      "component": "DateTime",
+      "path": "/time",
+      "message": "missing required field \"/time\" — signature: DateTime(time*)",
+      "statementId": "sessions"
+     },
+     {
+      "code": "unknown-function",
+      "component": "Nope",
+      "path": "",
+      "message": "Unknown function \"@Nope\": not a built-in or action step. The call evaluates to null",
+      "statementId": "stop"
+     },
+     {
+      "code": "null-required",
+      "component": "DateTime",
+      "path": "/time",
+      "message": "required field \"/time\" cannot be null — signature: DateTime(time*)",
+      "statementId": "stop"
+     }
+    ]
+   },
+   "stateDeclarations": {},
+   "queryStatements": [
+    {
+     "statementId": "sessions",
+     "toolAST": {
+      "k": "Str",
+      "v": "app_list_sessions"
+     },
+     "argsAST": {
+      "k": "Obj",
+      "entries": [
+       [
+        "since",
+        {
+         "k": "Null"
+        }
+       ],
+       [
+        "label",
+        {
+         "k": "Comp",
+         "name": "Bytes",
+         "args": [
+          {
+           "k": "Num",
+           "v": 1024
+          }
+         ],
+         "fn": true,
+         "mappedProps": {
+          "bytes": {
+           "k": "Num",
+           "v": 1024
+          }
+         }
+        }
+       ]
+      ]
+     },
+     "defaultsAST": {
+      "k": "Obj",
+      "entries": [
+       [
+        "rows",
+        {
+         "k": "Arr",
+         "els": []
+        }
+       ]
+      ]
+     },
+     "refreshAST": null,
+     "complete": true
+    }
+   ],
+   "mutationStatements": [
+    {
+     "statementId": "stop",
+     "toolAST": {
+      "k": "Str",
+      "v": "app_stop_vm"
+     },
+     "argsAST": {
+      "k": "Obj",
+      "entries": [
+       [
+        "key",
+        {
+         "k": "Null"
+        }
+       ],
+       [
+        "at",
+        {
+         "k": "Null"
+        }
+       ],
+       [
+        "ok",
+        {
+         "k": "Comp",
+         "name": "Ago",
+         "args": [
+          {
+           "k": "Num",
+           "v": 5
+          }
+         ],
+         "fn": true,
+         "mappedProps": {
+          "time": {
+           "k": "Num",
+           "v": 5
+          }
+         }
+        }
+       ]
+      ]
+     }
+    }
+   ]
+  }
+ },
+ "roundList": {
+  "program": "xs = [1.25, [2.555, \"3.5\"], null]\nroot = Card([TextContent(\"\" + @Round(xs, 1) + \"|\" + @Abs([-1, -2]) + \"|\" + @Floor([1.5, -1.5]) + \"|\" + @Ceil([1.2]) + \"|\" + @Round(0.49999999999999994) + \"|\" + @Round(-2.5)), Table([Col(\"n\", @Round([1.234, 5.678], 1))])])",
+  "result": {
+   "root": {
+    "type": "element",
+    "typeName": "Card",
+    "props": {
+     "children": [
+      {
+       "type": "element",
+       "typeName": "TextContent",
+       "props": {
+        "text": {
+         "k": "BinOp",
+         "op": "+",
+         "left": {
+          "k": "BinOp",
+          "op": "+",
+          "left": {
+           "k": "BinOp",
+           "op": "+",
+           "left": {
+            "k": "BinOp",
+            "op": "+",
+            "left": {
+             "k": "BinOp",
+             "op": "+",
+             "left": {
+              "k": "BinOp",
+              "op": "+",
+              "left": {
+               "k": "BinOp",
+               "op": "+",
+               "left": {
+                "k": "BinOp",
+                "op": "+",
+                "left": {
+                 "k": "BinOp",
+                 "op": "+",
+                 "left": {
+                  "k": "BinOp",
+                  "op": "+",
+                  "left": {
+                   "k": "BinOp",
+                   "op": "+",
+                   "left": {
+                    "k": "Str",
+                    "v": ""
+                   },
+                   "right": {
+                    "k": "Comp",
+                    "name": "Round",
+                    "args": [
+                     {
+                      "k": "Arr",
+                      "els": [
+                       {
+                        "k": "Num",
+                        "v": 1.25
+                       },
+                       {
+                        "k": "Arr",
+                        "els": [
+                         {
+                          "k": "Num",
+                          "v": 2.555
+                         },
+                         {
+                          "k": "Str",
+                          "v": "3.5"
+                         }
+                        ]
+                       },
+                       {
+                        "k": "Null"
+                       }
+                      ]
+                     },
+                     {
+                      "k": "Num",
+                      "v": 1
+                     }
+                    ],
+                    "mappedProps": {
+                     "number": {
+                      "k": "Arr",
+                      "els": [
+                       {
+                        "k": "Num",
+                        "v": 1.25
+                       },
+                       {
+                        "k": "Arr",
+                        "els": [
+                         {
+                          "k": "Num",
+                          "v": 2.555
+                         },
+                         {
+                          "k": "Str",
+                          "v": "3.5"
+                         }
+                        ]
+                       },
+                       {
+                        "k": "Null"
+                       }
+                      ]
+                     },
+                     "decimals": {
+                      "k": "Num",
+                      "v": 1
+                     }
+                    }
+                   }
+                  },
+                  "right": {
+                   "k": "Str",
+                   "v": "|"
+                  }
+                 },
+                 "right": {
+                  "k": "Comp",
+                  "name": "Abs",
+                  "args": [
+                   {
+                    "k": "Arr",
+                    "els": [
+                     {
+                      "k": "Num",
+                      "v": -1
+                     },
+                     {
+                      "k": "Num",
+                      "v": -2
+                     }
+                    ]
+                   }
+                  ],
+                  "mappedProps": {
+                   "number": {
+                    "k": "Arr",
+                    "els": [
+                     {
+                      "k": "Num",
+                      "v": -1
+                     },
+                     {
+                      "k": "Num",
+                      "v": -2
+                     }
+                    ]
+                   }
+                  }
+                 }
+                },
+                "right": {
+                 "k": "Str",
+                 "v": "|"
+                }
+               },
+               "right": {
+                "k": "Comp",
+                "name": "Floor",
+                "args": [
+                 {
+                  "k": "Arr",
+                  "els": [
+                   {
+                    "k": "Num",
+                    "v": 1.5
+                   },
+                   {
+                    "k": "Num",
+                    "v": -1.5
+                   }
+                  ]
+                 }
+                ],
+                "mappedProps": {
+                 "number": {
+                  "k": "Arr",
+                  "els": [
+                   {
+                    "k": "Num",
+                    "v": 1.5
+                   },
+                   {
+                    "k": "Num",
+                    "v": -1.5
+                   }
+                  ]
+                 }
+                }
+               }
+              },
+              "right": {
+               "k": "Str",
+               "v": "|"
+              }
+             },
+             "right": {
+              "k": "Comp",
+              "name": "Ceil",
+              "args": [
+               {
+                "k": "Arr",
+                "els": [
+                 {
+                  "k": "Num",
+                  "v": 1.2
+                 }
+                ]
+               }
+              ],
+              "mappedProps": {
+               "number": {
+                "k": "Arr",
+                "els": [
+                 {
+                  "k": "Num",
+                  "v": 1.2
+                 }
+                ]
+               }
+              }
+             }
+            },
+            "right": {
+             "k": "Str",
+             "v": "|"
+            }
+           },
+           "right": {
+            "k": "Comp",
+            "name": "Round",
+            "args": [
+             {
+              "k": "Num",
+              "v": 0.49999999999999994
+             }
+            ],
+            "mappedProps": {
+             "number": {
+              "k": "Num",
+              "v": 0.49999999999999994
+             }
+            }
+           }
+          },
+          "right": {
+           "k": "Str",
+           "v": "|"
+          }
+         },
+         "right": {
+          "k": "Comp",
+          "name": "Round",
+          "args": [
+           {
+            "k": "Num",
+            "v": -2.5
+           }
+          ],
+          "mappedProps": {
+           "number": {
+            "k": "Num",
+            "v": -2.5
+           }
+          }
+         }
+        }
+       },
+       "partial": false,
+       "hasDynamicProps": true,
+       "componentId": "root.0"
+      },
+      {
+       "type": "element",
+       "typeName": "Table",
+       "props": {
+        "columns": [
+         {
+          "type": "element",
+          "typeName": "Col",
+          "props": {
+           "label": "n",
+           "data": {
+            "k": "Comp",
+            "name": "Round",
+            "args": [
+             {
+              "k": "Arr",
+              "els": [
+               {
+                "k": "Num",
+                "v": 1.234
+               },
+               {
+                "k": "Num",
+                "v": 5.678
+               }
+              ]
+             },
+             {
+              "k": "Num",
+              "v": 1
+             }
+            ],
+            "mappedProps": {
+             "number": {
+              "k": "Arr",
+              "els": [
+               {
+                "k": "Num",
+                "v": 1.234
+               },
+               {
+                "k": "Num",
+                "v": 5.678
+               }
+              ]
+             },
+             "decimals": {
+              "k": "Num",
+              "v": 1
+             }
+            }
+           }
+          },
+          "partial": false,
+          "hasDynamicProps": true,
+          "componentId": "root.2"
+         }
+        ]
+       },
+       "partial": false,
+       "hasDynamicProps": true,
+       "componentId": "root.1"
+      }
+     ]
+    },
+    "partial": false,
+    "hasDynamicProps": true,
+    "componentId": "root",
+    "statementId": "root"
+   },
+   "meta": {
+    "incomplete": false,
+    "unresolved": [],
+    "orphaned": [],
+    "statementCount": 2,
+    "errors": []
+   },
+   "stateDeclarations": {},
+   "queryStatements": [],
+   "mutationStatements": []
+  }
+ },
+ "reactiveRootExpression": {
+  "program": "$name = \"Ada\"\n$show = true\nroot = $show ? Card([Form(\"f\", Buttons([Button(\"Go\")]), [FormControl(\"Name\", Input(\"name\", \"Your name\", \"text\", null, $name))])]) : Card([TextContent(\"hidden\")])",
+  "result": {
+   "root": null,
+   "rootExpression": {
+    "k": "Ternary",
+    "cond": {
+     "k": "StateRef",
+     "n": "$show"
+    },
+    "then": {
+     "k": "Comp",
+     "name": "Card",
+     "args": [
+      {
+       "k": "Arr",
+       "els": [
+        {
+         "k": "Comp",
+         "name": "Form",
+         "args": [
+          {
+           "k": "Str",
+           "v": "f"
+          },
+          {
+           "k": "Comp",
+           "name": "Buttons",
+           "args": [
+            {
+             "k": "Arr",
+             "els": [
+              {
+               "k": "Comp",
+               "name": "Button",
+               "args": [
+                {
+                 "k": "Str",
+                 "v": "Go"
+                }
+               ],
+               "componentId": "root.3",
+               "mappedProps": {
+                "label": {
+                 "k": "Str",
+                 "v": "Go"
+                }
+               }
+              }
+             ]
+            }
+           ],
+           "componentId": "root.2",
+           "mappedProps": {
+            "buttons": {
+             "k": "Arr",
+             "els": [
+              {
+               "k": "Comp",
+               "name": "Button",
+               "args": [
+                {
+                 "k": "Str",
+                 "v": "Go"
+                }
+               ],
+               "componentId": "root.3",
+               "mappedProps": {
+                "label": {
+                 "k": "Str",
+                 "v": "Go"
+                }
+               }
+              }
+             ]
+            }
+           }
+          },
+          {
+           "k": "Arr",
+           "els": [
+            {
+             "k": "Comp",
+             "name": "FormControl",
+             "args": [
+              {
+               "k": "Str",
+               "v": "Name"
+              },
+              {
+               "k": "Comp",
+               "name": "Input",
+               "args": [
+                {
+                 "k": "Str",
+                 "v": "name"
+                },
+                {
+                 "k": "Str",
+                 "v": "Your name"
+                },
+                {
+                 "k": "Str",
+                 "v": "text"
+                },
+                {
+                 "k": "Null"
+                },
+                {
+                 "k": "StateRef",
+                 "n": "$name"
+                }
+               ],
+               "componentId": "root.5",
+               "mappedProps": {
+                "name": {
+                 "k": "Str",
+                 "v": "name"
+                },
+                "placeholder": {
+                 "k": "Str",
+                 "v": "Your name"
+                },
+                "type": {
+                 "k": "Str",
+                 "v": "text"
+                },
+                "rules": {
+                 "k": "Null"
+                },
+                "value": {
+                 "k": "StateRef",
+                 "n": "$name"
+                }
+               }
+              }
+             ],
+             "componentId": "root.4",
+             "mappedProps": {
+              "label": {
+               "k": "Str",
+               "v": "Name"
+              },
+              "input": {
+               "k": "Comp",
+               "name": "Input",
+               "args": [
+                {
+                 "k": "Str",
+                 "v": "name"
+                },
+                {
+                 "k": "Str",
+                 "v": "Your name"
+                },
+                {
+                 "k": "Str",
+                 "v": "text"
+                },
+                {
+                 "k": "Null"
+                },
+                {
+                 "k": "StateRef",
+                 "n": "$name"
+                }
+               ],
+               "componentId": "root.5",
+               "mappedProps": {
+                "name": {
+                 "k": "Str",
+                 "v": "name"
+                },
+                "placeholder": {
+                 "k": "Str",
+                 "v": "Your name"
+                },
+                "type": {
+                 "k": "Str",
+                 "v": "text"
+                },
+                "rules": {
+                 "k": "Null"
+                },
+                "value": {
+                 "k": "StateRef",
+                 "n": "$name"
+                }
+               }
+              }
+             }
+            }
+           ]
+          }
+         ],
+         "componentId": "root.1",
+         "mappedProps": {
+          "name": {
+           "k": "Str",
+           "v": "f"
+          },
+          "buttons": {
+           "k": "Comp",
+           "name": "Buttons",
+           "args": [
+            {
+             "k": "Arr",
+             "els": [
+              {
+               "k": "Comp",
+               "name": "Button",
+               "args": [
+                {
+                 "k": "Str",
+                 "v": "Go"
+                }
+               ],
+               "componentId": "root.3",
+               "mappedProps": {
+                "label": {
+                 "k": "Str",
+                 "v": "Go"
+                }
+               }
+              }
+             ]
+            }
+           ],
+           "componentId": "root.2",
+           "mappedProps": {
+            "buttons": {
+             "k": "Arr",
+             "els": [
+              {
+               "k": "Comp",
+               "name": "Button",
+               "args": [
+                {
+                 "k": "Str",
+                 "v": "Go"
+                }
+               ],
+               "componentId": "root.3",
+               "mappedProps": {
+                "label": {
+                 "k": "Str",
+                 "v": "Go"
+                }
+               }
+              }
+             ]
+            }
+           }
+          },
+          "fields": {
+           "k": "Arr",
+           "els": [
+            {
+             "k": "Comp",
+             "name": "FormControl",
+             "args": [
+              {
+               "k": "Str",
+               "v": "Name"
+              },
+              {
+               "k": "Comp",
+               "name": "Input",
+               "args": [
+                {
+                 "k": "Str",
+                 "v": "name"
+                },
+                {
+                 "k": "Str",
+                 "v": "Your name"
+                },
+                {
+                 "k": "Str",
+                 "v": "text"
+                },
+                {
+                 "k": "Null"
+                },
+                {
+                 "k": "StateRef",
+                 "n": "$name"
+                }
+               ],
+               "componentId": "root.5",
+               "mappedProps": {
+                "name": {
+                 "k": "Str",
+                 "v": "name"
+                },
+                "placeholder": {
+                 "k": "Str",
+                 "v": "Your name"
+                },
+                "type": {
+                 "k": "Str",
+                 "v": "text"
+                },
+                "rules": {
+                 "k": "Null"
+                },
+                "value": {
+                 "k": "StateRef",
+                 "n": "$name"
+                }
+               }
+              }
+             ],
+             "componentId": "root.4",
+             "mappedProps": {
+              "label": {
+               "k": "Str",
+               "v": "Name"
+              },
+              "input": {
+               "k": "Comp",
+               "name": "Input",
+               "args": [
+                {
+                 "k": "Str",
+                 "v": "name"
+                },
+                {
+                 "k": "Str",
+                 "v": "Your name"
+                },
+                {
+                 "k": "Str",
+                 "v": "text"
+                },
+                {
+                 "k": "Null"
+                },
+                {
+                 "k": "StateRef",
+                 "n": "$name"
+                }
+               ],
+               "componentId": "root.5",
+               "mappedProps": {
+                "name": {
+                 "k": "Str",
+                 "v": "name"
+                },
+                "placeholder": {
+                 "k": "Str",
+                 "v": "Your name"
+                },
+                "type": {
+                 "k": "Str",
+                 "v": "text"
+                },
+                "rules": {
+                 "k": "Null"
+                },
+                "value": {
+                 "k": "StateRef",
+                 "n": "$name"
+                }
+               }
+              }
+             }
+            }
+           ]
+          }
+         }
+        }
+       ]
+      }
+     ],
+     "componentId": "root.0",
+     "mappedProps": {
+      "children": {
+       "k": "Arr",
+       "els": [
+        {
+         "k": "Comp",
+         "name": "Form",
+         "args": [
+          {
+           "k": "Str",
+           "v": "f"
+          },
+          {
+           "k": "Comp",
+           "name": "Buttons",
+           "args": [
+            {
+             "k": "Arr",
+             "els": [
+              {
+               "k": "Comp",
+               "name": "Button",
+               "args": [
+                {
+                 "k": "Str",
+                 "v": "Go"
+                }
+               ],
+               "componentId": "root.3",
+               "mappedProps": {
+                "label": {
+                 "k": "Str",
+                 "v": "Go"
+                }
+               }
+              }
+             ]
+            }
+           ],
+           "componentId": "root.2",
+           "mappedProps": {
+            "buttons": {
+             "k": "Arr",
+             "els": [
+              {
+               "k": "Comp",
+               "name": "Button",
+               "args": [
+                {
+                 "k": "Str",
+                 "v": "Go"
+                }
+               ],
+               "componentId": "root.3",
+               "mappedProps": {
+                "label": {
+                 "k": "Str",
+                 "v": "Go"
+                }
+               }
+              }
+             ]
+            }
+           }
+          },
+          {
+           "k": "Arr",
+           "els": [
+            {
+             "k": "Comp",
+             "name": "FormControl",
+             "args": [
+              {
+               "k": "Str",
+               "v": "Name"
+              },
+              {
+               "k": "Comp",
+               "name": "Input",
+               "args": [
+                {
+                 "k": "Str",
+                 "v": "name"
+                },
+                {
+                 "k": "Str",
+                 "v": "Your name"
+                },
+                {
+                 "k": "Str",
+                 "v": "text"
+                },
+                {
+                 "k": "Null"
+                },
+                {
+                 "k": "StateRef",
+                 "n": "$name"
+                }
+               ],
+               "componentId": "root.5",
+               "mappedProps": {
+                "name": {
+                 "k": "Str",
+                 "v": "name"
+                },
+                "placeholder": {
+                 "k": "Str",
+                 "v": "Your name"
+                },
+                "type": {
+                 "k": "Str",
+                 "v": "text"
+                },
+                "rules": {
+                 "k": "Null"
+                },
+                "value": {
+                 "k": "StateRef",
+                 "n": "$name"
+                }
+               }
+              }
+             ],
+             "componentId": "root.4",
+             "mappedProps": {
+              "label": {
+               "k": "Str",
+               "v": "Name"
+              },
+              "input": {
+               "k": "Comp",
+               "name": "Input",
+               "args": [
+                {
+                 "k": "Str",
+                 "v": "name"
+                },
+                {
+                 "k": "Str",
+                 "v": "Your name"
+                },
+                {
+                 "k": "Str",
+                 "v": "text"
+                },
+                {
+                 "k": "Null"
+                },
+                {
+                 "k": "StateRef",
+                 "n": "$name"
+                }
+               ],
+               "componentId": "root.5",
+               "mappedProps": {
+                "name": {
+                 "k": "Str",
+                 "v": "name"
+                },
+                "placeholder": {
+                 "k": "Str",
+                 "v": "Your name"
+                },
+                "type": {
+                 "k": "Str",
+                 "v": "text"
+                },
+                "rules": {
+                 "k": "Null"
+                },
+                "value": {
+                 "k": "StateRef",
+                 "n": "$name"
+                }
+               }
+              }
+             }
+            }
+           ]
+          }
+         ],
+         "componentId": "root.1",
+         "mappedProps": {
+          "name": {
+           "k": "Str",
+           "v": "f"
+          },
+          "buttons": {
+           "k": "Comp",
+           "name": "Buttons",
+           "args": [
+            {
+             "k": "Arr",
+             "els": [
+              {
+               "k": "Comp",
+               "name": "Button",
+               "args": [
+                {
+                 "k": "Str",
+                 "v": "Go"
+                }
+               ],
+               "componentId": "root.3",
+               "mappedProps": {
+                "label": {
+                 "k": "Str",
+                 "v": "Go"
+                }
+               }
+              }
+             ]
+            }
+           ],
+           "componentId": "root.2",
+           "mappedProps": {
+            "buttons": {
+             "k": "Arr",
+             "els": [
+              {
+               "k": "Comp",
+               "name": "Button",
+               "args": [
+                {
+                 "k": "Str",
+                 "v": "Go"
+                }
+               ],
+               "componentId": "root.3",
+               "mappedProps": {
+                "label": {
+                 "k": "Str",
+                 "v": "Go"
+                }
+               }
+              }
+             ]
+            }
+           }
+          },
+          "fields": {
+           "k": "Arr",
+           "els": [
+            {
+             "k": "Comp",
+             "name": "FormControl",
+             "args": [
+              {
+               "k": "Str",
+               "v": "Name"
+              },
+              {
+               "k": "Comp",
+               "name": "Input",
+               "args": [
+                {
+                 "k": "Str",
+                 "v": "name"
+                },
+                {
+                 "k": "Str",
+                 "v": "Your name"
+                },
+                {
+                 "k": "Str",
+                 "v": "text"
+                },
+                {
+                 "k": "Null"
+                },
+                {
+                 "k": "StateRef",
+                 "n": "$name"
+                }
+               ],
+               "componentId": "root.5",
+               "mappedProps": {
+                "name": {
+                 "k": "Str",
+                 "v": "name"
+                },
+                "placeholder": {
+                 "k": "Str",
+                 "v": "Your name"
+                },
+                "type": {
+                 "k": "Str",
+                 "v": "text"
+                },
+                "rules": {
+                 "k": "Null"
+                },
+                "value": {
+                 "k": "StateRef",
+                 "n": "$name"
+                }
+               }
+              }
+             ],
+             "componentId": "root.4",
+             "mappedProps": {
+              "label": {
+               "k": "Str",
+               "v": "Name"
+              },
+              "input": {
+               "k": "Comp",
+               "name": "Input",
+               "args": [
+                {
+                 "k": "Str",
+                 "v": "name"
+                },
+                {
+                 "k": "Str",
+                 "v": "Your name"
+                },
+                {
+                 "k": "Str",
+                 "v": "text"
+                },
+                {
+                 "k": "Null"
+                },
+                {
+                 "k": "StateRef",
+                 "n": "$name"
+                }
+               ],
+               "componentId": "root.5",
+               "mappedProps": {
+                "name": {
+                 "k": "Str",
+                 "v": "name"
+                },
+                "placeholder": {
+                 "k": "Str",
+                 "v": "Your name"
+                },
+                "type": {
+                 "k": "Str",
+                 "v": "text"
+                },
+                "rules": {
+                 "k": "Null"
+                },
+                "value": {
+                 "k": "StateRef",
+                 "n": "$name"
+                }
+               }
+              }
+             }
+            }
+           ]
+          }
+         }
+        }
+       ]
+      }
+     }
+    },
+    "else": {
+     "k": "Comp",
+     "name": "Card",
+     "args": [
+      {
+       "k": "Arr",
+       "els": [
+        {
+         "k": "Comp",
+         "name": "TextContent",
+         "args": [
+          {
+           "k": "Str",
+           "v": "hidden"
+          }
+         ],
+         "componentId": "root.7",
+         "mappedProps": {
+          "text": {
+           "k": "Str",
+           "v": "hidden"
+          }
+         }
+        }
+       ]
+      }
+     ],
+     "componentId": "root.6",
+     "mappedProps": {
+      "children": {
+       "k": "Arr",
+       "els": [
+        {
+         "k": "Comp",
+         "name": "TextContent",
+         "args": [
+          {
+           "k": "Str",
+           "v": "hidden"
+          }
+         ],
+         "componentId": "root.7",
+         "mappedProps": {
+          "text": {
+           "k": "Str",
+           "v": "hidden"
+          }
+         }
+        }
+       ]
+      }
+     }
+    }
+   },
+   "meta": {
+    "incomplete": false,
+    "unresolved": [],
+    "orphaned": [],
+    "statementCount": 3,
+    "errors": []
+   },
+   "stateDeclarations": {
+    "$name": "Ada",
+    "$show": true
+   },
+   "queryStatements": [],
+   "mutationStatements": []
+  }
+ },
+ "commentsInStrings": {
+  "program": "root = Card([t, u]) # trailing\nt = TextContent(\"a // b # c\") // tail\nu = TextContent('x # y // z', \"small\") # end",
+  "result": {
+   "root": {
+    "type": "element",
+    "typeName": "Card",
+    "props": {
+     "children": [
+      {
+       "type": "element",
+       "typeName": "TextContent",
+       "props": {
+        "text": "a // b # c"
+       },
+       "partial": false,
+       "hasDynamicProps": false,
+       "componentId": "t",
+       "statementId": "t"
+      },
+      {
+       "type": "element",
+       "typeName": "TextContent",
+       "props": {
+        "text": "x # y // z",
+        "size": "small"
+       },
+       "partial": false,
+       "hasDynamicProps": false,
+       "componentId": "u",
+       "statementId": "u"
+      }
+     ]
+    },
+    "partial": false,
+    "hasDynamicProps": false,
+    "componentId": "root",
+    "statementId": "root"
+   },
+   "meta": {
+    "incomplete": false,
+    "unresolved": [],
+    "orphaned": [],
+    "statementCount": 3,
+    "errors": []
+   },
+   "stateDeclarations": {},
    "queryStatements": [],
    "mutationStatements": []
   }

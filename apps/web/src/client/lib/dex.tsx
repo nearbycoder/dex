@@ -6,6 +6,7 @@ import type { DexAgent } from "~/agent/dex-agent"
 import type { Viewer } from "~/server/viewer"
 import { type ModelCatalog, setModelCatalog } from "~/shared/models"
 import { AGENT_CLASS, type ClientMessage, type DexState, isServerMessage, type ServerMessage, withStateDefaults } from "~/shared/protocol"
+import { Batcher, browserClock } from "./batcher"
 import { clearPageCache } from "./cache"
 import { reconcileDexState } from "./reconcile-state"
 import { skeletonPreview } from "./skeleton-preview"
@@ -321,6 +322,8 @@ const reduce = (state: TranscriptState, action: Action): TranscriptState => {
 }
 
 const PING_MS = 20_000
+/** How soon streamed events reach a hidden tab's transcript (it runs no animation frames). */
+const HIDDEN_FLUSH_MS = 50
 
 /**
  * Live transcript of one chat. Re-subscribes on reconnect and pings so an evicted object resumes the stream.
@@ -360,40 +363,29 @@ export function useTranscript(sessionId: string) {
         }
       })
     }
-    // Coalesce bursty streaming `dex.events` frames into one reducer dispatch per animation frame (60fps cap).
-    let pendingEvents: Array<Extract<ServerMessage, { type: "dex.events" }>["events"][number]> = []
-    let rafId: number | null = null
-    const flushEvents = () => {
-      if (rafId !== null) {
-        cancelAnimationFrame(rafId)
-        rafId = null
-      }
-      if (!pendingEvents.length) return
-      const batch = pendingEvents
-      pendingEvents = []
-      dispatch({ type: "message", message: { type: "dex.events", sessionId, events: batch }, id: sessionId })
-    }
+    // Bursty streaming `dex.events` frames coalesce into one reducer dispatch per animation frame (60fps cap), or per
+    // short timer in a hidden tab, which runs no animation frames (see Batcher).
+    const events = new Batcher<Extract<ServerMessage, { type: "dex.events" }>["events"][number]>(
+      (batch) => dispatch({ type: "message", message: { type: "dex.events", sessionId, events: batch }, id: sessionId }),
+      browserClock(),
+      HIDDEN_FLUSH_MS
+    )
+    const onVisibility = () => events.flush()
+    if (typeof document !== "undefined") document.addEventListener("visibilitychange", onVisibility)
     const off = listen((message) => {
       if (message.sessionId !== sessionId) return
       if (message.type === "dex.events") {
-        for (let i = 0; i < message.events.length; i++) pendingEvents.push(message.events[i]!)
-        if (rafId === null) {
-          if (typeof requestAnimationFrame === "function") {
-            rafId = requestAnimationFrame(flushEvents)
-          } else {
-            flushEvents()
-          }
-        }
+        events.push(message.events)
         return
       }
       // Preserve ordering: flush any buffered events before snapshot/queue/error/artifacts messages.
-      flushEvents()
+      events.flush()
       dispatch({ type: "message", message, id: sessionId })
     })
     return () => {
       cancelled = true
-      if (rafId !== null) cancelAnimationFrame(rafId)
-      pendingEvents = []
+      events.dispose()
+      if (typeof document !== "undefined") document.removeEventListener("visibilitychange", onVisibility)
       off()
     }
   }, [listen, sessionId])

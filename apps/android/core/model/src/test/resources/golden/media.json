@@ -214,6 +214,41 @@
    "label": "owner/repo",
    "dir": "repo",
    "fullName": "owner/repo"
+  },
+  {
+   "input": "../owner",
+   "url": null,
+   "label": "../owner",
+   "dir": "owner",
+   "fullName": null
+  },
+  {
+   "input": "owner/..",
+   "url": null,
+   "label": "owner/..",
+   "dir": "repo",
+   "fullName": null
+  },
+  {
+   "input": "github.com/owner/...git",
+   "url": null,
+   "label": "owner/..",
+   "dir": "repo",
+   "fullName": null
+  },
+  {
+   "input": "https://github.com/owner/..git",
+   "url": "https://github.com/owner/..git",
+   "label": "owner/.",
+   "dir": "repo",
+   "fullName": null
+  },
+  {
+   "input": "owner/.github",
+   "url": "https://github.com/owner/.github.git",
+   "label": "owner/.github",
+   "dir": ".github",
+   "fullName": "owner/.github"
   }
  ]
 }

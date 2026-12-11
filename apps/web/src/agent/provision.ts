@@ -1,6 +1,6 @@
 import { PROJECT_ROOT, type ProjectProfile, repoLabel } from "~/shared/projects"
 import { VM_ENV_FILE, VM_ENV_HOOK } from "./secrets"
-import type { VmSetupContext } from "./vm"
+import { sleep, type VmSetupContext } from "./vm"
 
 export interface ProvisionPlan {
   readonly github: { readonly token: string; readonly login: string; readonly name: string; readonly email: string } | null
@@ -90,11 +90,7 @@ export async function provisionVm(setup: VmSetupContext, plan: ProvisionPlan) {
   let offset = 0
   const deadline = Date.now() + SETUP_TIMEOUT_MS
   while (Date.now() < deadline) {
-    await new Promise<void>((resolve) => {
-      const timer = setTimeout(resolve, POLL_MS)
-      setup.signal?.addEventListener("abort", () => { clearTimeout(timer); resolve() }, { once: true })
-    })
-    if (setup.signal?.aborted) throw setup.signal.reason
+    await sleep(POLL_MS, setup.signal)
     // Read exit status before stat so final log lines flushed just before setup.exit are never missed.
     const poll = await setup.quiet(
       `cd ${PROJECT_ROOT}/.dex && ex=$(cat setup.exit 2>/dev/null); size=$(stat -c %s setup.log 2>/dev/null || echo 0); echo "$size $ex"; tail -c +${offset + 1} setup.log 2>/dev/null | head -c $((size > ${offset} ? size - ${offset} : 0))`,

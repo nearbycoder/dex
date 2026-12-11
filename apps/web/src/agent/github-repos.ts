@@ -1,12 +1,9 @@
-import { type GitHubAccess, type GitHubRepo, PROJECT_IMAGE_MAX_BYTES, type ProjectImageCandidate } from "~/shared/projects"
+import { type GitHubAccess, type GitHubRepo, isGithubFullName, isGithubName, PROJECT_IMAGE_MAX_BYTES, type ProjectImageCandidate } from "~/shared/projects"
 
 const API = "https://api.github.com"
 const TIMEOUT_MS = 10_000
 const PAGES = 5
 const CACHE_MS = 5 * 60_000
-
-const GH_SEG = /^(?!\.+$)[\w.-]{1,100}$/
-const GH_REPO = /^(?!\.+$)[\w.-]{1,100}\/(?!\.+$)[\w.-]{1,100}$/
 
 /** GitHub turned the connected account's token down (revoked, expired, or the app's access removed). */
 class GitHubRejected extends Error {}
@@ -132,7 +129,7 @@ export class GitHubRepos {
    */
   async search(query: string, owner?: string): Promise<GitHubRepo[]> {
     const q = query.trim().toLowerCase().slice(0, 100)
-    const only = owner && GH_SEG.test(owner) ? owner.toLowerCase() : null
+    const only = owner && isGithubName(owner) ? owner.toLowerCase() : null
     let auth = await this.auth()
     // A rejected connection still finds public repos (anonymously) while it waits for a reconnect.
     const mine = auth
@@ -174,7 +171,7 @@ export class GitHubRepos {
 
   /** A repo's branches, its default first. */
   async branches(fullName: string): Promise<string[]> {
-    if (!GH_REPO.test(fullName)) return []
+    if (!isGithubFullName(fullName)) return []
     const auth = await this.auth()
     const load = (token: string | null) =>
       Promise.all([this.get<RawRepo>(`/repos/${fullName}`, token), this.get<Array<{ name: string }>>(`/repos/${fullName}/branches?per_page=100`, token)])
@@ -192,7 +189,7 @@ export class GitHubRepos {
    * GitHub avatar. Private repos go through the connection. Files too big to keep are skipped.
    */
   async iconCandidates(fullName: string): Promise<ProjectImageCandidate[]> {
-    if (!GH_REPO.test(fullName)) return []
+    if (!isGithubFullName(fullName)) return []
     const auth = await this.auth()
     let token = auth?.token ?? null
     const repo = await this.get<RawRepo>(`/repos/${fullName}`, token).catch((error: unknown) => {

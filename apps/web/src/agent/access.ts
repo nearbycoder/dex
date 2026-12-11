@@ -417,7 +417,7 @@ export class AccessCenter {
       }
       this.audit(caller, row.operation, `Declined: ${row.summary}`, null)
       this.refresh()
-      await this.host.tellChat(row.session_id, `[Declined] ${row.summary}. Don't retry unless I ask.`)
+      await this.tell(row.session_id, `[Declined] ${row.summary}. Don't retry unless I ask.`)
       return
     }
     // Claimed before running, so a double tap can't run it twice.
@@ -442,13 +442,21 @@ export class AccessCenter {
       const clipped = text.slice(0, 2_000)
       this.host.sql.exec(`UPDATE dex_pending SET status = ?, result = ? WHERE id = ?`, ok ? "approved" : "failed", clipped, id)
       this.refresh()
-      await this.host.tellChat(row.session_id, ok ? `[Confirmed] ${row.summary}. Result:\n${clipped}` : `[Confirmed, but it failed] ${row.summary}: ${clipped}`)
+      await this.tell(row.session_id, ok ? `[Confirmed] ${row.summary}. Result:\n${clipped}` : `[Confirmed, but it failed] ${row.summary}: ${clipped}`)
       return
     }
     const outcome = await this.run(operation!, JSON.parse(row.args), caller, row.summary, true, false)
     const result = outcome.ok === true ? stringifyResult(outcome.result).slice(0, 2_000) : outcome.ok === false ? outcome.error : ""
     this.host.sql.exec(`UPDATE dex_pending SET status = ?, result = ? WHERE id = ?`, outcome.ok === true ? "approved" : "failed", result, id)
     this.refresh()
-    await this.host.tellChat(row.session_id, outcome.ok === true ? `[Confirmed] ${row.summary}. Result:\n${result}` : `[Confirmed, but it failed] ${row.summary}: ${result}`)
+    await this.tell(row.session_id, outcome.ok === true ? `[Confirmed] ${row.summary}. Result:\n${result}` : `[Confirmed, but it failed] ${row.summary}: ${result}`)
+  }
+
+  /**
+   * Tells the asking chat how its request was settled. The request is settled either way, so a chat that can't hear
+   * it (deleted since it asked) doesn't make the approval look like it failed.
+   */
+  private async tell(sessionId: string, text: string) {
+    await this.host.tellChat(sessionId, text).catch(() => undefined)
   }
 }

@@ -15,7 +15,7 @@ In code and on the wire they're `characters` (`CharacterProfile`, `characterId`,
 | Prompt (`instructions`) | What they do for you, and their rules. |
 | Greeting | Their first words, shown when the conversation is empty. |
 | Model, thinking, MCP servers | Like an agent's. Changing them changes the live conversation. |
-| Voice (`voice`) | How they sound on calls: tiny-voca's `F2` or `M2`. Missing or null picks one from their id (`voiceOf` in `apps/web/src/shared/voice.ts`), so it stays the same between calls. |
+| Voice (`voice`) | How they sound on calls: one of Reverb-TTS's 16 preset voices (`PRESET_VOICES`, such as `en_female_narrator`) or a cloned voice (`custom-…`, see Calls). Missing or null picks one of two English narrators from their id (`voiceOf` in `apps/web/src/shared/voice.ts`), so it stays the same between calls. Older sidekicks' tiny-voca `F2` and `M2` read as `en_female_narrator` and `en_male_narrator_1`. |
 | Memory | `/workspace/sidekicks/<id>/MEMORY.md`, the sidekick's own notes about you and the relationship. They read it on every turn and keep it up to date themselves; you can edit it on their page. |
 
 ## How it behaves
@@ -31,12 +31,16 @@ In code and on the wire they're `characters` (`CharacterProfile`, `characterId`,
 
 ## Calls
 
-A call is their ordinary conversation, spoken. Everything runs on the device except the step from text to phonemes:
+A call is their ordinary conversation, spoken. Everything runs on the device except, in the iOS and Android apps, writing numbers, symbols, and abbreviations out as words:
 
-1. **Hearing you:** the device's own speech recognition (the Web Speech API in Chrome, Edge, and Safari; `SFSpeechRecognizer` on iOS; `SpeechRecognizer` on Android). A pause of about 0.9 s ends your turn, and the words go to the conversation with `sendMessage(sessionId, text, null, { spoken: true })`.
+1. **Hearing you:** the device's own speech recognition (the Web Speech API in Chrome, Edge, and Safari; `SFSpeechRecognizer` on iOS; `SpeechRecognizer` on Android). A pause of about 1.2 s ends your turn (2.2 s when your words trail off, as after "and" or a comma), and the words go to the conversation with `sendMessage(sessionId, text, null, { spoken: true })`.
 2. **Answering for the ear:** while the latest message was spoken, the system prompt's `voice_call` section asks for short turns in plain sentences (no Markdown, lists, code, or UI) and says long results go into a file or a later message. A typed message ends that.
-3. **Their voice:** the reply is read as it streams, a sentence at a time (`sentenceStream`; code, tables, and links are left out). Each batch of sentences goes to `POST /api/voice/phonemes` (`{ text }` → each sentence's utterances: phoneme `ids` and `stress`), which runs `apps/web/src/server/voice/dizione`, a TypeScript port of tiny-voca's phonemizer checked against the Python original (`npm run test:dizione -w @dex/web`). The app runs [tiny-voca](https://huggingface.co/n4ze3m/tiny-voca) (ONNX, 24 kHz) on each utterance and plays the pieces back to back. The model comes from `GET /api/voice/model/model.onnx?v=<revision>` (21 MB, signed in, kept on the device); the revision is pinned in `TINY_VOCA_REVISION`.
-4. **Interrupting:** two or more words from you while they're speaking stop them, and the rest of that reply goes unsaid. Words that match what they just said are taken for the speaker heard through the microphone and ignored.
+3. **Their voice:** the reply is read as it streams, a sentence at a time (`phraseStream`; code, tables, and links are left out, and a long run-on sentence is split at a clause pause). The app runs [Reverb-TTS](https://github.com/software-mansion-labs/Reverb-TTS) with the Higgs Audio v2 codec (24 kHz) on each piece and plays the pieces back to back: on WebGPU with ruNNtime in the browser (`client/voice/reverb.worker.ts`; Chrome, Edge, or Safari 26+), on ExecuTorch in the iOS and Android apps. Verbalis first writes numbers, dates, and abbreviations out as words: in the browser's worker, and for the apps at `POST /api/voice/prepare` (`{ text, language }` → `{ text, language }`), which they call only for text with digits, symbols, acronyms, or abbreviations (`needsNormalization`). The voice comes from `GET /api/voice/preset/<id>.json` or `GET /api/voice/custom/<id>`, and the models from `GET /api/voice/model/<key>?v=<revision>` (a few hundred MB, signed in, kept on the device), which Dex proxies from Hugging Face at the revisions pinned in `shared/voice.ts` (`REVERB_REVISION` and the ones beside it).
+4. **Interrupting:** two or more words from you while they're speaking stop them: the rest of that reply goes unsaid, and its run is aborted if it's still going. Words that match what they just said are taken for the speaker heard through the microphone and ignored.
+
+**Cloned voices:** the Voice picker on their page can also clone a voice from a 3–20 s recording or audio file. Whisper (`whisper-base`) can transcribe it on the device, or translate it into English, for you to check; Reverb's Higgs Audio v2 encoder turns the clip into codec codes (a few KB), also on the device; and `saveVoice` keeps them on the agent, so the voice (`custom-…`) works in every app. Deleting it (`deleteVoice`) gives sidekicks that used it a voice from their id again.
+
+`POST /api/voice/phonemes` (tiny-voca's phonemizer, `apps/web/src/server/voice/dizione`, checked by `npm run test:dizione -w @dex/web`) and tiny-voca's `/api/voice/model/model.onnx` stay for app releases from before Reverb-TTS.
 
 ## API
 

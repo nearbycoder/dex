@@ -7,8 +7,11 @@ data class QueryStatement(
     val argsAst: Ast?,
     val defaultsAst: Ast?,
     val refreshAst: Ast?,
+    /** The `$variables` its args read (aliases resolved): part of its cache key, so a change refetches. */
     val deps: List<String>?,
     val complete: Boolean,
+    /** Queries whose results its tool name or args read: it runs only once each has a result. */
+    val waitFor: List<String>? = null,
 )
 
 data class MutationStatement(val statementId: String, val toolAst: Ast?, val argsAst: Ast?)
@@ -39,7 +42,7 @@ class OpenUIParser(private val catalog: Catalog) {
         val id: String
         data class Value(override val id: String, val expr: Ast) : Statement
         data class State(override val id: String, val init: Ast) : Statement
-        data class Query(override val id: String, val args: List<Ast>, val expr: Ast, val deps: List<String>?) : Statement
+        data class Query(override val id: String, val args: List<Ast>, val expr: Ast) : Statement
         data class Mutation(override val id: String, val args: List<Ast>, val expr: Ast) : Statement
     }
 
@@ -63,20 +66,74 @@ class OpenUIParser(private val catalog: Catalog) {
         ParseResult(null, null, ParseMeta(incomplete, emptyList(), emptyList(), 0, emptyList()), emptyMap(), emptyList(), emptyList())
 
     private fun classify(raw: Statements.Raw, expr: Ast): Statement {
-        if (expr is Ast.Comp && expr.name == Builtins.QUERY) {
-            val deps = queryDeps(expr.args.getOrNull(1))
-            return Statement.Query(raw.id, expr.args, expr, deps.ifEmpty { null })
-        }
+        if (expr is Ast.Comp && expr.name == Builtins.QUERY) return Statement.Query(raw.id, expr.args, expr)
         if (expr is Ast.Comp && expr.name == Builtins.MUTATION) return Statement.Mutation(raw.id, expr.args, expr)
         if (raw.idType == T.StateVar) return Statement.State(raw.id, expr)
         return Statement.Value(raw.id, expr)
     }
 
+    /** The `$variables` an expression reads (collectQueryDeps). */
     private fun queryDeps(node: Ast?): List<String> {
         if (node == null) return emptyList()
         val refs = LinkedHashSet<String>()
         Ast.walk(node) { if (it is Ast.StateRef) refs += it.n }
         return refs.toList()
+    }
+
+    /** The queries whose results the expressions read: RuntimeRefs to a Query (collectQueryReads). */
+    private fun queryReads(vararg nodes: Ast?): List<String> {
+        val reads = LinkedHashSet<String>()
+        for (node in nodes) {
+            if (node == null) continue
+            Ast.walk(node) { if (it is Ast.RuntimeRef && it.refType == "query") reads += it.n }
+        }
+        return reads.toList()
+    }
+
+    /**
+     * Queries that read each other's results, directly or around a loop, can never run first. Returns each loop (a
+     * query that reads itself is one), its members in statement order (findQueryCycles).
+     */
+    private fun queryCycles(queries: List<QueryStatement>): List<List<String>> {
+        val order = HashMap<String, Int>()
+        queries.forEachIndexed { i, q -> order[q.statementId] = i }
+        val reads = HashMap<String, List<String>>()
+        for (q in queries) reads[q.statementId] = q.waitFor ?: emptyList()
+        val done = HashSet<String>()
+        val path = ArrayList<String>()
+        val cycles = ArrayList<List<String>>()
+        fun visit(id: String) {
+            path += id
+            for (dep in reads.getValue(id)) {
+                val at = path.indexOf(dep)
+                if (at >= 0) cycles += path.subList(at, path.size).sortedBy { order.getValue(it) }
+                else if (reads.containsKey(dep) && dep !in done) visit(dep)
+            }
+            path.removeAt(path.size - 1)
+            done += id
+        }
+        for (q in queries) if (q.statementId !in done) visit(q.statementId)
+        return cycles
+    }
+
+    /**
+     * A state default is evaluated once, with the defaults declared above it; query results read as null. Library
+     * functions and actions only exist in the client, so a default that calls one is null (stateDefault).
+     */
+    private fun stateDefault(value: Any?, declared: Map<String, Any?>): Any? = when (value) {
+        is Ast -> if (onlyBuiltinFunctions(value)) {
+            Evaluator.evaluate(value, EvaluationContext(getState = { name -> declared[name].takeUnless { Js.isNullish(it) } }, resolveRef = { null }))
+        } else null
+        is List<*> -> value.map { stateDefault(it, declared) }
+        is Map<*, *> -> LinkedHashMap<String, Any?>().apply { for ((k, v) in value) put(k.toString(), stateDefault(v, declared)) }
+        else -> value
+    }
+
+    /** True when every call in the expression is a built-in function such as @Count or @Round. */
+    private fun onlyBuiltinFunctions(node: Ast): Boolean {
+        var ok = true
+        Ast.walk(node) { if (it is Ast.Comp && Builtins.CALLS[it.name]?.kind != "function") ok = false }
+        return ok
     }
 
     private fun isComponentCall(node: Ast?): Boolean =
@@ -106,11 +163,21 @@ class OpenUIParser(private val catalog: Catalog) {
     private fun build(map: Map<String, Statement>, incomplete: Boolean, count: Int, partialRef: PartialRef? = null): ParseResult {
         val entry = pickEntry(map)
         val syms = LinkedHashMap<String, Ast>()
-        for ((id, s) in map) syms[id] = when (s) {
-            is Statement.State -> s.init
-            is Statement.Value -> s.expr
-            is Statement.Query -> s.expr
-            is Statement.Mutation -> s.expr
+        for ((id, s) in map) {
+            val expr = when (s) {
+                is Statement.State -> s.init
+                is Statement.Value -> s.expr
+                is Statement.Query -> s.expr
+                is Statement.Mutation -> s.expr
+            }
+            syms[id] = expr
+            // Component calls get ids, so a "where did this come from" view can name them: the statement's own call
+            // its name, an inline one its position. lang-core stamps each parsed expression once; stamping again
+            // gives the same ids, since a statement's expression is never reused under another name.
+            var n = 0
+            Ast.walk(expr) { node ->
+                if (isComponentCall(node)) (node as Ast.Comp).componentId = if (node === expr) id else "$id.${n++}"
+            }
         }
         val unreached = LinkedHashSet<String>()
         for ((id, s) in map) {
@@ -124,8 +191,7 @@ class OpenUIParser(private val catalog: Catalog) {
         if (entry != null) {
             val materialized = Materialize.value(syms.getValue(entry.first), ctx)
             if (materialized is ElementNode) {
-                root = materialized
-                root.statementId = entry.first
+                root = Materialize.withStatementId(materialized, entry.first)
             } else if (materialized is Ast && containsComponent(materialized)) {
                 rootExpression = materialized
             }
@@ -136,17 +202,27 @@ class OpenUIParser(private val catalog: Catalog) {
         val mutations = ArrayList<MutationStatement>()
         for (s in map.values) {
             when (s) {
-                is Statement.State -> states[s.id] = Materialize.value(s.init, ctx)
+                is Statement.State -> states[s.id] = stateDefault(Materialize.value(s.init, ctx), states)
                 is Statement.Query -> {
-                    Materialize.nameRawCallArgs(s.args, ctx, s.id)
-                    queries += QueryStatement(s.id, s.args.getOrNull(0), s.args.getOrNull(1), s.args.getOrNull(2), s.args.getOrNull(3), s.deps, true)
+                    val args = Materialize.withStatement(ctx, s.id) { s.args.map { Materialize.expr(it, ctx) } }
+                    // Aliases can hide state reads that the raw statement doesn't show.
+                    val deps = queryDeps(args.getOrNull(1))
+                    val waitFor = queryReads(args.getOrNull(0), args.getOrNull(1))
+                    queries += QueryStatement(
+                        s.id, args.getOrNull(0), args.getOrNull(1), args.getOrNull(2), args.getOrNull(3),
+                        deps.ifEmpty { null }, true, waitFor.ifEmpty { null },
+                    )
                 }
                 is Statement.Mutation -> {
-                    Materialize.nameRawCallArgs(s.args, ctx, s.id)
-                    mutations += MutationStatement(s.id, s.args.getOrNull(0), s.args.getOrNull(1))
+                    val args = Materialize.withStatement(ctx, s.id) { s.args.map { Materialize.expr(it, ctx) } }
+                    mutations += MutationStatement(s.id, args.getOrNull(0), args.getOrNull(1))
                 }
                 is Statement.Value -> Unit
             }
+        }
+        // A query waits for the queries it reads; a group that reads each other can never start.
+        for (cycle in queryCycles(queries)) {
+            Materialize.withStatement(ctx, cycle[0]) { Validation.push(ctx, "Query", "", Validation.Issue.QueryCycle(cycle)) }
         }
         // Any $variable used but not declared gets a null default.
         for (s in map.values) {
@@ -193,7 +269,7 @@ class OpenUIParser(private val catalog: Catalog) {
         private var completedCount = 0
 
         private fun add(text: String) {
-            val t = text.trim()
+            val t = Js.trim(text)
             if (t.isEmpty()) return
             for (s in Statements.split(Lexer.tokenize(t))) {
                 completed[s.id] = classify(s, ExpressionParser.parse(s.tokens))
@@ -248,7 +324,7 @@ class OpenUIParser(private val catalog: Catalog) {
                             i++
                             continue
                         }
-                        val t = cleaned.substring(start, i).trim()
+                        val t = Js.trim(cleaned.substring(start, i))
                         if (t.isNotEmpty()) add(t)
                         start = i + 1
                         completedEnd = i + 1
@@ -262,7 +338,7 @@ class OpenUIParser(private val catalog: Catalog) {
         fun result(complete: Boolean = false): ParseResult {
             refresh()
             val pendingStart = scan()
-            val pending = cleaned.substring(minOf(pendingStart, cleaned.length)).trim()
+            val pending = Js.trim(cleaned.substring(minOf(pendingStart, cleaned.length)))
             if (pending.isEmpty()) {
                 if (completedCount == 0) return empty()
                 return build(completed, false, completedCount)
@@ -313,83 +389,101 @@ class OpenUIParser(private val catalog: Catalog) {
     fun stream() = Stream()
 
     companion object {
-        private val TAIL_STATE_REF = Regex("\\$\\w+$")
-        private val FIRST_LINE = Regex("^[^\\n]*\\n?")
+        private val TAIL_STATE_REF = Regex("\\$\\w+\\z")
 
-        private fun skipString(input: String, start: Int): Int {
-            if (input.getOrNull(start) != '"') return start
-            var i = start + 1
-            while (i < input.length) {
-                when (input[i]) {
-                    '\\' -> i += 2
-                    '"' -> return i + 1
-                    else -> i++
-                }
-            }
-            return i
+        /** JavaScript's `\s`: wider than Java's, which leaves out no-break and other Unicode spaces. */
+        private const val SPACE = "[\\t\\n\\u000B\\f\\r \\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000\\uFEFF]"
+
+        /** Text that starts an OpenUI Lang statement (`name =` or `$name =`). */
+        private val STATEMENT_START = Regex("^$SPACE*\\$?[A-Za-z_]\\w*$SPACE*=(?!=)")
+
+        /**
+         * A line that starts with ```, then an optional tag and the rest of the line. JavaScript's `.` and `$` (no
+         * line terminator but the end) are spelled out, since Java's differ.
+         */
+        private val FENCE_LINE = Regex("^[ \\t]*```[ \\t]*([\\w.+-]*)[ \\t]*([^\\n\\r\\u2028\\u2029]*?)[ \\t]*\\r?\\z")
+
+        /** Code on a fence opener's line (```openui root = ... or ```root = ...), or null. */
+        private fun openerCode(tag: String, rest: String): String? {
+            if (STATEMENT_START.containsMatchIn(rest)) return rest
+            if (tag.isNotEmpty() && rest.startsWith("=") && !rest.startsWith("==")) return "$tag $rest"
+            return null
         }
 
-        private fun fenceAt(input: String, i: Int) = i + 2 < input.length && input[i] == '`' && input[i + 1] == '`' && input[i + 2] == '`'
+        /** String and bracket state after a line of code: an open "..." string, and the bracket depth. */
+        private class CodeScan(var open: Boolean = false, var depth: Int = 0)
 
-        /** The code inside markdown fences, or the input as is (stripFences). */
-        fun stripFences(input: String): String {
-            val blocks = ArrayList<String>()
+        private fun scanCode(line: String, state: CodeScan) {
             var i = 0
-            while (i < input.length) {
-                var fenceStart = -1
-                while (i < input.length) {
-                    val next = skipString(input, i)
-                    if (next > i) {
-                        i = next
-                        continue
-                    }
-                    if (fenceAt(input, i)) {
-                        fenceStart = i
-                        break
-                    }
-                    i++
+            while (i < line.length) {
+                val c = line[i]
+                if (state.open) {
+                    if (c == '\\') i++ else if (c == '"') state.open = false
+                } else if (c == '"') {
+                    state.open = true
+                } else if (c == '(' || c == '[' || c == '{') {
+                    state.depth++
+                } else if ((c == ')' || c == ']' || c == '}') && state.depth > 0) {
+                    state.depth--
                 }
-                if (fenceStart == -1) break
-                var j = fenceStart + 3
-                while (j < input.length && input[j] != '\n') j++
-                if (j >= input.length) {
-                    blocks += input.substring(fenceStart + 3).replaceFirst(FIRST_LINE, "")
-                    i = input.length
-                    break
-                }
-                j++
-                var close = -1
-                var k = j
-                while (k < input.length) {
-                    val next = skipString(input, k)
-                    if (next > k) {
-                        k = next
-                        continue
-                    }
-                    if (fenceAt(input, k)) {
-                        close = k
-                        break
-                    }
-                    k++
-                }
-                if (close != -1) {
-                    blocks += input.substring(j, close)
-                    i = close + 3
-                } else {
-                    blocks += input.substring(minOf(j, input.length))
-                    i = input.length
-                }
+                i++
             }
-            if (blocks.isNotEmpty()) return blocks.joinToString("\n")
-            if (input.startsWith("```")) {
-                var j = 3
-                while (j < input.length && input[j] != '\n') j++
-                val start = if (j < input.length) j + 1 else 3
-                val body = input.substring(minOf(start, input.length))
-                val trailing = body.lastIndexOf("```")
-                return if (trailing != -1) body.substring(0, trailing) else body
+        }
+
+        /** Whether a block's first code line (after blank and comment lines) starts a statement. */
+        private fun startsProgram(block: String): Boolean {
+            // Skips `^(\s*(\/\/|#)[^\n]*\n)+` by hand: Java runs that regex recursively, deep for long input.
+            var start = 0
+            while (true) {
+                var i = start
+                while (i < block.length && Js.isSpace(block[i])) i++
+                val comment = i < block.length && (block[i] == '#' || (block[i] == '/' && block.getOrNull(i + 1) == '/'))
+                if (!comment) break
+                val newline = block.indexOf('\n', i)
+                if (newline < 0) break
+                start = newline + 1
             }
-            return input
+            return STATEMENT_START.containsMatchIn(block.substring(start))
+        }
+
+        /** The program inside markdown code fences, or the input when no fence holds one (stripFences). */
+        fun stripFences(input: String): String {
+            if (!input.contains("```")) return input // no fence anywhere: nothing to extract
+            val blocks = ArrayList<String>()
+            val outside = ArrayList<String>()
+            var body: ArrayList<String>? = null
+            var script = false
+            val scan = CodeScan()
+            for (line in input.split("\n")) {
+                val fence = if (scan.open) null else FENCE_LINE.find(line)
+                if (fence == null) {
+                    if (script) continue
+                    (body ?: outside) += line
+                    // Code lines are scanned for strings: every line inside a fence, and outside one a statement and
+                    // its continuation lines, so a quote in prose like `5"` is harmless.
+                    if (scan.open || scan.depth > 0 || body != null || STATEMENT_START.containsMatchIn(line)) scanCode(line, scan)
+                    continue
+                }
+                scan.depth = 0 // a fence line ends any statement
+                val tag = fence.groupValues[1]
+                val rest = fence.groupValues[2]
+                if (body != null) {
+                    // Any fence line closes an open fence; what follows it on that line is ignored.
+                    if (!script) blocks += body.joinToString("\n")
+                    body = null
+                    script = false
+                    continue
+                }
+                if (rest.contains("```")) continue // a ``` pair on one line is inline code in prose
+                val code = openerCode(tag, rest)
+                script = tag.lowercase() == "openui-js"
+                body = if (code == null) ArrayList() else arrayListOf(code)
+            }
+            if (body != null && !script) blocks += body.joinToString("\n") // unterminated (streaming)
+            if (blocks.any { startsProgram(it) }) return blocks.joinToString("\n")
+            // No fence starts a program: use an unfenced program (a stray closing ```, or ```js helpers).
+            val unfenced = outside.any { STATEMENT_START.containsMatchIn(it) }
+            return if (unfenced || blocks.all { Js.trim(it).isEmpty() }) outside.joinToString("\n") else blocks.joinToString("\n")
         }
 
         /** Drops `//` and `#` line comments outside strings. */
@@ -415,11 +509,11 @@ class OpenUIParser(private val catalog: Catalog) {
                         continue
                     }
                     if (c == '/' && line.getOrNull(i + 1) == '/') {
-                        cut = line.substring(0, i).trimEnd()
+                        cut = Js.trimEnd(line.substring(0, i))
                         break
                     }
                     if (c == '#') {
-                        cut = line.substring(0, i).trimEnd()
+                        cut = Js.trimEnd(line.substring(0, i))
                         break
                     }
                     i++
@@ -428,7 +522,7 @@ class OpenUIParser(private val catalog: Catalog) {
             }
         }
 
-        fun preprocess(input: String): String = stripComments(stripFences(input.trim())).trim()
+        fun preprocess(input: String): String = Js.trim(stripComments(stripFences(Js.trim(input))))
     }
 }
 
@@ -466,6 +560,7 @@ fun ParseResult.toJson(): kotlinx.serialization.json.JsonObject {
                 put("defaultsAST", ast(q.defaultsAst))
                 put("refreshAST", ast(q.refreshAst))
                 q.deps?.let { deps -> put("deps", kotlinx.serialization.json.JsonArray(deps.map { s(it) })) }
+                q.waitFor?.let { waitFor -> put("waitFor", kotlinx.serialization.json.JsonArray(waitFor.map { s(it) })) }
                 put("complete", kotlinx.serialization.json.JsonPrimitive(q.complete))
             }
         }))

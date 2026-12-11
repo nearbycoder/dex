@@ -59,6 +59,13 @@ const applicationServerKey = (base64url: string) => {
   return Uint8Array.from(atob(base64), (char) => char.charCodeAt(0))
 }
 
+/** Whether a subscription's key (null or missing where the browser doesn't say) is `key`. */
+export const sameServerKey = (current: ArrayBuffer | null | undefined, key: Uint8Array) => {
+  if (!current) return false
+  const bytes = new Uint8Array(current)
+  return bytes.length === key.length && bytes.every((byte, index) => byte === key[index])
+}
+
 async function serviceWorker(): Promise<ServiceWorkerRegistration> {
   // In production the page registers it at load; local dev doesn't, so register on demand.
   if (!(await navigator.serviceWorker.getRegistration())) await navigator.serviceWorker.register("/sw.js")
@@ -81,9 +88,14 @@ export async function enablePush(publicKey: string, save: (subscription: PushSub
     )
   }
   const registration = await serviceWorker()
-  const subscription =
-    (await registration.pushManager.getSubscription()) ??
-    (await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: applicationServerKey(publicKey) }))
+  const key = applicationServerKey(publicKey)
+  let subscription = await registration.pushManager.getSubscription()
+  // Made with another key (this deployment's VAPID keys changed): the push service would refuse every send to it.
+  if (subscription && !sameServerKey(subscription.options?.applicationServerKey, key)) {
+    await subscription.unsubscribe().catch(() => false)
+    subscription = null
+  }
+  subscription ??= await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key })
   const id = await save(subscription.toJSON(), deviceLabel())
   localStorage.setItem(DEVICE_KEY, id)
   return id

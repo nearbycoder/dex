@@ -9,3 +9,4 @@ dist
 *.log
 .deploy.vars
 apps/web/tests/.cache
+.tear-failures/

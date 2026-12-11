@@ -30,6 +30,8 @@ data class QueryNode(
     /** Auto-refresh interval, in seconds. */
     val refreshInterval: Double? = null,
     val complete: Boolean = true,
+    /** Queries this one reads; it waits until each has a result. */
+    val waitFor: List<String>? = null,
 )
 
 data class MutationNode(val statementId: String, val toolName: String)
@@ -59,11 +61,15 @@ class QueryManager(private val provider: ToolProvider?, private val scope: Corou
         var timer: Job? = null,
         var needsRefetch: Boolean = false,
         var error: OpenUIError? = null,
+        /** A query in [waitFor] has no result yet. */
+        var waiting: Boolean = false,
+        var waitFor: List<String>? = null,
     )
 
     private class MutationEntry(var toolName: String, var result: Map<String, Any?>, var error: OpenUIError? = null)
 
-    private class CacheEntry(var data: Any? = Undefined, var inFlight: Boolean = false)
+    /** [data] is [Undefined] until the first result (null is a result); [failed] when the last fetch failed. */
+    private class CacheEntry(var data: Any? = Undefined, var inFlight: Boolean = false, var failed: Boolean = false)
 
     private val queries = LinkedHashMap<String, QueryEntry>()
     private val mutations = LinkedHashMap<String, MutationEntry>()
@@ -71,6 +77,13 @@ class QueryManager(private val provider: ToolProvider?, private val scope: Corou
     private val fetchJobs = HashSet<Job>()
     private var disposed = false
     private var generation = 0
+
+    // From evaluateStatements, to evaluate readers again when a result they read changes.
+    private var statements: List<QueryStatement> = emptyList()
+    private var toNode: ((QueryStatement) -> QueryNode)? = null
+    private val nodes = HashMap<String, QueryNode>()
+    /** Per reader: the results it read when its node was built. */
+    private val seen = HashMap<String, Map<String, Any?>>()
 
     private val _snapshot = MutableStateFlow(QuerySnapshot())
     val snapshot: StateFlow<QuerySnapshot> = _snapshot.asStateFlow()
@@ -85,13 +98,8 @@ class QueryManager(private val provider: ToolProvider?, private val scope: Corou
         val refetching = ArrayList<String>()
         val errors = ArrayList<OpenUIError>()
         for ((id, q) in queries) {
-            val entry = cache[q.cacheKey]
-            values[id] = when {
-                entry != null && entry.data !== Undefined -> entry.data
-                q.prevCacheKey != null -> cache[q.prevCacheKey!!]?.data?.takeIf { it !== Undefined } ?: q.defaults
-                else -> q.defaults
-            }
-            if (q.loading) {
+            values[id] = result(id)
+            if (isPending(id)) {
                 loading += id
                 if (q.everFetched) refetching += id
             }
@@ -139,14 +147,17 @@ class QueryManager(private val provider: ToolProvider?, private val scope: Corou
             try {
                 val data = provider.callTool(toolName, args)
                 if (disposed) return@launch
+                // Stale: the query was removed or its key changed.
                 val current = queries[statementId]
                 if (current == null || current.cacheKey != key) {
                     entry.inFlight = false
                     return@launch
                 }
                 entry.data = if (data === Undefined) null else data
+                entry.failed = false
                 current.everFetched = true
-                current.error = null
+                for (other in queries.values) if (other.cacheKey == key) other.error = null
+                // Clear prevCacheKey first, so cleanup doesn't see it as in use.
                 current.prevCacheKey?.takeIf { it != key }?.let { previous ->
                     current.prevCacheKey = null
                     cleanup(previous)
@@ -154,8 +165,12 @@ class QueryManager(private val provider: ToolProvider?, private val scope: Corou
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Throwable) {
-                val current = queries[statementId]
-                if (current != null && current.cacheKey == key) current.error = queryError(statementId, toolName, error)
+                // Every query on this key shares the failure.
+                for ((id, other) in queries) {
+                    if (other.cacheKey != key) continue
+                    other.error = queryError(id, toolName, error)
+                    entry.failed = true
+                }
             } finally {
                 entry.inFlight = false
                 val current = queries[statementId]
@@ -169,6 +184,7 @@ class QueryManager(private val provider: ToolProvider?, private val scope: Corou
                 } else {
                     rebuild()
                 }
+                reevaluateReaders()
             }
         }
         fetchJobs += job
@@ -180,9 +196,77 @@ class QueryManager(private val provider: ToolProvider?, private val scope: Corou
         cache.remove(key)
     }
 
-    fun evaluateQueries(nodes: List<QueryNode>) {
+    /** A query statement evaluated with the current state and results (toQueryNode). */
+    private fun toQueryNode(statement: QueryStatement, context: EvaluationContext): QueryNode {
+        val deps = LinkedHashMap<String, Any?>()
+        statement.deps?.forEach { ref -> deps[ref] = context.getState(ref) }
+        return QueryNode(
+            statementId = statement.statementId,
+            toolName = statement.toolAst?.let { Js.toStr(Evaluator.evaluate(it, context)) } ?: "",
+            args = statement.argsAst?.let { Evaluator.evaluate(it, context) },
+            defaults = statement.defaultsAst?.let { Evaluator.evaluate(it, context) },
+            deps = deps.ifEmpty { null },
+            // As JavaScript compares and multiplies it: a numeric string ("30") is its number.
+            refreshInterval = statement.refreshAst?.let { Evaluator.evaluate(it, context) }?.let { (it as? String)?.let(Js::numberOf) ?: it as? Double },
+            complete = statement.complete,
+            waitFor = statement.waitFor,
+        )
+    }
+
+    private fun buildNode(statement: QueryStatement): QueryNode {
+        val reads = HashMap<String, Any?>()
+        statement.waitFor?.forEach { reads[it] = data(it) }
+        val node = toNode!!(statement)
+        seen[statement.statementId] = reads
+        nodes[statement.statementId] = node
+        return node
+    }
+
+    /**
+     * Runs a parse result's query statements. A query that reads another's result waits for it and runs again when it
+     * changes. [context] is read on every evaluation, so it must return live values.
+     */
+    fun evaluateStatements(next: List<QueryStatement>, context: EvaluationContext) {
         if (disposed) return
-        val active = nodes.map { it.statementId }.toSet()
+        statements = next
+        toNode = { toQueryNode(it, context) }
+        nodes.clear()
+        seen.clear()
+        applyNodes(next.map(::buildNode))
+        reevaluateReaders()
+    }
+
+    private fun seenRead(reader: String, id: String): Any? {
+        val reads = seen[reader] ?: return Undefined
+        return if (reads.containsKey(id)) reads[id] else Undefined
+    }
+
+    /**
+     * Evaluates again the readers whose waited-on result changed. Never for a query's own result, so it can't loop;
+     * each round follows one link, and the bound stops cycles.
+     */
+    private fun reevaluateReaders() {
+        for (round in 0..statements.size) {
+            if (disposed || toNode == null) return
+            val stale = statements.filter { s -> s.waitFor?.any { id -> !Js.strictEquals(data(id), seenRead(s.statementId, id)) } == true }
+                .mapTo(HashSet()) { it.statementId }
+            if (stale.isEmpty()) return
+            applyNodes(statements.map { s -> if (s.statementId in stale) buildNode(s) else nodes.getValue(s.statementId) })
+        }
+    }
+
+    /** Runs already evaluated queries. They don't wait for each other; see [evaluateStatements]. */
+    fun evaluateQueries(queryNodes: List<QueryNode>) {
+        statements = emptyList()
+        toNode = null
+        nodes.clear()
+        seen.clear()
+        applyNodes(queryNodes)
+    }
+
+    private fun applyNodes(queryNodes: List<QueryNode>) {
+        if (disposed) return
+        val active = queryNodes.map { it.statementId }.toSet()
         for ((id, q) in queries.entries.toList()) {
             if (id !in active) {
                 q.timer?.cancel()
@@ -191,7 +275,7 @@ class QueryManager(private val provider: ToolProvider?, private val scope: Corou
                 q.prevCacheKey?.let(::cleanup)
             }
         }
-        for (node in nodes) {
+        for (node in queryNodes) {
             if (!node.complete) continue
             val key = cacheKey(node.toolName, node.args, node.deps)
             val existing = queries[node.statementId]
@@ -199,6 +283,7 @@ class QueryManager(private val provider: ToolProvider?, private val scope: Corou
                 var stalePrev: String? = null
                 if (existing.cacheKey != key) {
                     stalePrev = existing.prevCacheKey?.takeIf { it != existing.cacheKey && it != key }
+                    // Shown while the new key loads.
                     existing.prevCacheKey = existing.cacheKey
                 }
                 existing.toolName = node.toolName
@@ -210,8 +295,12 @@ class QueryManager(private val provider: ToolProvider?, private val scope: Corou
                 queries[node.statementId] = QueryEntry(node.toolName, node.args, node.defaults, key)
             }
             val q = queries.getValue(node.statementId)
+            q.waitFor = node.waitFor
+            q.waiting = node.waitFor?.any { data(it) === Undefined } ?: false
+            if (q.waiting) continue
+
             val entry = cache[key]
-            val settled = entry != null && entry.data !== Undefined && !entry.inFlight
+            val settled = entry != null && (entry.data !== Undefined || entry.failed)
             if (provider != null && !settled && entry?.inFlight != true) fetch(key, node.statementId)
 
             val interval = node.refreshInterval?.takeIf { it.isFinite() } ?: 0.0
@@ -223,6 +312,7 @@ class QueryManager(private val provider: ToolProvider?, private val scope: Corou
                         while (isActive) {
                             delay((interval * 1000).toLong().coerceAtLeast(1_000))
                             if (disposed || provider == null) break
+                            if (q.waiting) continue
                             if (cache[q.cacheKey]?.inFlight != true) fetch(q.cacheKey, node.statementId)
                         }
                     }
@@ -233,21 +323,38 @@ class QueryManager(private val provider: ToolProvider?, private val scope: Corou
         rebuild()
     }
 
-    fun result(statementId: String): Any? {
-        val q = queries[statementId] ?: return null
-        cache[q.cacheKey]?.data?.takeIf { it !== Undefined }?.let { return it }
-        q.prevCacheKey?.let { previous -> cache[previous]?.data?.takeIf { it !== Undefined }?.let { return it } }
-        return q.defaults
+    /** The fetched result, or the previous one while refetching; [Undefined] before the first (getData). */
+    private fun data(statementId: String): Any? {
+        val q = queries[statementId] ?: return Undefined
+        val current = cache[q.cacheKey]
+        val data = if (current == null) Undefined else current.data
+        if (data !== Undefined || q.prevCacheKey == null) return data
+        val previous = cache[q.prevCacheKey!!] ?: return Undefined
+        return previous.data
     }
 
-    fun isLoading(statementId: String) = queries[statementId]?.loading ?: false
+    /** Loading, or waiting on a pending query. */
+    private fun isPending(statementId: String, visited: MutableSet<String> = HashSet()): Boolean {
+        val q = queries[statementId] ?: return false
+        if (!visited.add(statementId)) return false
+        return q.loading || (q.waiting && q.waitFor.orEmpty().any { isPending(it, visited) })
+    }
+
+    fun result(statementId: String): Any? {
+        val q = queries[statementId] ?: return null
+        val data = data(statementId)
+        return if (data !== Undefined) data else q.defaults
+    }
+
+    fun isLoading(statementId: String) = isPending(statementId)
 
     /** Refetches the given queries (all with none). */
     fun invalidate(statementIds: List<String>? = null) {
         if (disposed || provider == null) return
         val targets = if (statementIds.isNullOrEmpty()) queries.keys.toList() else statementIds.filter { it in queries }
         for (id in targets) {
-            val q = queries[id] ?: continue
+            // A waiting query runs when its inputs arrive.
+            val q = queries[id]?.takeUnless { it.waiting } ?: continue
             if (cache[q.cacheKey]?.inFlight == true) q.needsRefetch = true else fetch(q.cacheKey, id)
         }
     }
@@ -293,7 +400,10 @@ class QueryManager(private val provider: ToolProvider?, private val scope: Corou
             val message = error.message ?: error.toString()
             m.result = mapOf("status" to "error", "error" to message)
             m.error = when (error) {
-                is ToolNotFound -> OpenUIError("mutation", "tool-not-found", "Mutation tool \"${m.toolName}\" not found", statementId, "Mutation", toolName = m.toolName)
+                is ToolNotFound -> OpenUIError(
+                    "mutation", "tool-not-found", "Mutation tool \"${m.toolName}\" not found", statementId, "Mutation", toolName = m.toolName,
+                    hint = error.available.takeIf { it.isNotEmpty() }?.let { "Available tools: ${it.joinToString(", ")}" },
+                )
                 is ToolError -> OpenUIError("mutation", "mcp-error", "Mutation \"${m.toolName}\" returned an error: ${error.text}", statementId, "Mutation", toolName = m.toolName)
                 else -> OpenUIError("mutation", "tool-error", "Mutation \"${m.toolName}\" failed: $message", statementId, "Mutation", toolName = m.toolName)
             }

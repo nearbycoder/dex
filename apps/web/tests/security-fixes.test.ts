@@ -131,6 +131,14 @@ test("mcp-isolation builds per-server OS users, mode-0700/0600 paths, and cleanu
   assert.match(spawn, /install -m 600 -o 'dexmcp-/)
   assert.match(spawn, /hidepid=2/)
   assert.match(spawn, /sudo -n -u 'dexmcp-/)
+  // What runs as the server's user runs in that user's shell: the npx probe needs the `command` builtin (env finds
+  // no `command` program), and the log redirect must be opened by the user that owns the mode-0700 directory.
+  const asServer = spawn.split("\n").filter((line) => line.includes("sudo -n -u 'dexmcp-"))
+  assert.equal(asServer.length, 2)
+  for (const line of asServer) {
+    assert.match(line, /env -i (\S+=\S+ )+(sh|bash) -c '/)
+    assert.doesNotMatch(line.replace(/-c '[^']*'/, "-c ''"), />\s*'?\/var\/lib\/dex-mcp/)
+  }
 
   const dockerSpawn = buildMcpSpawnCommand(
     { serverId: "oci-123456", command: "docker run -i --rm ghcr.io/org/mcp", port: 18081, supergatewayVersion: "3.4.3", env: {}, scrubCommand: "true" },

@@ -57,12 +57,15 @@ export function rateLimitKey(request: Request, scope: string): string {
   return `${scope}:${ip}`
 }
 
-/** Read a request body as UTF-8 text while enforcing a strict byte limit even on chunked transfers. */
-export async function readBoundedText(request: Request, maxBytes: number): Promise<string | "too-large"> {
-  const declared = Number(request.headers.get("content-length"))
-  if (Number.isFinite(declared) && declared > maxBytes) return "too-large"
-  if (!request.body) return ""
-  const reader = request.body.getReader()
+/** Read a request or response body as UTF-8 text while enforcing a strict byte limit even on chunked transfers. */
+export async function readBoundedText(message: Request | Response, maxBytes: number): Promise<string | "too-large"> {
+  const declared = Number(message.headers.get("content-length"))
+  if (Number.isFinite(declared) && declared > maxBytes) {
+    void message.body?.cancel().catch(() => {})
+    return "too-large"
+  }
+  if (!message.body) return ""
+  const reader = message.body.getReader()
   const chunks: Uint8Array[] = []
   let total = 0
   try {
@@ -121,6 +124,20 @@ export async function checkViewer(request: Request, env: Env): Promise<SessionUs
   const { user, issuedAt } = session
   if (!isSessionUserAllowed(env, user)) return null
   return (await isTokenCurrent(env, user.id, issuedAt)) ? user : null
+}
+
+/**
+ * Set by the Worker on an agent socket's upgrade, after checkViewer passed: when that session was issued (seconds).
+ * The agent checks it again as the socket opens (DexAgent.shouldSendProtocolMessages), so a "Sign out everywhere"
+ * that lands between the two can't leave a socket open.
+ */
+export const SESSION_ISSUED_AT_HEADER = "x-dex-session-issued-at"
+
+/** When the request's session was issued (seconds), if its signature checks out; for after checkViewer passed. */
+export async function sessionIssuedAt(request: Request, env: Env): Promise<number | null> {
+  const secret = String((env as unknown as Record<string, unknown>).AUTH_SECRET ?? "")
+  const session = await verifySessionTokenFast(secret, readCookie(request.headers.get("cookie"), SESSION_COOKIE))
+  return session?.issuedAt ?? null
 }
 
 /** checkViewer with a check that couldn't run as `"unavailable"`, for callers that answer it with a 503. */

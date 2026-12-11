@@ -68,6 +68,27 @@ class CommandCodeTest {
         assertThat(rule.onAllNodes(hasTestTag("model-sheet-unlisted")).fetchSemanticsNodes()).isEmpty()
     }
 
+    @Test fun aFailedModelListFetchIsTriedAgain() {
+        harness.setContent(rule)
+        rule.awaitText("Weekly metrics dashboard")
+        rule.runOnIdle { harness.links.send(listOf(SettingsHome, GeneralSettings)) }
+        rule.awaitTag("general-settings")
+        // The fetch after the key changes the model list is lost once; the app doesn't wait for the next change to retry.
+        harness.fake.failing["modelCatalog"] = 1
+        rule.awaitTag("connect-commandcode-key").performScrollTo().performTextInput("cc_live_0123456789abcd")
+        rule.onNodeWithTag("connect-commandcode-submit").performScrollTo().performClick()
+        rule.awaitText("3 models on your plan are in the model menu.")
+        rule.waitUntil(10_000) { harness.fake.failing["modelCatalog"] == 0 }
+        // The retry waits 2 seconds on the app's clock, which only moves when the test moves it.
+        var steps = 0
+        while (harness.graph.models.of(ModelProvider.CommandCode).size != 3 && steps++ < 80) {
+            rule.runOnUiThread { org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idleFor(java.time.Duration.ofMillis(250)) }
+            rule.waitForIdle()
+            Thread.sleep(20)
+        }
+        assertThat(harness.graph.models.of(ModelProvider.CommandCode)).hasSize(3)
+    }
+
     @Test fun disconnectingAsksForAKeyAgain() {
         harness.fake.update { it.copy(commandcode = it.commandcode.copy(connected = true, source = "user", keyHint = "cc_a…9f2b")) }
         harness.setContent(rule)

@@ -1,6 +1,6 @@
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router"
 import { FolderGit2, KeyRound, Plus, Settings2, X } from "lucide-react"
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { AgentAvatar } from "~/client/components/agent-avatar"
 import { PickersSkeleton } from "~/client/components/skeleton"
 import { Composer } from "~/client/components/composer"
@@ -36,7 +36,6 @@ function NewChat() {
   // The VPN the new chat's VM browser goes through: off unless picked.
   const [vpnId, setVpnId] = useState<string | null>(null)
   const [draft, setDraft] = useState<{ text: string; key: number } | undefined>()
-  const [error, setError] = useState<string | null>(null)
 
   const agents = state?.agents ?? []
   const agent = agents.find((candidate) => candidate.id === agentId)
@@ -85,15 +84,17 @@ function NewChat() {
     if (preselected && preselected.id !== agentId) pick(preselected)
   }, [agentParam, state?.agents.length])
 
+  // A chat made for a message that then wasn't sent: trying again sends to it rather than making another (same choices).
+  const unsent = useRef<{ key: string; sessionId: string } | null>(null)
+  // Rejects when the message wasn't sent: the composer puts it back with the reason.
   const start = async (text: string, attachments: ChatAttachment[]) => {
-    setError(null)
-    try {
-      const session = await stub.createSession({ ...choice, agentId, mcpServers, projectId, vpnId })
-      await stub.sendMessage(session.id, text, attachments.length ? attachments : undefined)
-      await navigate({ to: "/chat/$sessionId", params: { sessionId: session.id } })
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause))
-    }
+    const options = { ...choice, agentId, mcpServers, projectId, vpnId }
+    const key = JSON.stringify(options)
+    const sessionId = unsent.current?.key === key ? unsent.current.sessionId : (await stub.createSession(options)).id
+    unsent.current = { key, sessionId }
+    await stub.sendMessage(sessionId, text, attachments.length ? attachments : undefined)
+    unsent.current = null
+    void navigate({ to: "/chat/$sessionId", params: { sessionId } })
   }
 
   return (
@@ -217,7 +218,6 @@ function NewChat() {
       </div>
 
       <div className="mx-auto w-full max-w-2xl px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] md:px-4 md:pb-[max(1rem,env(safe-area-inset-bottom))]">
-        {error && <p className="mb-2 text-sm text-red-400">{error}</p>}
         <Composer
           autoFocus
           disabled={!connected}

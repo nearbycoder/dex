@@ -26,6 +26,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -221,16 +222,26 @@ class DexRepository(
         }
     }
 
-    /** The agent refreshes its model list from the providers; install a new one when its version changes. */
+    /**
+     * The agent refreshes its model list from the providers; install a new one when its version changes. A failed fetch
+     * is tried again (2 s, then up to a minute apart) until one lands or the version moves on.
+     */
     private suspend fun syncModels() {
-        state.map { it?.models?.version }.distinctUntilChanged().collect { version ->
-            if (version == null || version == models.version) return@collect
-            connected.first { it }
-            runCatching { api.modelCatalog() }.onSuccess { catalog ->
-                if (models.install(catalog)) {
-                    _modelsVersion.value = catalog.version
-                    withContext(Dispatchers.IO) { cache.saveModels(catalog) }
+        state.map { it?.models?.version }.distinctUntilChanged().collectLatest { version ->
+            if (version == null || version == models.version) return@collectLatest
+            var wait = 2_000L
+            while (true) {
+                connected.first { it }
+                val catalog = runCatching { api.modelCatalog() }.getOrNull()
+                if (catalog != null) {
+                    if (models.install(catalog)) {
+                        _modelsVersion.value = catalog.version
+                        withContext(Dispatchers.IO) { cache.saveModels(catalog) }
+                    }
+                    return@collectLatest
                 }
+                delay(wait)
+                wait = (wait * 2).coerceAtMost(60_000L)
             }
         }
     }
@@ -262,6 +273,9 @@ class DexRepository(
 
     /** Whether this chat is on screen here right now. */
     fun isShowing(sessionId: String) = visible.value && onScreen.value == sessionId
+
+    /** This chat is the one open, whether or not the app is in front. */
+    fun isOnScreen(sessionId: String) = onScreen.value == sessionId
 
     private val sent = java.util.concurrent.ConcurrentHashMap<String, Long>()
 

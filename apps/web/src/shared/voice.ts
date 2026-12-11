@@ -280,39 +280,104 @@ export interface PhonemesResponse {
   readonly sentences: ReadonlyArray<{ readonly text: string; readonly utterances: ReadonlyArray<Utterance> }>
 }
 
-const ABBREVIATIONS = /(?:\b(?:mr|mrs|ms|dr|prof|sr|jr|st|vs|etc|no|inc|ltd|co|e\.g|i\.e|a\.m|p\.m)|\b[A-Z])\.$/i
+/** Titles and Latin abbreviations, whose full stop ends no sentence ("Dr.", "e.g."). */
+const ABBREVIATIONS = ["mr", "mrs", "ms", "dr", "prof", "sr", "jr", "st", "vs", "etc", "inc", "ltd", "co", "e.g", "i.e", "a.m", "p.m"]
+/** Titles and Latin abbreviations ("Dr.", "e.g."), in any case. */
+const RE_ABBREVIATION = new RegExp(String.raw`\b(?:${ABBREVIATIONS.join("|").replace(/\./g, "\\.")})\.$`, "i")
+/** An initial ("J.", "É."): a capital letter on its own. */
+const RE_INITIAL = /(?<![\p{L}\p{N}_])\p{Lu}\.$/u
+/** "No." is the number sign before a number ("No. 5") and otherwise the word ("No. It's sunny."). */
+const RE_NUMBER_SIGN = /\bno\.$/i
+/** Inline marks before a word, which may yet turn out to be emphasis or code ("No. **5**"). */
+const RE_LEADING_MARKS = /^[*_~`]+/
+
+/** Whether the full stop that ends `before` is a title's, a Latin abbreviation's, or an initial's, whatever follows. */
+const endsInAbbreviation = (before: string) => RE_ABBREVIATION.test(before) || RE_INITIAL.test(before)
+
+/**
+ * Whether the full stop that ends `before` belongs to an abbreviation rather than ending a sentence, given the text
+ * after it (empty when that hasn't come yet).
+ */
+function abbreviated(before: string, after: string): boolean {
+  if (endsInAbbreviation(before)) return true
+  if (!RE_NUMBER_SIGN.test(before)) return false
+  const next = after.replace(RE_LEADING_MARKS, "")
+  return next === "" || /^\d/.test(next)
+}
+
+// Inline Markdown (links, images, tags, code, emphasis) never spans the end of a line or a sentence: a mark from
+// `.!?…`, the closing quotes and brackets after it, and a space. Nor does what its marks enclose start with a space
+// or with closers and a space, so taking the marks away can't make a sentence end where there was none ("x.`) y`").
+// So no text before a sentence's end can change as more of a reply streams in, and a stray `*` or backtick can't
+// swallow the sentences after it. The `(?!…)` guards step over other inline marks after the stop too ("[see *this.*
+// now](x)"), since a later step takes those away.
+//
+// They step over the full stop of a title, a Latin abbreviation, or an initial too ("**Dr. Smith**"), which
+// `abbreviated` decides from the text before it, so it ends no sentence however the reply goes on. Not "No.", which
+// depends on what follows, nor a stop with a closer after it ("(Dr.) Next"), which ends a sentence anyway. And the
+// word must stay a word of its own whatever marks go: it follows the start or a character that can't join it to the
+// word before, past any marks that may yet go (`*~`[`). A `_` that stays is a word's character, and a link's `)`
+// goes with the link ("[a](u)Dr." reads "aDr."). Nor is half of a surrogate pair such a character: Java's lookbehind
+// may start between the halves of a letter ("𝐀*Dr.").
+/** `ABBREVIATIONS` in any case, a letter at a time (`[dD][rR]`): an `i` flag would make `\p{Lu}` match any letter. */
+const ANY_CASE_ABBREVIATIONS = ABBREVIATIONS.map((word) =>
+  word.replace(/[a-z]/g, (letter) => `[${letter}${letter.toUpperCase()}]`).replace(/\./g, "\\.")
+).join("|")
+/** A title's, a Latin abbreviation's, or an initial's full stop that the guards step over, as above. */
+const ABBREVIATION_STOP = String.raw`(?:^|[^\p{L}\p{N}\p{Cs}_)*~${"`"}\[])[*~${"`"}\[]{0,4}(?:${ANY_CASE_ABBREVIATIONS}|\p{Lu})\.`
+/** Not a sentence's end: a mark from `.!?…` (but an abbreviation's stop), closing quotes, brackets, or `marks`, a space. */
+const noEnd = (marks: string) =>
+  String.raw`(?![!?…]["'”’)\]}${marks}]*\s|\.(?:(?<!${ABBREVIATION_STOP})["'”’)\]}${marks}]*|[${marks}]*["'”’)\]}]["'”’)\]}${marks}]*)\s)`
+/** Not closing quotes, brackets, or `marks` and then a space: what inline Markdown's marks enclose doesn't start so. */
+const noSpace = (marks: string) => String.raw`(?!["'”’)\]}${marks}]*\s)`
+const INLINE_MARKS = "*_~`"
 
 const RE_CODE_FENCE = /```[\s\S]*?(```|$)/g
 const RE_TABLE_LINE = /^\s*\|.*\|\s*$/gm
-const RE_IMAGE = /!\[[^\]]*\]\([^)]*\)/g
-const RE_LINK = /\[([^\]]+)\]\([^)]*\)/g
-const RE_HTML_TAG = /<[^>\n]+>/g
-const RE_INLINE_CODE = /`([^`]*)`/g
-const RE_HEADING = /^\s{0,3}#{1,6}\s+(.*)$/gm
-const RE_LIST_ITEM = /^\s*(?:[-*+]|\d+[.)])\s+(.*)$/gm
+const RE_IMAGE = new RegExp(String.raw`!\[(?:${noEnd(INLINE_MARKS)}[^\]\n<>])*\]\((?:${noEnd(INLINE_MARKS)}[^)\n<>])*\)`, "gu")
+const RE_LINK = new RegExp(
+  String.raw`\[${noSpace(INLINE_MARKS)}((?:${noEnd(INLINE_MARKS)}[^\]\n<>])+)\]\((?:${noEnd(INLINE_MARKS)}[^)\n<>])*\)`,
+  "gu"
+)
+/** An HTML tag starts with a letter (`<b>`, `</p>`, `<Card …/>`), so "a < b … c > d" isn't one. */
+const RE_HTML_TAG = new RegExp(String.raw`<\/?[A-Za-z](?:${noEnd(INLINE_MARKS)}[^<>\n])*>`, "gu")
+const RE_INLINE_CODE = new RegExp("`" + noSpace("*_~") + "((?:" + noEnd("*_~") + "[^`\\n])*)`", "gu")
+const RE_HEADING = /^[ \t]{0,3}#{1,6}[ \t]+(.*)$/gm
+const RE_LIST_ITEM = /^[ \t]*(?:[-*+]|\d+[.)])[ \t]+(.*)$/gm
 const RE_BLOCKQUOTE = /^\s*>\s?/gm
-const RE_EMPHASIS = /(\*\*|__|\*|_|~~)(?=\S)([^*_~\n]+?)\1/g
+/** `*a*`, `**a**`, `~~a~~` anywhere; `_a_` and `__a__` only around words, so snake_case and `get_user` keep theirs. */
+const RE_EMPHASIS = new RegExp(
+  String.raw`(?<![\p{L}\p{N}_])(__|_)${noSpace("`")}((?:${noEnd("`")}[^*_~\n])+?)\1(?![\p{L}\p{N}_])` +
+    String.raw`|(\*\*|\*|~~)${noSpace("`")}((?:${noEnd("`")}[^*_~\n])+?)\3`,
+  "gu"
+)
 const RE_URL = /https?:\/\/\S+/g
 const RE_HSPACE = /[ \t]+/g
 const RE_BLANK_LINES = /\n{2,}/g
-const RE_SENTENCE_SPLIT = /(?<=[.!?…]["')\]]?)\s+(?=["'([]?[A-Z0-9])/
+/**
+ * Where one sentence ends and the next begins: after `.!?…` and a closing quote or bracket, before a capital or a
+ * digit in any script, after any opening quotes, brackets, `¿` `¡`, or inline marks that may yet go ("Hi. **Bold**").
+ */
+const RE_SENTENCE_SPLIT = /(?<=[.!?…]["'”’)\]}]?)\s+(?=[*_~`"'“‘(\[¿¡]*[\p{Lu}\p{N}])/u
 const RE_HAS_WORD = /[\p{L}\p{N}]/u
 const RE_LIST_TRIGGER = /(?:^|\n)[ \t]*(?:[-*+]|\d+[.)])[ \t]/
 const RE_LOWER_ONLY = /^[a-z ,;:']+$/
 
 /**
- * Sentences, without breaking after titles, initials, or inside numbers.
+ * Sentences, without breaking after titles, initials, or inside numbers. A sentence starts with a capital letter or
+ * a digit in any script ("Élise", "¿Qué"), and "No." ends one unless a number follows.
  */
 export function sentences(text: string): string[] {
   const parts: string[] = []
+  const pieces = text.replace(/\s+/g, " ").trim().split(RE_SENTENCE_SPLIT)
   let current = ""
-  for (const piece of text.replace(/\s+/g, " ").trim().split(RE_SENTENCE_SPLIT)) {
+  pieces.forEach((piece, index) => {
     current = current ? `${current} ${piece}` : piece
-    if (!ABBREVIATIONS.test(current)) {
+    if (!abbreviated(current, pieces[index + 1] ?? "")) {
       parts.push(current)
       current = ""
     }
-  }
+  })
   if (current) parts.push(current)
   return parts.filter((part) => RE_HAS_WORD.test(part))
 }
@@ -325,74 +390,93 @@ export function finished(text: string): string {
   const body = text.replace(/\s+$/, "")
   if (!body) return text
   const last = body.split(/\s+/).pop()!
-  const marked = RE_HAS_WORD.test(last) ? /[.!?…,;:]["'”’)\]»]*$/.test(last) : /[.!?…]/.test(last) || /^[,;:]$/.test(last)
+  const marked = RE_HAS_WORD.test(last) ? /[.!?…,;:]["'”’)\]»*_~`]*$/.test(last) : /[.!?…]/.test(last) || /^[,;:]$/.test(last)
   return marked ? text : `${body}.`
 }
 
 /**
  * What of a reply's Markdown can be read aloud: code, tables, images, and UI cards are left out, links read as their
- * text, and the marks around words go.
+ * text, and the marks around words go. As in Markdown, a line's own marks (a heading's, a list item's, a quote's) are
+ * read from the line as written, before what's inside it, so taking away an image or tag can't make one.
  */
 export function speakable(markdown: string): string {
   let s = markdown
   if (s.includes("```")) s = s.replace(RE_CODE_FENCE, " ")
   if (s.includes("|")) s = s.replace(RE_TABLE_LINE, " ")
+  if (s.includes("#")) s = s.replace(RE_HEADING, "$1.")
+  if (RE_LIST_TRIGGER.test(s)) s = s.replace(RE_LIST_ITEM, (_, item: string) => finished(item))
+  if (s.includes(">")) s = s.replace(RE_BLOCKQUOTE, "")
   if (s.includes("![")) s = s.replace(RE_IMAGE, " ")
   if (s.includes("](")) s = s.replace(RE_LINK, "$1")
   if (s.includes("<")) s = s.replace(RE_HTML_TAG, " ")
   if (s.includes("`")) s = s.replace(RE_INLINE_CODE, "$1")
-  if (s.includes("#")) s = s.replace(RE_HEADING, "$1.")
-  if (RE_LIST_TRIGGER.test(s)) s = s.replace(RE_LIST_ITEM, (_, item: string) => finished(item))
-  if (s.includes(">")) s = s.replace(RE_BLOCKQUOTE, "")
-  if (s.includes("*") || s.includes("_") || s.includes("~")) s = s.replace(RE_EMPHASIS, "$2")
+  if (s.includes("*") || s.includes("_") || s.includes("~")) {
+    s = s.replace(RE_EMPHASIS, (_, _under: string, underlined?: string, _mark?: string, marked?: string) => underlined ?? marked ?? "")
+  }
   if (s.includes("http")) s = s.replace(RE_URL, "a link")
   return s.replace(RE_HSPACE, " ").replace(RE_BLANK_LINES, "\n").trim()
 }
 
-/** Finds the rightmost safe raw-Markdown sentence/paragraph cut in `tail` outside fences, code, links, tags, and emphasis. */
-function findSafeRawCut(tail: string): number {
-  let inFence = false, inCode = false, inTag = false, star = false, under = false, tilde = false, pipe = false, depth = 0
+/** Stands for where a reply so far ends, so what `speakable` adds at a line's end (a heading's or item's stop) is left off. */
+const END_OF_SO_FAR = "\uE000"
+/** A line that may yet be a table row, which isn't read. */
+const RE_TABLE_START = /^\s*\|/
+/**
+ * A line so far that may yet be the mark of a list item or heading ("1.", "-", "##"), which isn't read, also as the
+ * start of a heading's text ("# 1."): `speakable` takes a list item's mark from it too.
+ */
+const RE_LINE_MARK_START = /^[ \t]*(?:#{1,6}[ \t]+)?(?:[-*+]|\d+[.)]?|#{1,6})$/
+
+/**
+ * A reply so far without a code fence that's still open (`speakable` leaves it out anyway, but it would take the end
+ * mark with it), a table row still coming in, or a line that may yet start with a list item's or heading's mark.
+ */
+function settledPart(markdown: string): string {
+  // Fences pair up as RE_CODE_FENCE takes them; a line break inside one doesn't end the line it's in.
+  let open = -1
+  let lineStart = 0
+  for (let at = 0; at < markdown.length; at++) {
+    if (markdown.startsWith("```", at)) {
+      open = open < 0 ? at : -1
+      at += 2
+    } else if (open < 0 && markdown[at] === "\n") {
+      lineStart = at + 1
+    }
+  }
+  const text = open < 0 ? markdown : markdown.slice(0, open)
+  const lastLine = text.slice(lineStart)
+  return RE_TABLE_START.test(lastLine) || RE_LINE_MARK_START.test(lastLine) ? text.slice(0, lineStart) : text
+}
+
+/**
+ * What can be read aloud of a reply that is still streaming in. Up to its last sentence end or line break it is the
+ * start of `speakable` of the whole reply, however the reply goes on (inline Markdown never spans one); after that,
+ * the words may still change. A table row still coming in isn't in it, nor the stop `speakable` gives a heading or
+ * list item when its line is over.
+ */
+export function speakableSoFar(markdown: string): string {
+  const clean = speakable(settledPart(markdown) + END_OF_SO_FAR)
+  const end = clean.lastIndexOf(END_OF_SO_FAR)
+  // An address takes the mark (and a line's stop) with it; it reads "a link" however it goes on.
+  return (end < 0 ? clean : clean.slice(0, end)).trim()
+}
+
+/**
+ * The start of the last paragraph of `tail` outside a code fence (-1 if none). Inline Markdown never spans a line
+ * and line rules start at one, so Markdown before and after it cleans the same as the whole.
+ */
+function lastParagraphStart(tail: string): number {
+  let inFence = false
   let best = -1
   for (let i = 0, n = tail.length; i < n; i++) {
-    const ch = tail[i]!
-    if (ch === "\n") {
-      inTag = star = under = tilde = pipe = false
-      if (!inFence && !inCode && depth === 0 && tail[i + 1] === "\n") {
-        let j = i + 2
-        while (j < n && tail[j] === "\n") j++
-        if (j < n) best = j
-      }
-      continue
-    }
-    if (!inCode && ch === "`" && tail[i + 1] === "`" && tail[i + 2] === "`") { inFence = !inFence; i += 2; continue }
-    if (inFence) continue
-    if (ch === "`") { inCode = !inCode; continue }
-    if (inCode) continue
-    if (ch === "<") { inTag = true; continue }
-    if (ch === ">") { inTag = false; continue }
-    if (inTag) continue
-    if (ch === "[" || (ch === "(" && tail[i - 1] === "]")) { depth++; continue }
-    if ((ch === "]" || ch === ")") && depth > 0) { depth--; continue }
-    if (ch === "|") { pipe = true; continue }
-    if (ch === "*") { if (tail[i + 1] === "*") i++; star = !star; continue }
-    if (ch === "_") { if (tail[i + 1] === "_") i++; under = !under; continue }
-    if (ch === "~" && tail[i + 1] === "~") { tilde = !tilde; i++; continue }
-    if ((ch === " " || ch === "\t") && depth === 0 && !star && !under && !tilde && !pipe && i > 0) {
-      let endIdx = i - 1
-      let prev = tail[endIdx]!
-      if (prev === '"' || prev === "'" || prev === ")" || prev === "]") prev = endIdx > 0 ? tail[--endIdx]! : ""
-      if (prev === "." || prev === "!" || prev === "?" || prev === "…") {
-        let j = i + 1
-        while (j < n && (tail[j] === " " || tail[j] === "\t")) j++
-        if (j < n) {
-          let nextCh = tail[j]!
-          if (nextCh === '"' || nextCh === "'" || nextCh === "(" || nextCh === "[") nextCh = j + 1 < n ? tail[j + 1]! : ""
-          const code = nextCh.charCodeAt(0)
-          if (((code >= 65 && code <= 90) || (code >= 48 && code <= 57)) && !ABBREVIATIONS.test(tail.slice(Math.max(0, i - 16), i))) {
-            best = j
-          }
-        }
-      }
+    if (tail.startsWith("```", i)) {
+      inFence = !inFence
+      i += 2
+    } else if (!inFence && tail[i] === "\n" && tail[i + 1] === "\n") {
+      let j = i + 2
+      while (j < n && tail[j] === "\n") j++
+      if (j < n) best = j
+      i = j - 1
     }
   }
   return best
@@ -400,8 +484,9 @@ function findSafeRawCut(tail: string): number {
 
 /**
  * Cuts a reply into sentences while it streams: `take` returns the sentences complete so far that haven't been
- * taken (a sentence is complete once text follows it), `rest` what's left once the reply has ended. Advances a safe
- * raw-text commit cursor so streaming stays O(L) instead of O(L²).
+ * taken (a sentence is complete once text follows it), `rest` what's left once the reply has ended. Together they
+ * are `sentences(speakable(reply))`, each once. Advances a raw-text commit cursor at paragraph starts so streaming
+ * stays O(L) instead of O(L²).
  */
 export function sentenceStream() {
   let last = "", rawOffset = 0, headAnchor = "", cutAnchor = "", lastTail = "", tailSaid = ""
@@ -428,23 +513,23 @@ export function sentenceStream() {
       : text.startsWith(headAnchor) && text.startsWith(cutAnchor, rawOffset - cutAnchor.length) && text.startsWith(lastTail, rawOffset)))
     const prevLen = last.length
     last = text
+    // Until the reply is over, only what can't change: the last sentence may still be growing.
+    const split = (markdown: string) => (isFinal ? sentences(speakable(markdown)) : sentences(speakableSoFar(markdown)).slice(0, -1))
     if (!appended) {
       rawOffset = 0; headAnchor = ""; cutAnchor = ""; lastTail = text
       const allPrior = [...committed, ...tailSaidList]
-      const list = sentences(speakable(text))
-      const res = diff(isFinal ? list : list.slice(0, -1), allPrior, allPrior.join(" "))
+      const res = diff(split(text), allPrior, allPrior.join(" "))
       committed.length = 0; tailSaidList = res.list; tailSaid = res.joined
       return res.next
     }
     const tail = rawOffset > 0 ? text.slice(rawOffset) : text
     lastTail = tail
     if (!isFinal && prevLen > 0 && RE_LOWER_ONLY.test(text.slice(prevLen))) return []
-    const list = sentences(speakable(tail))
-    const res = diff(isFinal ? list : list.slice(0, -1), tailSaidList, tailSaid)
+    const res = diff(split(tail), tailSaidList, tailSaid)
     tailSaidList = res.list
     tailSaid = res.joined
     if (res.next.length > 0 && !isFinal && tail.length > 160) {
-      const cut = findSafeRawCut(tail)
+      const cut = lastParagraphStart(tail)
       if (cut > 0) {
         const pre = sentences(speakable(tail.slice(0, cut)))
         if (pre.length > 0 && pre.length <= tailSaidList.length && pre.every((s, i) => tailSaidList[i] === s)) {
@@ -469,8 +554,53 @@ export function sentenceStream() {
 
 const RE_WORD_COUNT = /[\p{L}\p{N}']+/gu
 const RE_LETTER_OR_DIGIT = /[\p{L}\p{N}]/u
-const RE_TRAIL_DIGIT = /\d\.\s*$/
+/** A list item's number ("1."), held for the item it numbers. */
+const RE_ITEM_NUMBER = /^\d+\.$/
+/** Marks of inline Markdown, which more of a reply may still pair up differently. */
+const RE_OPEN_MARK = /[*_~`<[]/
 const RE_CLAUSE_CHARS = /^[,;:—–]$/
+/** Closing quotes and brackets: a stop before one ends a sentence, after an abbreviation too. */
+const SENTENCE_CLOSERS = `"'”’)]}`
+/** What may stand between a sentence's last mark and the space after it: closing quotes and brackets, inline marks. */
+const AFTER_SENTENCE_MARK = `${SENTENCE_CLOSERS}*_~\``
+
+/**
+ * Whether the full stop at `stop` of a reply's Markdown may be one that inline Markdown's guards step over: after a
+ * title, a Latin abbreviation, or an initial, as written or once a code span or link that ends at it goes ("`Dr`.",
+ * "[Dr](u)."). What comes before the word may change too, so this doesn't ask that it can't join the word before.
+ */
+function mayBeAbbreviationStop(markdown: string, stop: number): boolean {
+  // Enough for the longest ("prof.") and what's before it.
+  const before = markdown.slice(Math.max(0, stop - 5), stop + 1)
+  return endsInAbbreviation(before) || /[`)]\.$/.test(before)
+}
+
+/**
+ * Whether the last sentence of a reply so far (after its last sentence end or line break) has inline Markdown in it.
+ * More of the reply may still pair its marks up differently (a `*` an image takes, a backtick that opens a fence), and
+ * change the words before a clause pause in it; a sentence end or a line break bounds them. An abbreviation's stop
+ * doesn't ("**See Dr. Smith, who …").
+ */
+function lastSentenceHasMarks(markdown: string): boolean {
+  for (let at = markdown.length - 1; at >= 0; at--) {
+    const ch = markdown[at]!
+    if (ch === "\n") return false
+    if (/\s/.test(ch)) {
+      let before = at - 1
+      let closed = false
+      for (; before >= 0 && AFTER_SENTENCE_MARK.includes(markdown[before]!); before--) {
+        closed ||= SENTENCE_CLOSERS.includes(markdown[before]!)
+      }
+      const stop = markdown[before]
+      if (stop !== undefined && ".!?…".includes(stop) && (stop !== "." || closed || !mayBeAbbreviationStop(markdown, before))) {
+        return false
+      }
+    } else if (RE_OPEN_MARK.test(ch)) {
+      return true
+    }
+  }
+  return false
+}
 
 /**
  * A run-on sentence is split at a clause pause (`,` `;` `:` `—` `–`) once the part before it is at least this long
@@ -486,16 +616,20 @@ export const CLAUSE_MIN_WORDS = 18
  * Streaming phrase splitter for live voice calls:
  * - Emits a completed sentence as soon as whitespace follows `.`, `!`, `?`, or `…` (no waiting for sentence 2).
  * - Reads sentences whole. Only a long run-on sentence is split, at a clause pause, once the part before it has
- *   reached FIRST_CLAUSE_MIN_* (the first phrase of a reply) or CLAUSE_MIN_* (later ones).
+ *   reached FIRST_CLAUSE_MIN_* (the first phrase of a reply) or CLAUSE_MIN_* (later ones), and while the reply streams
+ *   in, only when its last sentence has no inline Markdown that may still change.
+ * - Reads only what more of the reply can't change (`speakableSoFar`), so together the phrases are
+ *   `speakable(reply)`, each word once, however the reply arrives.
  */
 export function phraseStream() {
   let lastRaw = ""
-  let emittedText = ""
+  /** The cleaned text read so far, without the space after it: the start of every cleaned text after it. */
+  let readText = ""
   let emittedCount = 0
 
   const countWords = (s: string) => (s.match(RE_WORD_COUNT) ?? []).length
 
-  const findNextFlush = (remaining: string, isFirst: boolean, hasTrailingBreak: boolean): number => {
+  const findNextFlush = (remaining: string, isFirst: boolean, hasTrailingBreak: boolean, clausesSettled: boolean): number => {
     const minClauseWords = isFirst ? FIRST_CLAUSE_MIN_WORDS : CLAUSE_MIN_WORDS
     const minClauseChars = isFirst ? FIRST_CLAUSE_MIN_CHARS : CLAUSE_MIN_CHARS
     for (let i = 0; i < remaining.length; i++) {
@@ -513,14 +647,12 @@ export function phraseStream() {
         const followedBySpace = (end < remaining.length && /\s/.test(remaining[end]!)) || (end === remaining.length && hasTrailingBreak)
         if (followedBySpace) {
           const candidate = remaining.slice(0, end).trim()
-          if (ch === "." && (ABBREVIATIONS.test(candidate) || RE_TRAIL_DIGIT.test(candidate))) {
+          let next = end
+          while (next < remaining.length && /\s/.test(remaining[next]!)) next++
+          if (ch === "." && (abbreviated(candidate, remaining.slice(next)) || RE_ITEM_NUMBER.test(candidate))) {
             continue
           }
-          if (RE_LETTER_OR_DIGIT.test(candidate)) {
-            let next = end
-            while (next < remaining.length && /\s/.test(remaining[next]!)) next++
-            return next
-          }
+          if (RE_LETTER_OR_DIGIT.test(candidate)) return next
         }
         continue
       }
@@ -532,7 +664,7 @@ export function phraseStream() {
           while (next < remaining.length && /\s/.test(remaining[next]!)) next++
           if (next < remaining.length) {
             const candidate = remaining.slice(0, end).trim()
-            if (candidate.length >= minClauseChars && countWords(candidate) >= minClauseWords) {
+            if (clausesSettled && candidate.length >= minClauseChars && countWords(candidate) >= minClauseWords) {
               return next
             }
           }
@@ -545,35 +677,32 @@ export function phraseStream() {
   const run = (raw: string, isFinal: boolean): string[] => {
     if (!isFinal && raw === lastRaw) return []
     lastRaw = raw
-    const hasTrailingBreak = /\s$/.test(raw)
-    const clean = speakable(raw)
+    const settled = isFinal ? raw : settledPart(raw)
+    // What's left off for now (an open code fence, a line that may yet be a table row or a list item) comes after a break.
+    const hasTrailingBreak = settled !== raw || /\s$/.test(raw)
+    const clausesSettled = isFinal || !lastSentenceHasMarks(settled)
+    const clean = isFinal ? speakable(raw) : speakableSoFar(settled)
     if (!clean) return []
-    if (!clean.startsWith(emittedText)) {
-      // Streaming markdown rewrote an earlier span (e.g. closing emphasis): keep our cursor bounded safely.
-      const common = (() => {
-        let k = 0
-        const lim = Math.min(clean.length, emittedText.length)
-        while (k < lim && clean[k] === emittedText[k]) k++
-        return k
-      })()
-      emittedText = clean.slice(0, common)
-    }
-    let remaining = clean.slice(emittedText.length)
+    // What was read stays the start of the text as more streams in, so reading goes on where it stopped. A reply that
+    // was rewritten rather than continued isn't read again from where they differ.
+    if (!clean.startsWith(readText)) readText = clean.slice(0, readText.length)
+    let remaining = clean.slice(readText.length)
     const out: string[] = []
     while (remaining.length > 0) {
-      const cut = findNextFlush(remaining, emittedCount === 0, hasTrailingBreak)
+      const cut = findNextFlush(remaining, emittedCount === 0, hasTrailingBreak, clausesSettled)
       if (cut <= 0) break
       const piece = remaining.slice(0, cut).trim()
-      emittedText += remaining.slice(0, cut)
+      readText += remaining.slice(0, cut)
       remaining = remaining.slice(cut)
       if (piece && RE_LETTER_OR_DIGIT.test(piece)) {
         out.push(piece)
         emittedCount++
       }
     }
+    readText = readText.trimEnd()
     if (isFinal) {
       const tail = remaining.trim()
-      emittedText = clean
+      readText = clean
       if (tail && RE_LETTER_OR_DIGIT.test(tail)) {
         out.push(tail)
         emittedCount++
@@ -687,7 +816,7 @@ export function splitVoiceChunks(text: string, firstMaxChars = 240, nextMaxChars
     for (let i = window.length - 1; i >= minCut; i--) {
       if (/[.!?…]/.test(window[i - 1]!) && /\s/.test(window[i]!)) {
         const head = window.slice(0, i).trim()
-        if (!ABBREVIATIONS.test(head)) {
+        if (!abbreviated(head, rest.slice(i).trimStart())) {
           cut = i
           break
         }

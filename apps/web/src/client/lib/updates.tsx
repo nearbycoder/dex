@@ -1,5 +1,6 @@
 import { RefreshCw } from "lucide-react"
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react"
+import { hasUnsaved } from "./unsaved"
 
 /**
  * Notices a deploy while the app is open. A Home Screen app is rarely closed: it resumes from the background on
@@ -28,13 +29,15 @@ async function latestBuild(): Promise<string | null> {
 /**
  * Whether a reload would lose nothing: only on the chat pages (other pages are forms with unsaved edits), only with
  * nothing typed there (drafts live only in the page), and not while a text box has focus: an empty, focused box is
- * where typing or a voice-to-text app's paste is about to land, and a reload then threw that text away.
+ * where typing or a voice-to-text app's paste is about to land, and a reload then threw that text away. Nor while
+ * something the page holds isn't in a text box (attachments, a voice call, a recording: see unsaved.ts).
  */
 const safeToReload = () => {
   const focused = document.activeElement
   const editing = focused instanceof HTMLTextAreaElement || focused instanceof HTMLInputElement || (focused instanceof HTMLElement && focused.isContentEditable)
   return (
     !editing &&
+    !hasUnsaved() &&
     /^\/chat(\/|$)/.test(location.pathname) &&
     ![
       ...document.querySelectorAll<HTMLInputElement | HTMLTextAreaElement>(

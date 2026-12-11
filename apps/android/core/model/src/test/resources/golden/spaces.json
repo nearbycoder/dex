@@ -89,13 +89,47 @@
      "title": "Fix CI",
      "threadId": "chat-b2",
      "outcome": "failed",
-     "body": ""
+     "body": "---\n\nnot an update"
     }
    ]
   },
   {
    "input": "[Space update] Thread “Multi\nline” (chat-m) finished.\n\nbody\n\n---\n\nmore",
    "updates": []
+  },
+  {
+   "input": "[Space update] Thread “Docs” (chat-d4) finished.\n\nIntro.\n\n---\n\nAfter the rule.\n\n---\n\n[Space update] is quoted here.",
+   "updates": [
+    {
+     "title": "Docs",
+     "threadId": "chat-d4",
+     "outcome": "finished",
+     "body": "Intro.\n\n---\n\nAfter the rule.\n\n---\n\n[Space update] is quoted here."
+    }
+   ]
+  },
+  {
+   "input": "[Space update] Thread “Docs” (chat-d4) finished.\n\nIntro.\n\n---\n\nAfter the rule.\n\n---\n\n[Space update] is quoted here.\n\n---\n\n[Space update] Thread “Fix CI” (chat-b2) failed.\n\n---\n\n[Space update] Thread “Docs” (chat-d4) finished.\n\nIntro.\n\n---\n\nAfter the rule.\n\n---\n\n[Space update] is quoted here.",
+   "updates": [
+    {
+     "title": "Docs",
+     "threadId": "chat-d4",
+     "outcome": "finished",
+     "body": "Intro.\n\n---\n\nAfter the rule.\n\n---\n\n[Space update] is quoted here."
+    },
+    {
+     "title": "Fix CI",
+     "threadId": "chat-b2",
+     "outcome": "failed",
+     "body": ""
+    },
+    {
+     "title": "Docs",
+     "threadId": "chat-d4",
+     "outcome": "finished",
+     "body": "Intro.\n\n---\n\nAfter the rule.\n\n---\n\n[Space update] is quoted here."
+    }
+   ]
   },
   {
    "input": "plain message",

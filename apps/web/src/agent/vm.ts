@@ -111,6 +111,7 @@ interface VmRow {
   last_active: number | null
   provisioned: number
   setup_error: string | null
+  create_key: string | null
   [key: string]: SqlStorageValue
 }
 
@@ -137,7 +138,21 @@ const toActivity = (row: ActivityRow): VmActivity => ({
   output: row.output
 })
 
-const sleep = (ms: number, signal?: AbortSignal) => {
+/** Resolves once `work` settles either way, or rejects with the signal's reason as soon as it aborts. */
+const settled = (work: Promise<unknown>, signal?: AbortSignal) =>
+  new Promise<void>((resolve, reject) => {
+    const stop = () => reject(signal!.reason)
+    signal?.addEventListener("abort", stop, { once: true })
+    void work
+      .catch(() => undefined)
+      .then(() => {
+        signal?.removeEventListener("abort", stop)
+        resolve()
+      })
+  })
+
+/** Waits `ms`, or rejects with the signal's reason as soon as it aborts (and leaves no listener behind either way). */
+export const sleep = (ms: number, signal?: AbortSignal) => {
   if (signal?.aborted) return Promise.reject(signal.reason)
   return new Promise<void>((resolve, reject) => {
     const onAbort = () => {
@@ -173,6 +188,9 @@ export const migrateVmTables = (sql: SqlStorage) => {
     title TEXT NOT NULL, status TEXT NOT NULL, exit_code INTEGER, output TEXT NOT NULL DEFAULT '')`)
   const columns = sql.exec<{ name: string }>(`PRAGMA table_info(dex_vm_activity)`).toArray().map((column) => column.name)
   if (!columns.includes("vm_key")) sql.exec(`ALTER TABLE dex_vm_activity ADD COLUMN vm_key TEXT NOT NULL DEFAULT '${SHARED_VM}'`)
+  // The idempotency key of a create request whose answer hasn't come back (see VmManager.createSandbox).
+  const vmColumns = sql.exec<{ name: string }>(`PRAGMA table_info(dex_vms)`).toArray().map((column) => column.name)
+  if (!vmColumns.includes("create_key")) sql.exec(`ALTER TABLE dex_vms ADD COLUMN create_key TEXT`)
   sql.exec(`CREATE INDEX IF NOT EXISTS dex_vm_activity_key ON dex_vm_activity (vm_key, id)`)
   sql.exec(`CREATE TABLE IF NOT EXISTS dex_vm (key TEXT PRIMARY KEY, value TEXT NOT NULL)`)
   const legacy = new Map(sql.exec<{ key: string; value: string }>(`SELECT key, value FROM dex_vm`).toArray().map((row) => [row.key, row.value]))
@@ -218,6 +236,10 @@ export const storedVmKeys = (sql: SqlStorage) => sql.exec<{ vm_key: string }>(`S
 export class VmManager {
   private info: VmInfo
   private starting: Promise<Sandbox> | null = null
+  /** The start under way: how many callers wait for it, their progress listeners, and how to stop it. */
+  private startRun: { abort: AbortController; waiters: number; listeners: Set<(message: string) => void> } | null = null
+  /** A delete under way; nothing starts the VM until it's done. */
+  private destroying: Promise<void> | null = null
   private lastExtend = 0
   /** Operations running on the VM; it never idle-stops while this is above zero. */
   private inFlight = 0
@@ -253,8 +275,8 @@ export class VmManager {
 
   private setSandboxId(id: string | null) {
     this.ensureRow()
-    // A new sandbox starts unprepared.
-    if (id) this.host.sql.exec(`UPDATE dex_vms SET sandbox_id = ?, provisioned = 0, setup_error = NULL WHERE vm_key = ?`, id, this.key)
+    // A new sandbox starts unprepared, and the create request that made it is answered.
+    if (id) this.host.sql.exec(`UPDATE dex_vms SET sandbox_id = ?, provisioned = 0, setup_error = NULL, create_key = NULL WHERE vm_key = ?`, id, this.key)
     else this.host.sql.exec(`UPDATE dex_vms SET sandbox_id = NULL WHERE vm_key = ?`, this.key)
   }
 
@@ -447,22 +469,63 @@ export class VmManager {
   }
 
   /**
-   * The running, prepared VM: created, resumed, set up, or waited on as needed. Concurrent callers share one start.
-   * `copy` creates a VM that doesn't exist yet from another VM's saved disk (see `saveCopy`) instead of the template;
-   * one that exists just starts.
+   * The running, prepared VM: created, resumed, set up, or waited on as needed. Concurrent callers share one start;
+   * each one's `signal` ends only its own wait, and the start stops once no caller waits for it. `copy` creates a VM
+   * that doesn't exist yet from another VM's saved disk (see `saveCopy`) instead of the template; one that exists just
+   * starts.
    */
   ensureRunning(onProgress?: (message: string) => void, signal?: AbortSignal, copy?: VmCopy): Promise<Sandbox> {
     if (!this.host.configured()) return Promise.reject(new Error("No boat.dev key: connect yours in Settings → Cloud VMs."))
-    this.starting ??= this.start(onProgress, signal, copy)
-      .then(async (sandbox) => {
-        await this.prepare(sandbox, onProgress, signal)
-        this.touch()
-        return sandbox
-      })
-      .finally(() => {
-        this.starting = null
-      })
-    return this.starting
+    if (signal?.aborted) return Promise.reject(signal.reason)
+    if (this.destroying) return Promise.reject(new Error("This VM is being deleted."))
+    // The start under way may be making this VM from the template.
+    if (copy && this.starting) return Promise.reject(new Error("This VM is already starting, so it can't start as a copy of another VM."))
+    // Everyone stopped waiting for the start under way, so it's winding down (recording any VM it made): start afresh
+    // once it has, rather than share its fate.
+    if (this.startRun?.abort.signal.aborted) return settled(this.starting!, signal).then(() => this.ensureRunning(onProgress, signal, copy))
+    if (!this.starting) {
+      const run = { abort: new AbortController(), waiters: 0, listeners: new Set<(message: string) => void>() }
+      const progress = (message: string) => {
+        for (const listener of run.listeners) listener(message)
+      }
+      this.startRun = run
+      this.starting = this.start(progress, run.abort.signal, copy)
+        .then(async (sandbox) => {
+          await this.prepare(sandbox, progress, run.abort.signal)
+          this.touch()
+          return sandbox
+        })
+        .finally(() => {
+          this.starting = null
+          this.startRun = null
+        })
+    }
+    const starting = this.starting
+    const run = this.startRun!
+    run.waiters++
+    if (onProgress) run.listeners.add(onProgress)
+    return new Promise<Sandbox>((resolve, reject) => {
+      let waiting = true
+      const leave = () => {
+        if (!waiting) return false
+        waiting = false
+        signal?.removeEventListener("abort", stopWaiting)
+        if (onProgress) run.listeners.delete(onProgress)
+        run.waiters--
+        return true
+      }
+      const stopWaiting = () => {
+        if (!leave()) return
+        if (run.waiters === 0) run.abort.abort(signal!.reason)
+        reject(signal!.reason)
+      }
+      signal?.addEventListener("abort", stopWaiting, { once: true })
+      starting.then(
+        (sandbox) => leave() && resolve(sandbox),
+        // Stopped by a delete: say so, rather than how the step it was on was interrupted.
+        (error: unknown) => leave() && reject(run.abort.signal.aborted ? run.abort.signal.reason : error)
+      )
+    })
   }
 
   private async start(onProgress?: (message: string) => void, signal?: AbortSignal, copy?: VmCopy): Promise<Sandbox> {
@@ -495,13 +558,11 @@ export class VmManager {
         // A copy starts from the other VM's saved disk; otherwise from Dex's template when the account has one (the
         // desktop stream is already installed), else boat's base image.
         const from = copy?.snapshot ?? (await this.host.template?.()) ?? undefined
-        const created = await withRoom(() => boat((client) => client.create({ type: size, ttlSeconds, idempotencyKey: crypto.randomUUID(), from }))).catch(
-          (error: unknown) => {
-            if (copy || !from || !(error instanceof BoatError && error.status === 404)) throw error
-            this.host.templateMissing?.()
-            return withRoom(() => boat((client) => client.create({ type: size, ttlSeconds, idempotencyKey: crypto.randomUUID() })))
-          }
-        )
+        const created = await withRoom(() => this.createSandbox({ type: size, ttlSeconds, from })).catch((error: unknown) => {
+          if (copy || !from || !(error instanceof BoatError && error.status === 404)) throw error
+          this.host.templateMissing?.()
+          return withRoom(() => this.createSandbox({ type: size, ttlSeconds }))
+        })
         this.setSandboxId(created.id)
         if (copy?.provisioned) {
           // The copied disk already has the source's setup (GitHub sign-in, the project's repos).
@@ -555,6 +616,25 @@ export class VmManager {
     this.setSandboxId(null)
     await this.host.run(BoatClient.use((client) => client.remove(id))).catch(() => undefined)
     return create()
+  }
+
+  /**
+   * One create request, made so that a VM boat makes is never lost track of: its idempotency key is saved before it's
+   * sent, and stopping the start doesn't cut it off (the VM is recorded, then the start stops). If the answer never
+   * comes (Dex restarted, the connection dropped), the next start sends the same key and gets that VM back.
+   */
+  private async createSandbox(options: { type: VmSize; ttlSeconds: number; from?: string }): Promise<Sandbox> {
+    const idempotencyKey = this.row()?.create_key ?? crypto.randomUUID()
+    this.host.sql.exec(`UPDATE dex_vms SET create_key = ? WHERE vm_key = ?`, idempotencyKey, this.key)
+    try {
+      return await this.host.run(BoatClient.use((client) => client.create({ ...options, idempotencyKey })))
+    } catch (error) {
+      // boat answered that it made nothing, so the next request is a new one.
+      if (error instanceof BoatError && error.status >= 400 && error.status < 500) {
+        this.host.sql.exec(`UPDATE dex_vms SET create_key = NULL WHERE vm_key = ?`, this.key)
+      }
+      throw error
+    }
   }
 
   /**
@@ -725,7 +805,24 @@ export class VmManager {
   }
 
   /** Deletes the VM and its disk. `forget` also drops its row and activity, e.g. when its chat is deleted. */
-  async destroy(actor: VmActivity["actor"] = "user", { forget = false } = {}) {
+  destroy(actor: VmActivity["actor"] = "user", { forget = false } = {}): Promise<void> {
+    const previous = this.destroying
+    const destroying: Promise<void> = (async () => {
+      await previous?.catch(() => undefined)
+      // A start under way would bring the VM back: stop it, and let whatever it made be recorded so it's deleted too.
+      if (this.starting) {
+        this.startRun?.abort.abort(new Error("The VM was deleted."))
+        await this.starting.catch(() => undefined)
+      }
+      await this.destroyNow(actor, forget)
+    })().finally(() => {
+      if (this.destroying === destroying) this.destroying = null
+    })
+    this.destroying = destroying
+    return destroying
+  }
+
+  private async destroyNow(actor: VmActivity["actor"], forget: boolean) {
     const id = this.sandboxId()
     const remove = async () => {
       if (id) {

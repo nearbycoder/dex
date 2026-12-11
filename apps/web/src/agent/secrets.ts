@@ -16,6 +16,42 @@ export const secretName = (field: string) =>
 
 const envName = (name: string) => `DEX_SECRET_${name.toUpperCase().replace(/[^A-Z0-9]/g, "_")}`
 const shellQuote = (value: string) => `'${value.replace(/'/g, `'\\''`)}'`
+const escapeRegExp = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+
+/** A chat secret's placeholder as `mask` writes it; a later mask (the account secrets') leaves these alone. */
+const MASKED = String.raw`\{\{secret:[a-z0-9_-]{1,64}\}\}`
+
+/** Values shorter than this aren't masked: they'd turn up in ordinary output too often. */
+const MIN_MASKED = 4
+
+type Masker = (text: string) => string
+
+/**
+ * Swaps each value (keys of `names`, which maps values to secret names) in a text for its placeholder, in one pass:
+ * where several values start at the same place the longest wins, and placeholders already in the text stay as they
+ * are. Replacing one value after another would let a shorter value match inside the placeholder just written for a
+ * longer one (a value that's another secret's name).
+ */
+function masker(names: ReadonlyMap<string, string>, placeholder: (name: string) => string): Masker | null {
+  const values = [...names.keys()].filter((value) => value.length >= MIN_MASKED)
+  if (!values.length) return null
+  const pattern = new RegExp(`${values.sort((a, b) => b.length - a.length).map(escapeRegExp).join("|")}|${MASKED}`, "g")
+  return (text) =>
+    text.replace(pattern, (match) => {
+      const name = names.get(match)
+      return name === undefined ? match : placeholder(name)
+    })
+}
+
+/**
+ * Values to mask, by value: the current ones and any they replaced since being loaded, because a command started
+ * before a change can still print the old value.
+ */
+function remembered(seen: Map<string, string> | undefined, values: ReadonlyMap<string, string>) {
+  const names = seen ?? new Map<string, string>()
+  for (const [name, value] of values) names.set(value, name)
+  return names
+}
 
 export interface SecretHost {
   readonly sql: SqlStorage
@@ -24,14 +60,26 @@ export interface SecretHost {
 }
 
 export class SecretVault {
-  /** Decrypted values by chat, loaded before a tool runs, so masking streamed output can be synchronous. */
-  private readonly loaded = new Map<string, Map<string, string>>()
-  /** Longest-first entries per chat for `mask()` so shorter substrings don't break masking of longer secrets. */
-  private readonly maskOrder = new Map<string, Array<readonly [string, string]>>()
+  /**
+   * Decrypted values by chat, loaded before a tool runs, so masking streamed output can be synchronous. A change
+   * updates them in place: dropping them would turn masking off for output still streaming.
+   */
+  private readonly loaded = new Map<string, ReadonlyMap<string, string>>()
+  private readonly seen = new Map<string, Map<string, string>>()
+  private readonly maskers = new Map<string, Masker | null>()
+  /** Counts changes, so a load that was decrypting while one landed reads again instead of caching old values. */
+  private changes = 0
 
   constructor(private readonly host: SecretHost) {
     host.sql.exec(`CREATE TABLE IF NOT EXISTS dex_chat_secrets (
       session_id TEXT NOT NULL, name TEXT NOT NULL, sealed TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY (session_id, name))`)
+  }
+
+  private cache(sessionId: string, values: ReadonlyMap<string, string>) {
+    const seen = remembered(this.seen.get(sessionId), values)
+    this.loaded.set(sessionId, values)
+    this.seen.set(sessionId, seen)
+    this.maskers.set(sessionId, masker(seen, (name) => `{{secret:${name}}}`))
   }
 
   async store(sessionId: string, field: string, value: string) {
@@ -41,8 +89,9 @@ export class SecretVault {
        ON CONFLICT(session_id, name) DO UPDATE SET sealed = excluded.sealed, created_at = excluded.created_at`,
       sessionId, name, await this.host.encrypt(value), Date.now()
     )
-    this.loaded.delete(sessionId)
-    this.maskOrder.delete(sessionId)
+    this.changes++
+    const loaded = this.loaded.get(sessionId)
+    if (loaded) this.cache(sessionId, new Map(loaded).set(name, value))
     return name
   }
 
@@ -55,24 +104,26 @@ export class SecretVault {
 
   forget(sessionId: string) {
     this.host.sql.exec(`DELETE FROM dex_chat_secrets WHERE session_id = ?`, sessionId)
+    this.changes++
     this.loaded.delete(sessionId)
-    this.maskOrder.delete(sessionId)
+    this.seen.delete(sessionId)
+    this.maskers.delete(sessionId)
   }
 
   /** Loads a chat's values for `fill` and `mask`. */
   async prepare(sessionId: string): Promise<ReadonlyMap<string, string>> {
-    const cached = this.loaded.get(sessionId)
-    if (cached) return cached
-    const rows = this.host.sql.exec<{ name: string; sealed: string }>(`SELECT name, sealed FROM dex_chat_secrets WHERE session_id = ?`, sessionId).toArray()
-    const decrypted = await Promise.all(rows.map(async (row) => [row.name, await this.host.decrypt(row.sealed)] as const))
-    const values = new Map<string, string>()
-    for (const [name, value] of decrypted) if (value) values.set(name, value)
-    this.loaded.set(sessionId, values)
-    this.maskOrder.set(
-      sessionId,
-      [...values.entries()].filter(([, value]) => value.length >= 4).sort((a, b) => b[1].length - a[1].length)
-    )
-    return values
+    for (;;) {
+      const cached = this.loaded.get(sessionId)
+      if (cached) return cached
+      const changes = this.changes
+      const rows = this.host.sql.exec<{ name: string; sealed: string }>(`SELECT name, sealed FROM dex_chat_secrets WHERE session_id = ?`, sessionId).toArray()
+      const decrypted = await Promise.all(rows.map(async (row) => [row.name, await this.host.decrypt(row.sealed)] as const))
+      if (changes !== this.changes) continue
+      const values = new Map<string, string>()
+      for (const [name, value] of decrypted) if (value) values.set(name, value)
+      this.cache(sessionId, values)
+      return values
+    }
   }
 
   private lookup(values: ReadonlyMap<string, string>, name: string) {
@@ -101,17 +152,23 @@ export class SecretVault {
     for (const match of command.matchAll(PLACEHOLDER)) used.add(match[1]!.toLowerCase())
     if (!used.size) return { command, env: null }
     const values = await this.prepare(sessionId)
-    const env = [...used].map((name) => `export ${envName(name)}=${shellQuote(this.lookup(values, name))}`).join("\n")
-    return { command: command.replace(PLACEHOLDER, (_match, name: string) => `\${${envName(name)}}`), env }
+    // "api-key" and "api_key" both read as API_KEY: the second gets a numbered variable of its own.
+    const variables = new Map<string, string>()
+    const taken = new Set<string>()
+    for (const name of used) {
+      let variable = envName(name)
+      for (let n = 2; taken.has(variable); n++) variable = `${envName(name)}_${n}`
+      taken.add(variable)
+      variables.set(name, variable)
+    }
+    const env = [...variables].map(([name, variable]) => `export ${variable}=${shellQuote(this.lookup(values, name))}`).join("\n")
+    return { command: command.replace(PLACEHOLDER, (_match, name: string) => `\${${variables.get(name.toLowerCase())}}`), env }
   }
 
   /** Text with any secret value of the chat replaced by its placeholder. Uses values loaded by `prepare`. */
   mask(sessionId: string, text: string) {
-    const ordered = this.maskOrder.get(sessionId)
-    if (!ordered?.length || !text) return text
-    let masked = text
-    for (const [name, value] of ordered) masked = masked.split(value).join(`{{secret:${name}}}`)
-    return masked
+    const mask = this.maskers.get(sessionId)
+    return mask && text ? mask(text) : text
   }
 }
 
@@ -127,8 +184,15 @@ export const VM_ENV_FILE = "/home/user/.config/dex/env"
  * variables. Values are write-only: never sent to the browser or shown to a chat, masked in VM output.
  */
 export class AccountSecrets {
-  private cache: Map<string, string> | null = null
-  private maskOrder: Array<readonly [string, string]> | null = null
+  /**
+   * Decrypted values once loaded. A change updates them in place: dropping them would turn masking off. Replaced
+   * and removed values stay masked: running commands and the VM's env file can still have them.
+   */
+  private cache: ReadonlyMap<string, string> | null = null
+  private seen = new Map<string, string>()
+  private masker: Masker | null = null
+  /** Counts changes, so a load that was decrypting while one landed reads again instead of caching old values. */
+  private changes = 0
   private listCache: Array<{ name: string; note: string; updatedAt: number }> | null = null
 
   constructor(private readonly host: SecretHost & { publish: (secrets: Array<{ name: string; note: string; updatedAt: number }>) => void }) {
@@ -156,13 +220,25 @@ export class AccountSecrets {
     return Number(row?.value ?? 0)
   }
 
-  private bump() {
+  private remember(values: ReadonlyMap<string, string>) {
+    this.cache = values
+    this.seen = remembered(this.seen, values)
+    this.masker = masker(this.seen, (name) => `$${name}`)
+  }
+
+  /** Records a change: the version VMs compare, the cached values (`value` undefined: the name is gone), the list. */
+  private bump(name: string, value: string | null | undefined) {
     this.host.sql.exec(
       `INSERT INTO dex_meta (key, value) VALUES ('account_secrets_version', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
       String(this.version() + 1)
     )
-    this.cache = null
-    this.maskOrder = null
+    this.changes++
+    if (this.cache && value !== null) {
+      const values = new Map(this.cache)
+      if (value === undefined) values.delete(name)
+      else values.set(name, value)
+      this.remember(values)
+    }
     this.listCache = null
     this.refresh()
   }
@@ -182,26 +258,30 @@ export class AccountSecrets {
        ON CONFLICT(name) DO UPDATE SET sealed = excluded.sealed, note = excluded.note, updated_at = excluded.updated_at`,
       key, value ? await this.host.encrypt(value) : existing!.sealed, note.trim().slice(0, 200), now, now
     )
-    this.bump()
+    // A note edit (no value) leaves the cached value as it is.
+    this.bump(key, value || null)
     return key
   }
 
   remove(name: string) {
     const removed = this.host.sql.exec(`DELETE FROM dex_account_secrets WHERE name = ?`, name).rowsWritten > 0
-    if (removed) this.bump()
+    if (removed) this.bump(name, undefined)
     return removed
   }
 
   /** Decrypted values, for the VM env file and for masking. */
   async load(): Promise<ReadonlyMap<string, string>> {
-    if (this.cache) return this.cache
-    const rows = this.host.sql.exec<{ name: string; sealed: string }>(`SELECT name, sealed FROM dex_account_secrets`).toArray()
-    const decrypted = await Promise.all(rows.map(async (row) => [row.name, await this.host.decrypt(row.sealed)] as const))
-    const values = new Map<string, string>()
-    for (const [name, value] of decrypted) if (value) values.set(name, value)
-    this.cache = values
-    this.maskOrder = [...values.entries()].filter(([, value]) => value.length >= 4).sort((a, b) => b[1].length - a[1].length)
-    return values
+    for (;;) {
+      if (this.cache) return this.cache
+      const changes = this.changes
+      const rows = this.host.sql.exec<{ name: string; sealed: string }>(`SELECT name, sealed FROM dex_account_secrets`).toArray()
+      const decrypted = await Promise.all(rows.map(async (row) => [row.name, await this.host.decrypt(row.sealed)] as const))
+      if (changes !== this.changes) continue
+      const values = new Map<string, string>()
+      for (const [name, value] of decrypted) if (value) values.set(name, value)
+      this.remember(values)
+      return values
+    }
   }
 
   /** The VM's env file: one `export NAME='value'` per secret. */
@@ -212,10 +292,7 @@ export class AccountSecrets {
 
   /** Text with any account secret value replaced by `$NAME`. Uses values loaded by `load`. */
   mask(text: string) {
-    if (!this.maskOrder?.length || !text) return text
-    let masked = text
-    for (const [name, value] of this.maskOrder) masked = masked.split(value).join(`$${name}`)
-    return masked
+    return this.masker && text ? this.masker(text) : text
   }
 }
 

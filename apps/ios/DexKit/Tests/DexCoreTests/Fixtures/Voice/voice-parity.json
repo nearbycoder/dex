@@ -127,7 +127,10 @@
   {
    "input": "Café. Über alles. Ça va? Éclair time.",
    "output": [
-    "Café. Über alles. Ça va? Éclair time."
+    "Café.",
+    "Über alles.",
+    "Ça va?",
+    "Éclair time."
    ]
   },
   {
@@ -208,6 +211,116 @@
    "input": "a.m. meeting. ok",
    "output": [
     "a.m. meeting. ok"
+   ]
+  },
+  {
+   "input": "Is it raining? No. It is sunny.",
+   "output": [
+    "Is it raining?",
+    "No.",
+    "It is sunny."
+   ]
+  },
+  {
+   "input": "No. 5 is next. NO. It isn't. no. 7 is too.",
+   "output": [
+    "No. 5 is next.",
+    "NO.",
+    "It isn't. no. 7 is too."
+   ]
+  },
+  {
+   "input": "No. *5* is next. Then more.",
+   "output": [
+    "No. *5* is next.",
+    "Then more."
+   ]
+  },
+  {
+   "input": "Pick option b. Then go. Plan A. Then B.",
+   "output": [
+    "Pick option b.",
+    "Then go.",
+    "Plan A. Then B."
+   ]
+  },
+  {
+   "input": "Il est là. Élise arrive. Ça va.",
+   "output": [
+    "Il est là.",
+    "Élise arrive.",
+    "Ça va."
+   ]
+  },
+  {
+   "input": "¿Qué tal? ¡Muy bien! Gracias.",
+   "output": [
+    "¿Qué tal?",
+    "¡Muy bien!",
+    "Gracias."
+   ]
+  },
+  {
+   "input": "He said “hi.” Then left. She said ‘bye.’ Then went.",
+   "output": [
+    "He said “hi.”",
+    "Then left.",
+    "She said ‘bye.’",
+    "Then went."
+   ]
+  },
+  {
+   "input": "It costs 42. Then more. Version 2. 3 is next.",
+   "output": [
+    "It costs 42.",
+    "Then more.",
+    "Version 2.",
+    "3 is next."
+   ]
+  },
+  {
+   "input": "Hi. **Bold** start. Hi. `code` start. Hi. _Emph_ start.",
+   "output": [
+    "Hi.",
+    "**Bold** start.",
+    "Hi. `code` start.",
+    "Hi.",
+    "_Emph_ start."
+   ]
+  },
+  {
+   "input": "One.\u0085Two. Three.\u2028Four.\fFive.\u000bSix.\ufeffSeven.",
+   "output": [
+    "One.\u0085Two.",
+    "Three.",
+    "Four.",
+    "Five.",
+    "Six.",
+    "Seven."
+   ]
+  },
+  {
+   "input": "Ask Dr. Smith. Then e.g. this. MR. BIG came. St. Louis.",
+   "output": [
+    "Ask Dr. Smith.",
+    "Then e.g. this.",
+    "MR. BIG came.",
+    "St. Louis."
+   ]
+  },
+  {
+   "input": "…",
+   "output": []
+  },
+  {
+   "input": ". ! ?",
+   "output": []
+  },
+  {
+   "input": "See **Dr. Smith** today. Then *J. R. R. Tolkien* left. [e.g. this](u) too.",
+   "output": [
+    "See **Dr. Smith** today.",
+    "Then *J. R. R. Tolkien* left. [e.g. this](u) too."
    ]
   }
  ],
@@ -343,6 +456,86 @@
   {
    "input": "a.m. meeting. ok",
    "output": "a.m. meeting. ok."
+  },
+  {
+   "input": "Is it raining? No. It is sunny.",
+   "output": "Is it raining? No. It is sunny."
+  },
+  {
+   "input": "No. 5 is next. NO. It isn't. no. 7 is too.",
+   "output": "No. 5 is next. NO. It isn't. no. 7 is too."
+  },
+  {
+   "input": "No. *5* is next. Then more.",
+   "output": "No. *5* is next. Then more."
+  },
+  {
+   "input": "Pick option b. Then go. Plan A. Then B.",
+   "output": "Pick option b. Then go. Plan A. Then B."
+  },
+  {
+   "input": "Il est là. Élise arrive. Ça va.",
+   "output": "Il est là. Élise arrive. Ça va."
+  },
+  {
+   "input": "¿Qué tal? ¡Muy bien! Gracias.",
+   "output": "¿Qué tal? ¡Muy bien! Gracias."
+  },
+  {
+   "input": "He said “hi.” Then left. She said ‘bye.’ Then went.",
+   "output": "He said “hi.” Then left. She said ‘bye.’ Then went."
+  },
+  {
+   "input": "It costs 42. Then more. Version 2. 3 is next.",
+   "output": "It costs 42. Then more. Version 2. 3 is next."
+  },
+  {
+   "input": "Hi. **Bold** start. Hi. `code` start. Hi. _Emph_ start.",
+   "output": "Hi. **Bold** start. Hi. `code` start. Hi. _Emph_ start."
+  },
+  {
+   "input": "One.\u0085Two. Three.\u2028Four.\fFive.\u000bSix.\ufeffSeven.",
+   "output": "One.\u0085Two. Three.\u2028Four.\fFive.\u000bSix.\ufeffSeven."
+  },
+  {
+   "input": "Ask Dr. Smith. Then e.g. this. MR. BIG came. St. Louis.",
+   "output": "Ask Dr. Smith. Then e.g. this. MR. BIG came. St. Louis."
+  },
+  {
+   "input": "…",
+   "output": "…"
+  },
+  {
+   "input": ". ! ?",
+   "output": ". ! ?"
+  },
+  {
+   "input": "See **Dr. Smith** today. Then *J. R. R. Tolkien* left. [e.g. this](u) too.",
+   "output": "See **Dr. Smith** today. Then *J. R. R. Tolkien* left. [e.g. this](u) too."
+  },
+  {
+   "input": "Run `ls.`",
+   "output": "Run `ls.`"
+  },
+  {
+   "input": "**Bold.**",
+   "output": "**Bold.**"
+  },
+  {
+   "input": "~~done.~~",
+   "output": "~~done.~~"
+  },
+  {
+   "input": "_x._",
+   "output": "_x._"
+  },
+  {
+   "input": "see `it`",
+   "output": "see `it`."
+  },
+  {
+   "input": "Done!*",
+   "output": "Done!*"
   }
  ],
  "speakable": [
@@ -396,7 +589,7 @@
   },
   {
    "input": "snake_case_word and 2*3*4 math and **bold with *nested* inside**",
-   "output": "snakecaseword and 234 math and *bold with nested* inside**"
+   "output": "snake_case_word and 234 math and *bold with nested* inside**"
   },
   {
    "input": "Tabs\tand    spaces   collapse.",
@@ -449,6 +642,134 @@
   {
    "input": "Header\n===\nUnderline style",
    "output": "Header\n===\nUnderline style"
+  },
+  {
+   "input": "Call `get_user` first. Then call `set_user` with the result. Done.",
+   "output": "Call get_user first. Then call set_user with the result. Done."
+  },
+  {
+   "input": "*Note. This* matters a lot.",
+   "output": "*Note. This* matters a lot."
+  },
+  {
+   "input": "Use a < b here. And then c > d holds.",
+   "output": "Use a < b here. And then c > d holds."
+  },
+  {
+   "input": "If a < b and c > d, swap them.",
+   "output": "If a < b and c > d, swap them."
+  },
+  {
+   "input": "snake_case and get_user and __init__ and _id stay, but _this_ and __that__ go.",
+   "output": "snake_case and get_user and init and _id stay, but this and that go."
+  },
+  {
+   "input": "Some _emphasis_ and <b>bold</b> text.",
+   "output": "Some emphasis and bold text."
+  },
+  {
+   "input": "- **Bold.**\n1. Run `ls.`",
+   "output": "Bold.\nRun ls."
+  },
+  {
+   "input": "- An image ![x](y)\n- A tag <br>",
+   "output": "An image .\nA tag ."
+  },
+  {
+   "input": "x.`) y <b`> z.",
+   "output": "x.`) y z."
+  },
+  {
+   "input": "Hi.*) y ![z*](u) end.",
+   "output": "Hi.*) y end."
+  },
+  {
+   "input": "Call Call .`) Call Call Call Call ``` Call ``` Call.",
+   "output": "Call Call .`) Call Call Call Call Call."
+  },
+  {
+   "input": "Call 42. \n <b `> 42. it ",
+   "output": "Call 42. \n 42. it"
+  },
+  {
+   "input": "Nested [see *this.* now](x) and [a link](u) and [ spaced](u).",
+   "output": "Nested [see this. now](x) and a link and [ spaced](u)."
+  },
+  {
+   "input": "~~gone~~ and ~~ kept ~~ and **a. b** and *a.* b",
+   "output": "gone and ~~ kept ~~ and **a. b** and a. b"
+  },
+  {
+   "input": "Line one\r\n# Heading\r\n- item\r\n| a | b |\r\nEnd.",
+   "output": "Line one\r\nHeading.\r\nitem.\r \nEnd."
+  },
+  {
+   "input": "Para\u2028# Heading\u2029- item\u2028> quote",
+   "output": "Para\u2028Heading.\u2029- item\u2028quote"
+  },
+  {
+   "input": "Text\f# Heading\u000b- item\u0085- item\u0085> quote",
+   "output": "Text\f# Heading\u000b- item\u0085- item\u0085> quote"
+  },
+  {
+   "input": "| a |\r\n| b |\r\nAfter the table.",
+   "output": "After the table."
+  },
+  {
+   "input": "<Card title=\"x\"/> and <a href='x'>link</a> and a<b and 3 < 4 > 2.",
+   "output": "and link and a<b and 3 < 4 > 2."
+  },
+  {
+   "input": "`a. b` and `` and ` spaced` and `x`.",
+   "output": "`a. b` and and ` spaced` and x."
+  },
+  {
+   "input": "# 1. Heading\n## - Dash\n1) One\n2. Two\n+ Plus\n10. Ten",
+   "output": "Heading.\nDash.\nOne.\nTwo.\nPlus.\nTen."
+  },
+  {
+   "input": "Unclosed ```code\nmore code",
+   "output": "Unclosed"
+  },
+  {
+   "input": "Price: 2*3 = 6, and 4*5*6. **Bold** done.",
+   "output": "Price: 23 = 6, and 45*6. Bold done."
+  },
+  {
+   "input": "See **Dr. Smith** today.",
+   "output": "See Dr. Smith today."
+  },
+  {
+   "input": "Read [Dr. Smith’s page](https://x.y/z) now.",
+   "output": "Read Dr. Smith’s page now."
+  },
+  {
+   "input": "Try **e.g. this**, [i.e. that](u), *J. R. R. Tolkien*, `vs. x`, and ~~U.S. law~~.",
+   "output": "Try e.g. this, i.e. that, J. R. R. Tolkien, vs. x, and U.S. law."
+  },
+  {
+   "input": "*“Dr. Who” by Prof. X* and _see Dr. Smith_. ![Dr. Who](x.png) and <b title=\"Mr. X\">hi</b> go.",
+   "output": "“Dr. Who” by Prof. X and see Dr. Smith. and hi go."
+  },
+  {
+   "input": "`Dr`. Smith and [Dr](u). Smith and *ST. Louis* and **MR. BIG**, *a.m. or p.m.*, ~~É. Brontë~~.",
+   "output": "Dr. Smith and Dr. Smith and ST. Louis and MR. BIG, a.m. or p.m., É. Brontë."
+  },
+  {
+   "input": "**No. 5** wins. *(see Dr.) Then* more. x*Dr. Smith* and __e.g. this__ and _e.g. that_.",
+   "output": "**No. 5** wins. *(see Dr.) Then* more. x*Dr. Smith* and __e.g. this__ and _e.g. that_."
+  },
+  {
+   "input": "[q](x![a)Dr. Smith](v) more. x*Dr. Smith ![z*](u) end. (*Dr.) Smith* more ![z*](u) end.",
+   "output": "qDr. Smith](v) more. x*Dr. Smith end. (*Dr.) Smith* more end."
+  },
+  {
+   "input": "[_e.g. this](u) x. Then. **No. Smith** more ![z*](u) end. _*Dr. Smith <b *> more. Then.",
+   "output": "[_e.g. this](u) x. Then. **No. Smith** more end. _*Dr. Smith more. Then."
+  },
+  {
+   "input": "x𝐀*Dr. Smith* and 𝟎**Dr. Who** go. 😀*Dr. Smith* and **𝐀. Smith** go. x **𝐀𝐁. Smith** y.",
+   "output": "x𝐀*Dr. Smith* and 𝟎**Dr. Who** go. 😀Dr. Smith and 𝐀. Smith go. x **𝐀𝐁. Smith** y."
   }
  ],
  "pipeline": [
@@ -530,7 +851,7 @@
   {
    "input": "snake_case_word and 2*3*4 math and **bold with *nested* inside**",
    "output": [
-    "snakecaseword and 234 math and *bold with nested* inside**"
+    "snake_case_word and 234 math and *bold with nested* inside**"
    ]
   },
   {
@@ -610,6 +931,222 @@
    "input": "Header\n===\nUnderline style",
    "output": [
     "Header === Underline style"
+   ]
+  },
+  {
+   "input": "Call `get_user` first. Then call `set_user` with the result. Done.",
+   "output": [
+    "Call get_user first.",
+    "Then call set_user with the result.",
+    "Done."
+   ]
+  },
+  {
+   "input": "*Note. This* matters a lot.",
+   "output": [
+    "*Note.",
+    "This* matters a lot."
+   ]
+  },
+  {
+   "input": "Use a < b here. And then c > d holds.",
+   "output": [
+    "Use a < b here.",
+    "And then c > d holds."
+   ]
+  },
+  {
+   "input": "If a < b and c > d, swap them.",
+   "output": [
+    "If a < b and c > d, swap them."
+   ]
+  },
+  {
+   "input": "snake_case and get_user and __init__ and _id stay, but _this_ and __that__ go.",
+   "output": [
+    "snake_case and get_user and init and _id stay, but this and that go."
+   ]
+  },
+  {
+   "input": "Some _emphasis_ and <b>bold</b> text.",
+   "output": [
+    "Some emphasis and bold text."
+   ]
+  },
+  {
+   "input": "- **Bold.**\n1. Run `ls.`",
+   "output": [
+    "Bold.",
+    "Run ls."
+   ]
+  },
+  {
+   "input": "- An image ![x](y)\n- A tag <br>",
+   "output": [
+    "An image .",
+    "A tag ."
+   ]
+  },
+  {
+   "input": "x.`) y <b`> z.",
+   "output": [
+    "x.`) y z."
+   ]
+  },
+  {
+   "input": "Hi.*) y ![z*](u) end.",
+   "output": [
+    "Hi.*) y end."
+   ]
+  },
+  {
+   "input": "Call Call .`) Call Call Call Call ``` Call ``` Call.",
+   "output": [
+    "Call Call .`) Call Call Call Call Call."
+   ]
+  },
+  {
+   "input": "Call 42. \n <b `> 42. it ",
+   "output": [
+    "Call 42.",
+    "42. it"
+   ]
+  },
+  {
+   "input": "Nested [see *this.* now](x) and [a link](u) and [ spaced](u).",
+   "output": [
+    "Nested [see this. now](x) and a link and [ spaced](u)."
+   ]
+  },
+  {
+   "input": "~~gone~~ and ~~ kept ~~ and **a. b** and *a.* b",
+   "output": [
+    "gone and ~~ kept ~~ and **a. b** and a. b"
+   ]
+  },
+  {
+   "input": "Line one\r\n# Heading\r\n- item\r\n| a | b |\r\nEnd.",
+   "output": [
+    "Line one Heading. item.",
+    "End."
+   ]
+  },
+  {
+   "input": "Para\u2028# Heading\u2029- item\u2028> quote",
+   "output": [
+    "Para Heading. - item quote"
+   ]
+  },
+  {
+   "input": "Text\f# Heading\u000b- item\u0085- item\u0085> quote",
+   "output": [
+    "Text # Heading - item\u0085- item\u0085> quote"
+   ]
+  },
+  {
+   "input": "| a |\r\n| b |\r\nAfter the table.",
+   "output": [
+    "After the table."
+   ]
+  },
+  {
+   "input": "<Card title=\"x\"/> and <a href='x'>link</a> and a<b and 3 < 4 > 2.",
+   "output": [
+    "and link and a<b and 3 < 4 > 2."
+   ]
+  },
+  {
+   "input": "`a. b` and `` and ` spaced` and `x`.",
+   "output": [
+    "`a. b` and and ` spaced` and x."
+   ]
+  },
+  {
+   "input": "# 1. Heading\n## - Dash\n1) One\n2. Two\n+ Plus\n10. Ten",
+   "output": [
+    "Heading.",
+    "Dash.",
+    "One.",
+    "Two.",
+    "Plus.",
+    "Ten."
+   ]
+  },
+  {
+   "input": "Unclosed ```code\nmore code",
+   "output": [
+    "Unclosed"
+   ]
+  },
+  {
+   "input": "Price: 2*3 = 6, and 4*5*6. **Bold** done.",
+   "output": [
+    "Price: 23 = 6, and 45*6.",
+    "Bold done."
+   ]
+  },
+  {
+   "input": "See **Dr. Smith** today.",
+   "output": [
+    "See Dr. Smith today."
+   ]
+  },
+  {
+   "input": "Read [Dr. Smith’s page](https://x.y/z) now.",
+   "output": [
+    "Read Dr. Smith’s page now."
+   ]
+  },
+  {
+   "input": "Try **e.g. this**, [i.e. that](u), *J. R. R. Tolkien*, `vs. x`, and ~~U.S. law~~.",
+   "output": [
+    "Try e.g. this, i.e. that, J. R. R. Tolkien, vs. x, and U.S. law."
+   ]
+  },
+  {
+   "input": "*“Dr. Who” by Prof. X* and _see Dr. Smith_. ![Dr. Who](x.png) and <b title=\"Mr. X\">hi</b> go.",
+   "output": [
+    "“Dr. Who” by Prof. X and see Dr. Smith. and hi go."
+   ]
+  },
+  {
+   "input": "`Dr`. Smith and [Dr](u). Smith and *ST. Louis* and **MR. BIG**, *a.m. or p.m.*, ~~É. Brontë~~.",
+   "output": [
+    "Dr. Smith and Dr. Smith and ST. Louis and MR. BIG, a.m. or p.m., É. Brontë."
+   ]
+  },
+  {
+   "input": "**No. 5** wins. *(see Dr.) Then* more. x*Dr. Smith* and __e.g. this__ and _e.g. that_.",
+   "output": [
+    "**No. 5** wins. *(see Dr.)",
+    "Then* more. x*Dr. Smith* and __e.g. this__ and _e.g. that_."
+   ]
+  },
+  {
+   "input": "[q](x![a)Dr. Smith](v) more. x*Dr. Smith ![z*](u) end. (*Dr.) Smith* more ![z*](u) end.",
+   "output": [
+    "qDr.",
+    "Smith](v) more. x*Dr. Smith end.",
+    "(*Dr.)",
+    "Smith* more end."
+   ]
+  },
+  {
+   "input": "[_e.g. this](u) x. Then. **No. Smith** more ![z*](u) end. _*Dr. Smith <b *> more. Then.",
+   "output": [
+    "[_e.g. this](u) x.",
+    "Then.",
+    "**No.",
+    "Smith** more end.",
+    "_*Dr. Smith more.",
+    "Then."
+   ]
+  },
+  {
+   "input": "x𝐀*Dr. Smith* and 𝟎**Dr. Who** go. 😀*Dr. Smith* and **𝐀. Smith** go. x **𝐀𝐁. Smith** y.",
+   "output": [
+    "x𝐀*Dr. Smith* and 𝟎**Dr. Who** go. 😀Dr. Smith and 𝐀. Smith go. x **𝐀𝐁.",
+    "Smith** y."
    ]
   }
  ],
@@ -696,6 +1233,2267 @@
     [
      "Bye"
     ]
+   ]
+  },
+  {
+   "input": "Call `get_user` first. Then call `set_user` with the result. Done.",
+   "output": [
+    [],
+    [],
+    [],
+    [
+     "Call get_user first."
+    ],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [
+     "Then call set_user with the result."
+    ],
+    [
+     "Done."
+    ]
+   ]
+  },
+  {
+   "input": "*Note. This* matters a lot.",
+   "output": [
+    [],
+    [
+     "*Note."
+    ],
+    [],
+    [],
+    [],
+    [
+     "This* matters a lot."
+    ]
+   ]
+  },
+  {
+   "input": "Use a < b here. And then c > d holds.",
+   "output": [
+    [],
+    [],
+    [],
+    [],
+    [],
+    [
+     "Use a < b here."
+    ],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [
+     "And then c > d holds."
+    ]
+   ]
+  },
+  {
+   "input": "42. Call Call Call Call Call Call Call ",
+   "output": [
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [
+     "Call Call Call Call Call Call Call."
+    ]
+   ]
+  },
+  {
+   "input": "Call \n-  Call ``` ``` Call ",
+   "output": [
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [
+     "Call Call Call."
+    ]
+   ]
+  },
+  {
+   "input": "Call Call Call Call Call Call Call \n|  https://x.y/z 42. | ``` Call Call Call Call Call Call Call Call Call Call Call Call Call Call Call Call Call Call Call Call Call Call https://x.y/z \n```\n Call Call Call Call ",
+   "output": [
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [
+     "Call Call Call Call Call Call Call Call Call Call Call"
+    ]
+   ]
+  },
+  {
+   "input": "Call Call Call 42._] Call __ ",
+   "output": [
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [
+     "Call Call Call 42._] Call __"
+    ]
+   ]
+  },
+  {
+   "input": "*42. * ",
+   "output": [
+    [],
+    [],
+    [],
+    [
+     "*42. *"
+    ]
+   ]
+  },
+  {
+   "input": "Hi.*) y ![z*](u) end.",
+   "output": [
+    [],
+    [],
+    [],
+    [],
+    [
+     "Hi.*) y end."
+    ]
+   ]
+  },
+  {
+   "input": "x.`) y <b`> z.",
+   "output": [
+    [],
+    [],
+    [],
+    [],
+    [
+     "x.`) y z."
+    ]
+   ]
+  },
+  {
+   "input": "Call Call .`) Call Call Call Call ``` Call ``` Call.",
+   "output": [
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [
+     "Call Call .`) Call Call Call Call Call."
+    ]
+   ]
+  },
+  {
+   "input": "Call the thing then the other thing and then the next thing and also the last thing for *now, ![z*](u) more.",
+   "output": [
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [
+     "Call the thing then the other thing and then the next thing and also the last thing for *now, more."
+    ]
+   ]
+  },
+  {
+   "input": "Call the thing then the other thing and then the next thing and also the last thing for x `a, b ```code``` done.",
+   "output": [
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [
+     "Call the thing then the other thing and then the next thing and also the last thing for x `a, b done."
+    ]
+   ]
+  },
+  {
+   "input": "https://x.y/z Call Call _id https://x.y/z Call which matters a lot more than it seems at first, _ ",
+   "output": [
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [
+     "a link Call Call id a link Call which matters a lot more than it seems at first,"
+    ]
+   ]
+  },
+  {
+   "input": "Call 42. \n1.  then ",
+   "output": [
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [
+     "Call 42. then."
+    ]
+   ]
+  },
+  {
+   "input": "Call 42. \n#  42. ",
+   "output": [
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [
+     "Call 42. ."
+    ]
+   ]
+  },
+  {
+   "input": "Call 42. \n <b `> 42. it ",
+   "output": [
+    [],
+    [],
+    [],
+    [],
+    [],
+    [
+     "Call 42."
+    ],
+    [],
+    [],
+    [
+     "42. it"
+    ]
+   ]
+  },
+  {
+   "input": "Call .` Call ![`](x) ",
+   "output": [
+    [],
+    [],
+    [],
+    [],
+    [],
+    [
+     "Call .` Call"
+    ]
+   ]
+  },
+  {
+   "input": "No. *5* is next. Then more.",
+   "output": [
+    [],
+    [],
+    [],
+    [],
+    [
+     "No. 5 is next."
+    ],
+    [],
+    [
+     "Then more."
+    ]
+   ]
+  },
+  {
+   "input": "Hi. *A, ![z*](x) b. Then more.",
+   "output": [
+    [],
+    [
+     "Hi."
+    ],
+    [],
+    [],
+    [
+     "*A, b."
+    ],
+    [],
+    [
+     "Then more."
+    ]
+   ]
+  },
+  {
+   "input": "It costs 42. Then more.",
+   "output": [
+    [],
+    [],
+    [],
+    [
+     "It costs 42."
+    ],
+    [],
+    [
+     "Then more."
+    ]
+   ]
+  },
+  {
+   "input": "Hey Josh! Ask Dr. Smith today. Thanks!",
+   "output": [
+    [],
+    [],
+    [
+     "Hey Josh!"
+    ],
+    [],
+    [],
+    [],
+    [
+     "Ask Dr. Smith today."
+    ],
+    [
+     "Thanks!"
+    ]
+   ]
+  },
+  {
+   "input": "I looked through the whole repository this morning and went over every one of the failing tests, and the problem turns out to be a stale cache in the build step. After that I went back over the logs from the last three nights one by one, and every failure lines up with the cache being restored from the wrong branch, so the fix is to key it on the branch.",
+   "output": [
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [
+     "I looked through the whole repository this morning and went over every one of the failing tests, and the problem turns out to be a stale cache in the build step."
+    ],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [
+     "After that I went back over the logs from the last three nights one by one, and every failure lines up with the cache being restored from the wrong branch, so the fix is to key it on the branch."
+    ]
+   ]
+  },
+  {
+   "input": "# Plan\n\n1. Install the **tools**.\n2. Run `npm test`, then fix what fails.\n\n> Note: it may take a while.\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\nSee [the docs](https://x.y) or https://x.y/z for more. Done!",
+   "output": [
+    [],
+    [],
+    [
+     "Plan."
+    ],
+    [],
+    [],
+    [
+     "Install the tools."
+    ],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [
+     "Run npm test, then fix what fails."
+    ],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [
+     "Note: it may take a while."
+    ],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [
+     "See the docs or a link for more."
+    ],
+    [
+     "Done!"
+    ]
+   ]
+  },
+  {
+   "input": "The first paragraph says what happened this morning, in enough words to make it long. It ends here.\n\nThe second paragraph goes on about what comes next, also long enough to matter for the cut. It ends too.\n\n```\ncode that isn't read\n```\n\nThe third paragraph is the last one. Bye.",
+   "output": [
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [
+     "The first paragraph says what happened this morning, in enough words to make it long."
+    ],
+    [],
+    [
+     "It ends here."
+    ],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [
+     "The second paragraph goes on about what comes next, also long enough to matter for the cut."
+    ],
+    [],
+    [],
+    [],
+    [],
+    [
+     "It ends too."
+    ],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [
+     "The third paragraph is the last one."
+    ],
+    [
+     "Bye."
+    ]
+   ]
+  },
+  {
+   "input": "Il est là. Élise arrive. ¿Qué tal? ¡Muy bien! Ça va.",
+   "output": [
+    [],
+    [],
+    [],
+    [
+     "Il est là."
+    ],
+    [],
+    [
+     "Élise arrive."
+    ],
+    [],
+    [
+     "¿Qué tal?"
+    ],
+    [],
+    [
+     "¡Muy bien!"
+    ],
+    [],
+    [
+     "Ça va."
+    ]
+   ]
+  },
+  {
+   "input": "Line one\r\nLine two.\r\n- item\r\nEnd.",
+   "output": [
+    [],
+    [],
+    [],
+    [
+     "Line one Line two. item."
+    ],
+    [
+     "End."
+    ]
+   ]
+  },
+  {
+   "input": "See **Dr. Smith** today. Then more.",
+   "output": [
+    [],
+    [],
+    [],
+    [],
+    [
+     "See Dr. Smith today."
+    ],
+    [],
+    [
+     "Then more."
+    ]
+   ]
+  },
+  {
+   "input": "Read [Dr. Smith’s page](https://x.y/z) now.",
+   "output": [
+    [],
+    [],
+    [],
+    [],
+    [],
+    [
+     "Read Dr. Smith’s page now."
+    ]
+   ]
+  },
+  {
+   "input": "See **Dr. Smith** today. Then [Dr. Who’s page](https://x.y/z). By *J. R. R. Tolkien*. Done.",
+   "output": [
+    [],
+    [],
+    [],
+    [],
+    [
+     "See Dr. Smith today."
+    ],
+    [],
+    [],
+    [],
+    [
+     "Then Dr. Who’s page."
+    ],
+    [],
+    [],
+    [],
+    [],
+    [
+     "By J. R. R. Tolkien."
+    ],
+    [
+     "Done."
+    ]
+   ]
+  },
+  {
+   "input": "**See Dr. Smith, Call the thing then the other thing and then the next thing and also the last thing for now, and more.** Done.",
+   "output": [
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [
+     "See Dr. Smith, Call the thing then the other thing and then the next thing and also the last thing for now, and more."
+    ],
+    [
+     "Done."
+    ]
+   ]
+  },
+  {
+   "input": "*`Dr`. Smith, Call the thing then the other thing and then the next thing and also the last thing for now, and more* done.",
+   "output": [
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [
+     "Dr. Smith, Call the thing then the other thing and then the next thing and also the last thing for now, and more done."
+    ]
+   ]
+  },
+  {
+   "input": "*[Dr](u). Smith, Call the thing then the other thing and then the next thing and also the last thing for now, and more* done.",
+   "output": [
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [],
+    [
+     "Dr. Smith, Call the thing then the other thing and then the next thing and also the last thing for now, and more done."
+    ]
+   ]
+  },
+  {
+   "input": "x*Dr. Smith ![z*](u) end.",
+   "output": [
+    [],
+    [],
+    [],
+    [],
+    [
+     "x*Dr. Smith end."
+    ]
+   ]
+  },
+  {
+   "input": "(*Dr.) Smith* more ![z*](u) end.",
+   "output": [
+    [],
+    [
+     "(*Dr.)"
+    ],
+    [],
+    [],
+    [],
+    [
+     "Smith* more end."
+    ]
+   ]
+  },
+  {
+   "input": "**No. Smith** more ![z*](u) end.",
+   "output": [
+    [],
+    [
+     "**No."
+    ],
+    [],
+    [],
+    [],
+    [
+     "Smith** more end."
+    ]
+   ]
+  },
+  {
+   "input": "_*Dr. Smith <b *> more. Then.",
+   "output": [
+    [],
+    [],
+    [],
+    [],
+    [],
+    [
+     "_*Dr. Smith more."
+    ],
+    [
+     "Then."
+    ]
+   ]
+  },
+  {
+   "input": "[q](x![a)Dr. Smith](v) more.",
+   "output": [
+    [],
+    [
+     "qDr."
+    ],
+    [],
+    [
+     "Smith](v) more."
+    ]
+   ]
+  },
+  {
+   "input": "[_e.g. this](u) x. Then.",
+   "output": [
+    [],
+    [],
+    [],
+    [
+     "[_e.g. this](u) x."
+    ],
+    [
+     "Then."
+    ]
+   ]
+  }
+ ],
+ "sentenceStreams": [
+  {
+   "input": "Call `get_user` first. Then call `set_user` with the result. Done.",
+   "output": [
+    {
+     "at": 24,
+     "said": [
+      "Call get_user first."
+     ]
+    },
+    {
+     "at": 62,
+     "said": [
+      "Then call set_user with the result."
+     ]
+    },
+    {
+     "at": 67,
+     "said": [
+      "Done."
+     ]
+    }
+   ]
+  },
+  {
+   "input": "*Note. This* matters a lot.",
+   "output": [
+    {
+     "at": 8,
+     "said": [
+      "*Note."
+     ]
+    },
+    {
+     "at": 28,
+     "said": [
+      "This* matters a lot."
+     ]
+    }
+   ]
+  },
+  {
+   "input": "Use a < b here. And then c > d holds.",
+   "output": [
+    {
+     "at": 17,
+     "said": [
+      "Use a < b here."
+     ]
+    },
+    {
+     "at": 38,
+     "said": [
+      "And then c > d holds."
+     ]
+    }
+   ]
+  },
+  {
+   "input": "42. Call Call Call Call Call Call Call ",
+   "output": [
+    {
+     "at": 40,
+     "said": [
+      "Call Call Call Call Call Call Call."
+     ]
+    }
+   ]
+  },
+  {
+   "input": "Call \n-  Call ``` ``` Call ",
+   "output": [
+    {
+     "at": 28,
+     "said": [
+      "Call Call Call."
+     ]
+    }
+   ]
+  },
+  {
+   "input": "Call Call Call Call Call Call Call \n|  https://x.y/z 42. | ``` Call Call Call Call Call Call Call Call Call Call Call Call Call Call Call Call Call Call Call Call Call Call https://x.y/z \n```\n Call Call Call Call ",
+   "output": [
+    {
+     "at": 214,
+     "said": [
+      "Call Call Call Call Call Call Call Call Call Call Call"
+     ]
+    }
+   ]
+  },
+  {
+   "input": "Call Call Call 42._] Call __ ",
+   "output": [
+    {
+     "at": 30,
+     "said": [
+      "Call Call Call 42._] Call __"
+     ]
+    }
+   ]
+  },
+  {
+   "input": "*42. * ",
+   "output": [
+    {
+     "at": 8,
+     "said": [
+      "*42. *"
+     ]
+    }
+   ]
+  },
+  {
+   "input": "Hi.*) y ![z*](u) end.",
+   "output": [
+    {
+     "at": 22,
+     "said": [
+      "Hi.*) y end."
+     ]
+    }
+   ]
+  },
+  {
+   "input": "x.`) y <b`> z.",
+   "output": [
+    {
+     "at": 15,
+     "said": [
+      "x.`) y z."
+     ]
+    }
+   ]
+  },
+  {
+   "input": "Call Call .`) Call Call Call Call ``` Call ``` Call.",
+   "output": [
+    {
+     "at": 53,
+     "said": [
+      "Call Call .`) Call Call Call Call Call."
+     ]
+    }
+   ]
+  },
+  {
+   "input": "Call the thing then the other thing and then the next thing and also the last thing for *now, ![z*](u) more.",
+   "output": [
+    {
+     "at": 109,
+     "said": [
+      "Call the thing then the other thing and then the next thing and also the last thing for *now, more."
+     ]
+    }
+   ]
+  },
+  {
+   "input": "Call the thing then the other thing and then the next thing and also the last thing for x `a, b ```code``` done.",
+   "output": [
+    {
+     "at": 113,
+     "said": [
+      "Call the thing then the other thing and then the next thing and also the last thing for x `a, b done."
+     ]
+    }
+   ]
+  },
+  {
+   "input": "https://x.y/z Call Call _id https://x.y/z Call which matters a lot more than it seems at first, _ ",
+   "output": [
+    {
+     "at": 99,
+     "said": [
+      "a link Call Call id a link Call which matters a lot more than it seems at first,"
+     ]
+    }
+   ]
+  },
+  {
+   "input": "Call 42. \n1.  then ",
+   "output": [
+    {
+     "at": 20,
+     "said": [
+      "Call 42. then."
+     ]
+    }
+   ]
+  },
+  {
+   "input": "Call 42. \n#  42. ",
+   "output": [
+    {
+     "at": 18,
+     "said": [
+      "Call 42. ."
+     ]
+    }
+   ]
+  },
+  {
+   "input": "Call 42. \n <b `> 42. it ",
+   "output": [
+    {
+     "at": 18,
+     "said": [
+      "Call 42."
+     ]
+    },
+    {
+     "at": 25,
+     "said": [
+      "42. it"
+     ]
+    }
+   ]
+  },
+  {
+   "input": "Call .` Call ![`](x) ",
+   "output": [
+    {
+     "at": 22,
+     "said": [
+      "Call .` Call"
+     ]
+    }
+   ]
+  },
+  {
+   "input": "No. *5* is next. Then more.",
+   "output": [
+    {
+     "at": 18,
+     "said": [
+      "No. 5 is next."
+     ]
+    },
+    {
+     "at": 28,
+     "said": [
+      "Then more."
+     ]
+    }
+   ]
+  },
+  {
+   "input": "Hi. *A, ![z*](x) b. Then more.",
+   "output": [
+    {
+     "at": 6,
+     "said": [
+      "Hi."
+     ]
+    },
+    {
+     "at": 21,
+     "said": [
+      "*A, b."
+     ]
+    },
+    {
+     "at": 31,
+     "said": [
+      "Then more."
+     ]
+    }
+   ]
+  },
+  {
+   "input": "It costs 42. Then more.",
+   "output": [
+    {
+     "at": 14,
+     "said": [
+      "It costs 42."
+     ]
+    },
+    {
+     "at": 24,
+     "said": [
+      "Then more."
+     ]
+    }
+   ]
+  },
+  {
+   "input": "Hey Josh! Ask Dr. Smith today. Thanks!",
+   "output": [
+    {
+     "at": 11,
+     "said": [
+      "Hey Josh!"
+     ]
+    },
+    {
+     "at": 32,
+     "said": [
+      "Ask Dr. Smith today."
+     ]
+    },
+    {
+     "at": 39,
+     "said": [
+      "Thanks!"
+     ]
+    }
+   ]
+  },
+  {
+   "input": "I looked through the whole repository this morning and went over every one of the failing tests, and the problem turns out to be a stale cache in the build step. After that I went back over the logs from the last three nights one by one, and every failure lines up with the cache being restored from the wrong branch, so the fix is to key it on the branch.",
+   "output": [
+    {
+     "at": 163,
+     "said": [
+      "I looked through the whole repository this morning and went over every one of the failing tests, and the problem turns out to be a stale cache in the build step."
+     ]
+    },
+    {
+     "at": 357,
+     "said": [
+      "After that I went back over the logs from the last three nights one by one, and every failure lines up with the cache being restored from the wrong branch, so the fix is to key it on the branch."
+     ]
+    }
+   ]
+  },
+  {
+   "input": "# Plan\n\n1. Install the **tools**.\n2. Run `npm test`, then fix what fails.\n\n> Note: it may take a while.\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\nSee [the docs](https://x.y) or https://x.y/z for more. Done!",
+   "output": [
+    {
+     "at": 12,
+     "said": [
+      "Plan."
+     ]
+    },
+    {
+     "at": 38,
+     "said": [
+      "Install the tools."
+     ]
+    },
+    {
+     "at": 78,
+     "said": [
+      "Run npm test, then fix what fails."
+     ]
+    },
+    {
+     "at": 137,
+     "said": [
+      "Note: it may take a while."
+     ]
+    },
+    {
+     "at": 192,
+     "said": [
+      "See the docs or a link for more."
+     ]
+    },
+    {
+     "at": 197,
+     "said": [
+      "Done!"
+     ]
+    }
+   ]
+  },
+  {
+   "input": "The first paragraph says what happened this morning, in enough words to make it long. It ends here.\n\nThe second paragraph goes on about what comes next, also long enough to matter for the cut. It ends too.\n\n```\ncode that isn't read\n```\n\nThe third paragraph is the last one. Bye.",
+   "output": [
+    {
+     "at": 87,
+     "said": [
+      "The first paragraph says what happened this morning, in enough words to make it long."
+     ]
+    },
+    {
+     "at": 102,
+     "said": [
+      "It ends here."
+     ]
+    },
+    {
+     "at": 194,
+     "said": [
+      "The second paragraph goes on about what comes next, also long enough to matter for the cut."
+     ]
+    },
+    {
+     "at": 238,
+     "said": [
+      "It ends too."
+     ]
+    },
+    {
+     "at": 275,
+     "said": [
+      "The third paragraph is the last one."
+     ]
+    },
+    {
+     "at": 279,
+     "said": [
+      "Bye."
+     ]
+    }
+   ]
+  },
+  {
+   "input": "Il est là. Élise arrive. ¿Qué tal? ¡Muy bien! Ça va.",
+   "output": [
+    {
+     "at": 12,
+     "said": [
+      "Il est là."
+     ]
+    },
+    {
+     "at": 27,
+     "said": [
+      "Élise arrive."
+     ]
+    },
+    {
+     "at": 37,
+     "said": [
+      "¿Qué tal?"
+     ]
+    },
+    {
+     "at": 47,
+     "said": [
+      "¡Muy bien!"
+     ]
+    },
+    {
+     "at": 53,
+     "said": [
+      "Ça va."
+     ]
+    }
+   ]
+  },
+  {
+   "input": "Line one\r\nLine two.\r\n- item\r\nEnd.",
+   "output": [
+    {
+     "at": 30,
+     "said": [
+      "Line one Line two. item."
+     ]
+    },
+    {
+     "at": 34,
+     "said": [
+      "End."
+     ]
+    }
+   ]
+  },
+  {
+   "input": "See **Dr. Smith** today. Then more.",
+   "output": [
+    {
+     "at": 26,
+     "said": [
+      "See Dr. Smith today."
+     ]
+    },
+    {
+     "at": 36,
+     "said": [
+      "Then more."
+     ]
+    }
+   ]
+  },
+  {
+   "input": "Read [Dr. Smith’s page](https://x.y/z) now.",
+   "output": [
+    {
+     "at": 44,
+     "said": [
+      "Read Dr. Smith’s page now."
+     ]
+    }
+   ]
+  },
+  {
+   "input": "See **Dr. Smith** today. Then [Dr. Who’s page](https://x.y/z). By *J. R. R. Tolkien*. Done.",
+   "output": [
+    {
+     "at": 26,
+     "said": [
+      "See Dr. Smith today."
+     ]
+    },
+    {
+     "at": 64,
+     "said": [
+      "Then Dr. Who’s page."
+     ]
+    },
+    {
+     "at": 87,
+     "said": [
+      "By J. R. R. Tolkien."
+     ]
+    },
+    {
+     "at": 92,
+     "said": [
+      "Done."
+     ]
+    }
+   ]
+  },
+  {
+   "input": "**See Dr. Smith, Call the thing then the other thing and then the next thing and also the last thing for now, and more.** Done.",
+   "output": [
+    {
+     "at": 123,
+     "said": [
+      "See Dr. Smith, Call the thing then the other thing and then the next thing and also the last thing for now, and more."
+     ]
+    },
+    {
+     "at": 128,
+     "said": [
+      "Done."
+     ]
+    }
+   ]
+  },
+  {
+   "input": "*`Dr`. Smith, Call the thing then the other thing and then the next thing and also the last thing for now, and more* done.",
+   "output": [
+    {
+     "at": 123,
+     "said": [
+      "Dr. Smith, Call the thing then the other thing and then the next thing and also the last thing for now, and more done."
+     ]
+    }
+   ]
+  },
+  {
+   "input": "*[Dr](u). Smith, Call the thing then the other thing and then the next thing and also the last thing for now, and more* done.",
+   "output": [
+    {
+     "at": 126,
+     "said": [
+      "Dr. Smith, Call the thing then the other thing and then the next thing and also the last thing for now, and more done."
+     ]
+    }
+   ]
+  },
+  {
+   "input": "x*Dr. Smith ![z*](u) end.",
+   "output": [
+    {
+     "at": 26,
+     "said": [
+      "x*Dr. Smith end."
+     ]
+    }
+   ]
+  },
+  {
+   "input": "(*Dr.) Smith* more ![z*](u) end.",
+   "output": [
+    {
+     "at": 8,
+     "said": [
+      "(*Dr.)"
+     ]
+    },
+    {
+     "at": 33,
+     "said": [
+      "Smith* more end."
+     ]
+    }
+   ]
+  },
+  {
+   "input": "**No. Smith** more ![z*](u) end.",
+   "output": [
+    {
+     "at": 7,
+     "said": [
+      "**No."
+     ]
+    },
+    {
+     "at": 33,
+     "said": [
+      "Smith** more end."
+     ]
+    }
+   ]
+  },
+  {
+   "input": "_*Dr. Smith <b *> more. Then.",
+   "output": [
+    {
+     "at": 25,
+     "said": [
+      "_*Dr. Smith more."
+     ]
+    },
+    {
+     "at": 30,
+     "said": [
+      "Then."
+     ]
+    }
+   ]
+  },
+  {
+   "input": "[q](x![a)Dr. Smith](v) more.",
+   "output": [
+    {
+     "at": 14,
+     "said": [
+      "qDr."
+     ]
+    },
+    {
+     "at": 29,
+     "said": [
+      "Smith](v) more."
+     ]
+    }
+   ]
+  },
+  {
+   "input": "[_e.g. this](u) x. Then.",
+   "output": [
+    {
+     "at": 20,
+     "said": [
+      "[_e.g. this](u) x."
+     ]
+    },
+    {
+     "at": 25,
+     "said": [
+      "Then."
+     ]
+    }
+   ]
+  }
+ ],
+ "phraseStreams": [
+  {
+   "input": "Call `get_user` first. Then call `set_user` with the result. Done.",
+   "output": [
+    {
+     "at": 23,
+     "said": [
+      "Call get_user first."
+     ]
+    },
+    {
+     "at": 61,
+     "said": [
+      "Then call set_user with the result."
+     ]
+    },
+    {
+     "at": 67,
+     "said": [
+      "Done."
+     ]
+    }
+   ]
+  },
+  {
+   "input": "*Note. This* matters a lot.",
+   "output": [
+    {
+     "at": 7,
+     "said": [
+      "*Note."
+     ]
+    },
+    {
+     "at": 28,
+     "said": [
+      "This* matters a lot."
+     ]
+    }
+   ]
+  },
+  {
+   "input": "Use a < b here. And then c > d holds.",
+   "output": [
+    {
+     "at": 16,
+     "said": [
+      "Use a < b here."
+     ]
+    },
+    {
+     "at": 38,
+     "said": [
+      "And then c > d holds."
+     ]
+    }
+   ]
+  },
+  {
+   "input": "42. Call Call Call Call Call Call Call ",
+   "output": [
+    {
+     "at": 40,
+     "said": [
+      "Call Call Call Call Call Call Call."
+     ]
+    }
+   ]
+  },
+  {
+   "input": "Call \n-  Call ``` ``` Call ",
+   "output": [
+    {
+     "at": 10,
+     "said": [
+      "Call"
+     ]
+    },
+    {
+     "at": 28,
+     "said": [
+      "Call Call."
+     ]
+    }
+   ]
+  },
+  {
+   "input": "Call Call Call Call Call Call Call \n|  https://x.y/z 42. | ``` Call Call Call Call Call Call Call Call Call Call Call Call Call Call Call Call Call Call Call Call Call Call https://x.y/z \n```\n Call Call Call Call ",
+   "output": [
+    {
+     "at": 194,
+     "said": [
+      "Call Call Call Call Call Call Call"
+     ]
+    },
+    {
+     "at": 214,
+     "said": [
+      "Call Call Call Call"
+     ]
+    }
+   ]
+  },
+  {
+   "input": "Call Call Call 42._] Call __ ",
+   "output": [
+    {
+     "at": 30,
+     "said": [
+      "Call Call Call 42._] Call __"
+     ]
+    }
+   ]
+  },
+  {
+   "input": "*42. * ",
+   "output": [
+    {
+     "at": 5,
+     "said": [
+      "*42."
+     ]
+    }
+   ]
+  },
+  {
+   "input": "Hi.*) y ![z*](u) end.",
+   "output": [
+    {
+     "at": 22,
+     "said": [
+      "Hi.*) y end."
+     ]
+    }
+   ]
+  },
+  {
+   "input": "x.`) y <b`> z.",
+   "output": [
+    {
+     "at": 15,
+     "said": [
+      "x.`) y z."
+     ]
+    }
+   ]
+  },
+  {
+   "input": "Call Call .`) Call Call Call Call ``` Call ``` Call.",
+   "output": [
+    {
+     "at": 53,
+     "said": [
+      "Call Call .`) Call Call Call Call Call."
+     ]
+    }
+   ]
+  },
+  {
+   "input": "Call the thing then the other thing and then the next thing and also the last thing for *now, ![z*](u) more.",
+   "output": [
+    {
+     "at": 109,
+     "said": [
+      "Call the thing then the other thing and then the next thing and also the last thing for *now,",
+      "more."
+     ]
+    }
+   ]
+  },
+  {
+   "input": "Call the thing then the other thing and then the next thing and also the last thing for x `a, b ```code``` done.",
+   "output": [
+    {
+     "at": 113,
+     "said": [
+      "Call the thing then the other thing and then the next thing and also the last thing for x `a,",
+      "b done."
+     ]
+    }
+   ]
+  },
+  {
+   "input": "https://x.y/z Call Call _id https://x.y/z Call which matters a lot more than it seems at first, _ ",
+   "output": [
+    {
+     "at": 99,
+     "said": [
+      "a link Call Call id a link Call which matters a lot more than it seems at first,"
+     ]
+    }
+   ]
+  },
+  {
+   "input": "Call 42. \n1.  then ",
+   "output": [
+    {
+     "at": 9,
+     "said": [
+      "Call 42."
+     ]
+    },
+    {
+     "at": 20,
+     "said": [
+      "then."
+     ]
+    }
+   ]
+  },
+  {
+   "input": "Call 42. \n#  42. ",
+   "output": [
+    {
+     "at": 9,
+     "said": [
+      "Call 42."
+     ]
+    }
+   ]
+  },
+  {
+   "input": "Call 42. \n <b `> 42. it ",
+   "output": [
+    {
+     "at": 9,
+     "said": [
+      "Call 42."
+     ]
+    },
+    {
+     "at": 25,
+     "said": [
+      "42. it"
+     ]
+    }
+   ]
+  },
+  {
+   "input": "Call .` Call ![`](x) ",
+   "output": [
+    {
+     "at": 22,
+     "said": [
+      "Call .` Call"
+     ]
+    }
+   ]
+  },
+  {
+   "input": "No. *5* is next. Then more.",
+   "output": [
+    {
+     "at": 17,
+     "said": [
+      "No. 5 is next."
+     ]
+    },
+    {
+     "at": 28,
+     "said": [
+      "Then more."
+     ]
+    }
+   ]
+  },
+  {
+   "input": "Hi. *A, ![z*](x) b. Then more.",
+   "output": [
+    {
+     "at": 4,
+     "said": [
+      "Hi."
+     ]
+    },
+    {
+     "at": 20,
+     "said": [
+      "*A, b."
+     ]
+    },
+    {
+     "at": 31,
+     "said": [
+      "Then more."
+     ]
+    }
+   ]
+  },
+  {
+   "input": "It costs 42. Then more.",
+   "output": [
+    {
+     "at": 13,
+     "said": [
+      "It costs 42."
+     ]
+    },
+    {
+     "at": 24,
+     "said": [
+      "Then more."
+     ]
+    }
+   ]
+  },
+  {
+   "input": "Hey Josh! Ask Dr. Smith today. Thanks!",
+   "output": [
+    {
+     "at": 10,
+     "said": [
+      "Hey Josh!"
+     ]
+    },
+    {
+     "at": 31,
+     "said": [
+      "Ask Dr. Smith today."
+     ]
+    },
+    {
+     "at": 39,
+     "said": [
+      "Thanks!"
+     ]
+    }
+   ]
+  },
+  {
+   "input": "I looked through the whole repository this morning and went over every one of the failing tests, and the problem turns out to be a stale cache in the build step. After that I went back over the logs from the last three nights one by one, and every failure lines up with the cache being restored from the wrong branch, so the fix is to key it on the branch.",
+   "output": [
+    {
+     "at": 98,
+     "said": [
+      "I looked through the whole repository this morning and went over every one of the failing tests,"
+     ]
+    },
+    {
+     "at": 162,
+     "said": [
+      "and the problem turns out to be a stale cache in the build step."
+     ]
+    },
+    {
+     "at": 319,
+     "said": [
+      "After that I went back over the logs from the last three nights one by one, and every failure lines up with the cache being restored from the wrong branch,"
+     ]
+    },
+    {
+     "at": 357,
+     "said": [
+      "so the fix is to key it on the branch."
+     ]
+    }
+   ]
+  },
+  {
+   "input": "# Plan\n\n1. Install the **tools**.\n2. Run `npm test`, then fix what fails.\n\n> Note: it may take a while.\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\nSee [the docs](https://x.y) or https://x.y/z for more. Done!",
+   "output": [
+    {
+     "at": 7,
+     "said": [
+      "Plan."
+     ]
+    },
+    {
+     "at": 34,
+     "said": [
+      "Install the tools."
+     ]
+    },
+    {
+     "at": 74,
+     "said": [
+      "Run npm test, then fix what fails."
+     ]
+    },
+    {
+     "at": 104,
+     "said": [
+      "Note: it may take a while."
+     ]
+    },
+    {
+     "at": 191,
+     "said": [
+      "See the docs or a link for more."
+     ]
+    },
+    {
+     "at": 197,
+     "said": [
+      "Done!"
+     ]
+    }
+   ]
+  },
+  {
+   "input": "The first paragraph says what happened this morning, in enough words to make it long. It ends here.\n\nThe second paragraph goes on about what comes next, also long enough to matter for the cut. It ends too.\n\n```\ncode that isn't read\n```\n\nThe third paragraph is the last one. Bye.",
+   "output": [
+    {
+     "at": 86,
+     "said": [
+      "The first paragraph says what happened this morning, in enough words to make it long."
+     ]
+    },
+    {
+     "at": 100,
+     "said": [
+      "It ends here."
+     ]
+    },
+    {
+     "at": 193,
+     "said": [
+      "The second paragraph goes on about what comes next, also long enough to matter for the cut."
+     ]
+    },
+    {
+     "at": 206,
+     "said": [
+      "It ends too."
+     ]
+    },
+    {
+     "at": 274,
+     "said": [
+      "The third paragraph is the last one."
+     ]
+    },
+    {
+     "at": 279,
+     "said": [
+      "Bye."
+     ]
+    }
+   ]
+  },
+  {
+   "input": "Il est là. Élise arrive. ¿Qué tal? ¡Muy bien! Ça va.",
+   "output": [
+    {
+     "at": 11,
+     "said": [
+      "Il est là."
+     ]
+    },
+    {
+     "at": 25,
+     "said": [
+      "Élise arrive."
+     ]
+    },
+    {
+     "at": 35,
+     "said": [
+      "¿Qué tal?"
+     ]
+    },
+    {
+     "at": 46,
+     "said": [
+      "¡Muy bien!"
+     ]
+    },
+    {
+     "at": 53,
+     "said": [
+      "Ça va."
+     ]
+    }
+   ]
+  },
+  {
+   "input": "Line one\r\nLine two.\r\n- item\r\nEnd.",
+   "output": [
+    {
+     "at": 11,
+     "said": [
+      "Line one"
+     ]
+    },
+    {
+     "at": 20,
+     "said": [
+      "Line two."
+     ]
+    },
+    {
+     "at": 28,
+     "said": [
+      "item."
+     ]
+    },
+    {
+     "at": 34,
+     "said": [
+      "End."
+     ]
+    }
+   ]
+  },
+  {
+   "input": "See **Dr. Smith** today. Then more.",
+   "output": [
+    {
+     "at": 25,
+     "said": [
+      "See Dr. Smith today."
+     ]
+    },
+    {
+     "at": 36,
+     "said": [
+      "Then more."
+     ]
+    }
+   ]
+  },
+  {
+   "input": "Read [Dr. Smith’s page](https://x.y/z) now.",
+   "output": [
+    {
+     "at": 44,
+     "said": [
+      "Read Dr. Smith’s page now."
+     ]
+    }
+   ]
+  },
+  {
+   "input": "See **Dr. Smith** today. Then [Dr. Who’s page](https://x.y/z). By *J. R. R. Tolkien*. Done.",
+   "output": [
+    {
+     "at": 25,
+     "said": [
+      "See Dr. Smith today."
+     ]
+    },
+    {
+     "at": 63,
+     "said": [
+      "Then Dr. Who’s page."
+     ]
+    },
+    {
+     "at": 86,
+     "said": [
+      "By J. R. R. Tolkien."
+     ]
+    },
+    {
+     "at": 92,
+     "said": [
+      "Done."
+     ]
+    }
+   ]
+  },
+  {
+   "input": "**See Dr. Smith, Call the thing then the other thing and then the next thing and also the last thing for now, and more.** Done.",
+   "output": [
+    {
+     "at": 122,
+     "said": [
+      "See Dr. Smith, Call the thing then the other thing and then the next thing and also the last thing for now,",
+      "and more."
+     ]
+    },
+    {
+     "at": 128,
+     "said": [
+      "Done."
+     ]
+    }
+   ]
+  },
+  {
+   "input": "*`Dr`. Smith, Call the thing then the other thing and then the next thing and also the last thing for now, and more* done.",
+   "output": [
+    {
+     "at": 123,
+     "said": [
+      "Dr. Smith, Call the thing then the other thing and then the next thing and also the last thing for now,",
+      "and more done."
+     ]
+    }
+   ]
+  },
+  {
+   "input": "*[Dr](u). Smith, Call the thing then the other thing and then the next thing and also the last thing for now, and more* done.",
+   "output": [
+    {
+     "at": 126,
+     "said": [
+      "Dr. Smith, Call the thing then the other thing and then the next thing and also the last thing for now,",
+      "and more done."
+     ]
+    }
+   ]
+  },
+  {
+   "input": "x*Dr. Smith ![z*](u) end.",
+   "output": [
+    {
+     "at": 26,
+     "said": [
+      "x*Dr. Smith end."
+     ]
+    }
+   ]
+  },
+  {
+   "input": "(*Dr.) Smith* more ![z*](u) end.",
+   "output": [
+    {
+     "at": 7,
+     "said": [
+      "(*Dr.)"
+     ]
+    },
+    {
+     "at": 33,
+     "said": [
+      "Smith* more end."
+     ]
+    }
+   ]
+  },
+  {
+   "input": "**No. Smith** more ![z*](u) end.",
+   "output": [
+    {
+     "at": 7,
+     "said": [
+      "**No."
+     ]
+    },
+    {
+     "at": 33,
+     "said": [
+      "Smith** more end."
+     ]
+    }
+   ]
+  },
+  {
+   "input": "_*Dr. Smith <b *> more. Then.",
+   "output": [
+    {
+     "at": 24,
+     "said": [
+      "_*Dr. Smith more."
+     ]
+    },
+    {
+     "at": 30,
+     "said": [
+      "Then."
+     ]
+    }
+   ]
+  },
+  {
+   "input": "[q](x![a)Dr. Smith](v) more.",
+   "output": [
+    {
+     "at": 13,
+     "said": [
+      "qDr."
+     ]
+    },
+    {
+     "at": 29,
+     "said": [
+      "Smith](v) more."
+     ]
+    }
+   ]
+  },
+  {
+   "input": "[_e.g. this](u) x. Then.",
+   "output": [
+    {
+     "at": 7,
+     "said": [
+      "[_e.g."
+     ]
+    },
+    {
+     "at": 19,
+     "said": [
+      "this](u) x."
+     ]
+    },
+    {
+     "at": 25,
+     "said": [
+      "Then."
+     ]
+    }
    ]
   }
  ],

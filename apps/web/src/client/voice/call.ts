@@ -10,7 +10,7 @@ import {
   type Voice,
   VOICE_SAMPLE_RATE
 } from "~/shared/voice"
-import { decodeAudioClip, startMicRecorder } from "./audio"
+import { decodeForWhisper, type MicRecording, startMicRecorder } from "./audio"
 import type { ReverbReply, ReverbRequest } from "./reverb.worker"
 import type { WhisperReply, WhisperRequest, WhisperTask } from "./whisper.worker"
 
@@ -129,6 +129,9 @@ const ensureReverbWorker = () => {
   return reverbWorker
 }
 
+/** The pre-warm's listener while one is waiting for the worker's answer. */
+let prewarming: ((reply: ReverbReply) => void) | null = null
+
 /**
  * Silently pre-warms Reverb-TTS on WebGPU ONLY if weights are already cached in OPFS (zero unrequested download).
  * Calling this when a user opens a sidekick or chat makes starting a voice call near-instant.
@@ -140,15 +143,17 @@ export function prewarmVoice(voiceId?: string, voiceUpdatedAt?: number) {
     if (voiceId) worker.postMessage({ type: "load-tts", voiceId, voiceUpdatedAt } satisfies ReverbRequest)
     return
   }
-  const listener = (reply: ReverbReply) => {
-    if (reply.type === "ready") {
+  // One listener however many pages ask meanwhile; it goes with the worker's answer (`not-cached` when there's nothing to load).
+  if (!prewarming) {
+    const listener = (reply: ReverbReply) => {
+      if (reply.type === "ready") reverbTtsReady ??= Promise.resolve()
+      else if (reply.type !== "not-cached" && !(reply.type === "error" && reply.id === undefined)) return
       reverbListeners.delete(listener)
-      reverbTtsReady ??= Promise.resolve()
-    } else if (reply.type === "error" && reply.id === undefined) {
-      reverbListeners.delete(listener)
+      if (prewarming === listener) prewarming = null
     }
+    prewarming = listener
+    reverbListeners.add(listener)
   }
-  reverbListeners.add(listener)
   worker.postMessage({ type: "prewarm-if-cached", voiceId, voiceUpdatedAt } satisfies ReverbRequest)
 }
 
@@ -944,139 +949,213 @@ export class VoiceCall {
   }
 }
 
+export interface DictationCallbacks {
+  readonly onTranscript: (text: string, isFinal: boolean) => void
+  readonly onStatus?: (status: "recording" | "transcribing") => void
+  readonly onError?: (message: string) => void
+  /** Dictation is over (stopped, cancelled, failed, or it stopped by itself): nothing more is reported after it. */
+  readonly onEnd?: () => void
+}
+
+export interface Dictation {
+  /** Ends dictation and resolves with everything heard; safe to call more than once, and after it ended by itself. */
+  stop(): Promise<string>
+  cancel(): void
+}
+
+/** Timers for dictation, so tests can run them when they choose. */
+export interface DictationTimers {
+  set(run: () => void, ms: number): unknown
+  clear(handle: unknown): void
+}
+
+const browserTimers: DictationTimers = {
+  set: (run, ms) => setTimeout(run, ms),
+  clear: (handle) => clearTimeout(handle as ReturnType<typeof setTimeout>)
+}
+
+/** How long `stop` waits for recognition's last words (they come just before it ends) before finishing without them. */
+const STOP_GRACE_MS = 350
+
 /**
  * Fast voice dictation for the chat composer:
  * - Uses live Web Speech API when available (instant streaming transcript into the composer).
  * - Automatically falls back to recording + on-device Whisper transcription in browsers without Web Speech.
  */
-export function startComposerDictation(callbacks: {
-  readonly onTranscript: (text: string, isFinal: boolean) => void
-  readonly onStatus?: (status: "recording" | "transcribing") => void
-  readonly onError?: (message: string) => void
-  readonly onEnd?: () => void
-}): { stop(): Promise<string>; cancel(): void } {
+export function startComposerDictation(callbacks: DictationCallbacks, timers: DictationTimers = browserTimers): Dictation {
   const Recognition = recognitionClass()
-  if (Recognition) {
-    const recognition = new Recognition()
-    recognition.lang = "en-US"
-    recognition.continuous = true
-    recognition.interimResults = true
-    let committed = ""
-    let interim = ""
-    let stopped = false
-    let settled = false
-    let resolveStop: ((text: string) => void) | null = null
-    const finish = () => {
-      if (settled) return
-      settled = true
-      const full = `${committed} ${interim}`.trim()
-      resolveStop?.(full)
-      resolveStop = null
-      callbacks.onEnd?.()
-    }
-    recognition.onresult = (event) => {
-      let nextInterim = ""
-      for (let i = event.resultIndex; i < event.results.length; i++) {
-        const result = event.results[i]!
-        const piece = result[0]?.transcript ?? ""
-        if (result.isFinal) committed = `${committed} ${piece}`.trim()
-        else nextInterim += piece
-      }
-      interim = nextInterim.trim()
-      const combined = `${committed} ${interim}`.trim()
-      callbacks.onTranscript(combined, !interim)
-    }
-    recognition.onerror = (event) => {
-      if (event.error === "not-allowed" || event.error === "service-not-allowed") {
-        callbacks.onError?.("Allow microphone access in your browser to dictate.")
-      } else if (event.error !== "aborted" && event.error !== "no-speech") {
-        callbacks.onError?.("Speech recognition stopped.")
-      }
-      finish()
-    }
-    recognition.onend = () => {
-      if (!stopped) {
-        try {
-          recognition.start()
-          return
-        } catch {
-          // Fall through to finish
-        }
-      }
-      finish()
-    }
-    callbacks.onStatus?.("recording")
+  return Recognition ? speechDictation(new Recognition(), callbacks, timers) : whisperDictation(callbacks)
+}
+
+/**
+ * Dictation with the Web Speech API. Recognition ends by itself now and then (its time limit), and then starts again
+ * until you stop. Any error ends dictation for good: recognition always ends right after one, and starting again then
+ * looped forever (Chrome's `no-speech` after a few silent seconds, Brave's `network`, a denied microphone) with the
+ * microphone on and the button already showing stopped. Once `onEnd` is called the microphone is off and nothing
+ * recognition still says is reported.
+ */
+function speechDictation(recognition: Recognition, callbacks: DictationCallbacks, timers: DictationTimers): Dictation {
+  recognition.lang = "en-US"
+  recognition.continuous = true
+  recognition.interimResults = true
+  let committed = ""
+  let interim = ""
+  /** No more restarts: it was stopped, or it failed. */
+  let stopped = false
+  /** `onEnd` was called. */
+  let settled = false
+  let grace: unknown
+  const waiting: Array<(text: string) => void> = []
+  const heard = () => `${committed} ${interim}`.trim()
+  /** Turns the microphone off and stops listening to recognition (abort does nothing once it has ended). */
+  const silence = () => {
+    recognition.onresult = null
+    recognition.onerror = null
+    recognition.onend = null
     try {
-      recognition.start()
-    } catch {
-      callbacks.onError?.("Couldn't start microphone dictation.")
-      finish()
+      recognition.abort()
+    } catch {}
+  }
+  const finish = () => {
+    if (settled) return
+    settled = true
+    stopped = true
+    if (grace !== undefined) timers.clear(grace)
+    silence()
+    const full = heard()
+    for (const resolve of waiting.splice(0)) resolve(full)
+    callbacks.onEnd?.()
+  }
+  recognition.onresult = (event) => {
+    if (settled) return
+    let nextInterim = ""
+    for (let i = event.resultIndex; i < event.results.length; i++) {
+      const result = event.results[i]!
+      const piece = result[0]?.transcript ?? ""
+      if (result.isFinal) committed = `${committed} ${piece}`.trim()
+      else nextInterim += piece
     }
-    return {
-      stop: () =>
-        new Promise<string>((resolve) => {
-          stopped = true
-          if (settled) return resolve(`${committed} ${interim}`.trim())
-          resolveStop = resolve
-          try {
-            recognition.stop()
-          } catch {
-            finish()
-          }
-          setTimeout(finish, 350)
-        }),
-      cancel: () => {
-        stopped = true
-        try {
-          recognition.abort()
-        } catch {}
-        finish()
+    interim = nextInterim.trim()
+    callbacks.onTranscript(heard(), !interim)
+  }
+  recognition.onerror = (event) => {
+    if (settled) return
+    stopped = true
+    if (event.error === "not-allowed" || event.error === "service-not-allowed") {
+      callbacks.onError?.("Allow microphone access in your browser to dictate.")
+    } else if (event.error !== "aborted" && event.error !== "no-speech") {
+      callbacks.onError?.("Speech recognition stopped.")
+    }
+    finish()
+  }
+  recognition.onend = () => {
+    if (settled) return
+    if (!stopped) {
+      try {
+        recognition.start()
+        return
+      } catch {
+        // It won't start again: dictation is over.
       }
+    }
+    finish()
+  }
+  callbacks.onStatus?.("recording")
+  try {
+    recognition.start()
+  } catch {
+    stopped = true
+    callbacks.onError?.("Couldn't start microphone dictation.")
+    finish()
+  }
+  return {
+    stop: () =>
+      new Promise<string>((resolve) => {
+        stopped = true
+        if (settled) {
+          // Over already; make sure the microphone is too.
+          silence()
+          resolve(heard())
+          return
+        }
+        waiting.push(resolve)
+        try {
+          recognition.stop()
+        } catch {
+          finish()
+          return
+        }
+        grace ??= timers.set(finish, STOP_GRACE_MS)
+      }),
+    cancel: () => {
+      stopped = true
+      finish()
+      silence()
     }
   }
+}
 
-  // Fallback: record audio clip and transcribe on-device with Whisper.
-  let activeRecorder: Awaited<ReturnType<typeof startMicRecorder>> | null = null
-  let cancelled = false
+/**
+ * Dictation in browsers without Web Speech (Firefox): records until you stop, however long or short, then transcribes the
+ * whole recording on this device with Whisper. If recording stops by itself (the microphone went away), what it has is
+ * transcribed and dictation ends, as if you'd stopped.
+ */
+function whisperDictation(callbacks: DictationCallbacks): Dictation {
+  let recording: MicRecording | null = null
+  let ended = false
+  let finishing: Promise<string> | null = null
+  const end = () => {
+    if (ended) return
+    ended = true
+    callbacks.onEnd?.()
+  }
+  const transcribe = async (rec: MicRecording) => {
+    try {
+      callbacks.onStatus?.("transcribing")
+      const blob = await rec.stop()
+      const samples = blob.size > 0 ? await decodeForWhisper(blob) : new Float32Array()
+      const text = samples.length && !ended ? (await transcribeWithWhisper(samples, { language: "auto", task: "transcribe" })).text.trim() : ""
+      // Cancelled meanwhile: nothing more is reported.
+      if (ended) return ""
+      if (text) callbacks.onTranscript(text, true)
+      return text
+    } catch (err) {
+      if (!ended) callbacks.onError?.(err instanceof Error ? err.message : "Couldn't transcribe audio.")
+      return ""
+    } finally {
+      end()
+    }
+  }
+  // Stopped before the microphone even started (still asking for it): nothing was said, so it just ends.
+  const finish = (): Promise<string> =>
+    (finishing ??= recording
+      ? ready.then((rec) => (rec && !ended ? transcribe(rec) : ""))
+      : ready.then((rec) => {
+          rec?.cancel()
+          end()
+          return ""
+        }))
   callbacks.onStatus?.("recording")
-  const ready = startMicRecorder(20)
+  const ready: Promise<MicRecording | null> = startMicRecorder(null, () => void finish())
     .then((rec) => {
-      if (cancelled) {
+      if (ended) {
         rec.cancel()
         return null
       }
-      activeRecorder = rec
+      recording = rec
       return rec
     })
     .catch((err: unknown) => {
-      callbacks.onError?.(err instanceof Error ? err.message : "Microphone unavailable.")
-      callbacks.onEnd?.()
+      if (!ended) callbacks.onError?.(err instanceof Error ? err.message : "Microphone unavailable.")
+      end()
       return null
     })
 
   return {
-    stop: async () => {
-      const rec = activeRecorder ?? (await ready)
-      if (!rec || cancelled) return ""
-      try {
-        callbacks.onStatus?.("transcribing")
-        const blob = await rec.stop()
-        const decoded = await decodeAudioClip(blob)
-        const result = await transcribeWithWhisper(decoded.samples16k, { language: "auto", task: "transcribe" })
-        const text = result.text.trim()
-        if (text) callbacks.onTranscript(text, true)
-        callbacks.onEnd?.()
-        return text
-      } catch (err) {
-        callbacks.onError?.(err instanceof Error ? err.message : "Couldn't transcribe audio.")
-        callbacks.onEnd?.()
-        return ""
-      }
-    },
+    stop: finish,
     cancel: () => {
-      cancelled = true
-      activeRecorder?.cancel()
-      callbacks.onEnd?.()
+      recording?.cancel()
+      end()
     }
   }
 }

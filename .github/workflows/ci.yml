@@ -1,0 +1,74 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  web:
+    name: Web & Agent
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: "26"
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run check:ops
+      - run: npm run build
+      # Unit and property tests, then the tear model tests (a failure prints a replay token).
+      - run: npm test
+      - run: npm audit --omit=dev
+
+  android:
+    name: Android & Goldens
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: "26"
+          cache: npm
+      - uses: actions/setup-java@v6.3.0
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: gradle/actions/setup-gradle@v6.5.0
+      - name: Verify the goldens match the web's code
+        run: |
+          npm ci
+          TZ=America/Chicago node apps/android/tools/goldens/generate.mts
+          node apps/android/tools/goldens/openui.mts
+          node apps/android/tools/goldens/spaces.mts
+          node apps/android/tools/goldens/ui-action.mts
+          node apps/android/tools/goldens/voice.mts
+          git diff --exit-code apps/android/core/model/src/test/resources/golden/ apps/android/core/openui/src/test/resources/golden/
+      - name: Run Android unit tests
+        working-directory: apps/android
+        run: ./gradlew :core:model:test :core:client:test :core:openui:test :core:voice:test :app:testDebugUnitTest --console=plain
+
+  ios:
+    name: iOS (DexKit)
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: "26"
+          cache: npm
+      - name: Verify the OpenUI engine bundle and voice fixture match the web's code
+        run: |
+          npm ci
+          node apps/ios/scripts/build-openui-engine.mjs
+          node apps/ios/tools/voice-parity.mts
+          git diff --exit-code apps/ios/DexKit/Sources/DexCore/Resources/openui-engine.js apps/ios/DexKit/Tests/DexCoreTests/Fixtures/Voice/
+      - name: Run DexKit Swift tests
+        working-directory: apps/ios/DexKit
+        run: swift test

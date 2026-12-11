@@ -18,13 +18,37 @@ private func voiceFixture(_ name: String) throws -> Data {
         let output: Output
     }
 
+    /// What a stream said when it took the reply so far `at` UTF-16 units long (its whole length + 1: the rest).
+    struct Said: Decodable, Equatable, Sendable, CustomStringConvertible {
+        let at: Int
+        let said: [String]
+        var description: String { "\(at): \(said)" }
+    }
+
     struct Parity: Decodable, Sendable {
         let sentences: [Case<[String]>]
         let finished: [Case<String>]
         let speakable: [Case<String>]
         let pipeline: [Case<[String]>]
         let streams: [Case<[[String]]>]
+        /// Replies fed a UTF-16 unit at a time, then the rest.
+        let sentenceStreams: [Case<[Said]>]
+        let phraseStreams: [Case<[Said]>]
         let voices: [Case<String>]
+    }
+
+    /// What a stream says as `reply` arrives a UTF-16 unit at a time (every reply in the fixture stays in the BMP, so
+    /// no cut splits a character's surrogates), then once it's over.
+    private static func said(_ reply: String, take: (String) -> [String], rest: () -> [String]) -> [Said] {
+        let units = Array(reply.utf16)
+        var said: [Said] = []
+        for end in units.indices {
+            let taken = take(String(decoding: units[...end], as: UTF16.self))
+            if !taken.isEmpty { said.append(Said(at: end + 1, said: taken)) }
+        }
+        let last = rest()
+        if !last.isEmpty { said.append(Said(at: units.count + 1, said: last)) }
+        return said
     }
 
     let parity: Parity
@@ -56,11 +80,73 @@ private func voiceFixture(_ name: String) throws -> Data {
         }
     }
 
+    @Test func sentenceStreamsMatchTheWebAUnitAtATime() {
+        for test in parity.sentenceStreams {
+            var stream = SentenceStream()
+            #expect(Self.said(test.input, take: { stream.take($0) }, rest: { stream.rest() }) == test.output, "\(test.input.debugDescription)")
+        }
+    }
+
+    @Test func phraseStreamsMatchTheWebAUnitAtATime() {
+        for test in parity.phraseStreams {
+            var stream = VoicePhraseStream()
+            #expect(Self.said(test.input, take: { stream.take($0) }, rest: { stream.rest() }) == test.output, "\(test.input.debugDescription)")
+        }
+    }
+
     @Test func voicesMatchTheWeb() {
         // Legacy F2/M2 parity table maps 1:1 to Reverb's en_female_narrator / en_male_narrator_1.
         for test in parity.voices {
             let expected = Voice.legacyMap[test.output] ?? test.output
             #expect(Voice.of(id: test.input).rawValue == expected, "\(test.input.debugDescription)")
+        }
+    }
+
+    /// Opt-in: many random replies from the web property's vocabulary, with what the web makes of each. Write them with
+    /// `node apps/ios/tools/voice-parity.mts random <count> <seed> <out.json>` (from the repo root) and run
+    /// `VOICE_RANDOM_PARITY=<absolute path of out.json> swift test --filter VoiceTextTests/randomRepliesMatchTheWeb`.
+    struct RandomReply: Decodable, Sendable {
+        let input: String
+        /// The UTF-16 lengths it was cut at as it streamed in.
+        let ends: [Int]
+        let speakable: String
+        let sentences: [String]
+        let pipeline: [String]
+        let finished: String
+        let sentenceStream: [Said]
+        let phraseStream: [Said]
+    }
+
+    /// What a stream says as `reply` arrives cut at `ends` (UTF-16 lengths), then once it's over.
+    private static func said(_ reply: String, at ends: [Int], take: (String) -> [String], rest: () -> [String]) -> [Said] {
+        let units = Array(reply.utf16)
+        var said: [Said] = []
+        for end in ends {
+            let taken = take(String(decoding: units.prefix(end), as: UTF16.self))
+            if !taken.isEmpty { said.append(Said(at: end, said: taken)) }
+        }
+        let last = rest()
+        if !last.isEmpty { said.append(Said(at: units.count + 1, said: last)) }
+        return said
+    }
+
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["VOICE_RANDOM_PARITY"] != nil))
+    func randomRepliesMatchTheWeb() throws {
+        let path = try #require(ProcessInfo.processInfo.environment["VOICE_RANDOM_PARITY"])
+        let replies = try JSONDecoder().decode([RandomReply].self, from: Data(contentsOf: URL(fileURLWithPath: path)))
+        #expect(!replies.isEmpty)
+        for reply in replies {
+            let input = reply.input.debugDescription
+            #expect(VoiceText.speakable(reply.input) == reply.speakable, "speakable \(input)")
+            #expect(VoiceText.sentences(reply.input) == reply.sentences, "sentences \(input)")
+            #expect(VoiceText.sentences(VoiceText.speakable(reply.input)) == reply.pipeline, "pipeline \(input)")
+            #expect(VoiceText.finished(reply.input) == reply.finished, "finished \(input)")
+            var sentences = SentenceStream()
+            #expect(Self.said(reply.input, at: reply.ends, take: { sentences.take($0) }, rest: { sentences.rest() }) == reply.sentenceStream,
+                    "sentenceStream \(input)")
+            var phrases = VoicePhraseStream()
+            #expect(Self.said(reply.input, at: reply.ends, take: { phrases.take($0) }, rest: { phrases.rest() }) == reply.phraseStream,
+                    "phraseStream \(input)")
         }
     }
 
@@ -940,6 +1026,6 @@ struct ReverbSmokeTests {
         let cloned16k = VoiceAudioDecoder.resample(clonedSpeech, from: Double(VoiceText.sampleRate), to: Double(VoiceText.whisperSampleRate))
         let clonedTranscript = try await whisper.transcribe(samples16k: cloned16k, language: .en, task: .transcribe) { _ in }
         let clonedWords = Set(VoiceText.words(clonedTranscript.text))
-        #expect(clonedWords.contains("voice") && clonedWords.contains("working"))
+        #expect(clonedWords.contains("voice") && clonedWords.contains("working"), "Whisper heard: \(clonedTranscript.text)")
     }
 }

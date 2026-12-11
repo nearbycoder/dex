@@ -134,7 +134,7 @@ object Evaluator {
                 }
             }
         }
-        return ElementNode(name, props, partial = false, hasDynamicProps = true)
+        return ElementNode(name, props, partial = false, hasDynamicProps = true, componentId = node.componentId)
     }
 
     private fun evaluateArgs(node: Ast.Comp, context: EvaluationContext, params: List<ParamDef> = Builtins.CALLS[node.name]?.params ?: emptyList()): LinkedHashMap<String, Any?> {
@@ -286,6 +286,8 @@ object Evaluator {
     private fun propValue(value: Any?, context: EvaluationContext, catalog: Catalog, reactive: Boolean, errors: MutableList<OpenUIError>?): Any? {
         if (value == null || value === Undefined) return value
         if (value is String || value is Number || value is Boolean) return value
+        // A dynamic root can revisit evaluated bindings: keep one deferred until the input supplies $value.
+        if (value is ReactiveAssign) return if (reactive) value else context.getState(value.target).takeUnless { Js.isNullish(it) }
         if (value is Ast) {
             if (value is Ast.StateRef && reactive) return ReactiveAssign(value.n, Ast.StateRef("\$value"))
             val result = evaluate(value, context, catalog)

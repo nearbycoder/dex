@@ -4,8 +4,9 @@
  */
 const UI_NOTES_HEADER = "[Done in this chat's UI since my last message]"
 
+/** Each note on one line: a note's text (a form's input, say) can't end the block and read as your message. */
 export const withUiNotes = (notes: ReadonlyArray<string>, content: string) =>
-  notes.length ? `${UI_NOTES_HEADER}\n${notes.map((note) => `- ${note}`).join("\n")}\n\n${content}` : content
+  notes.length ? `${UI_NOTES_HEADER}\n${notes.map((note) => `- ${note.replace(/\s+/g, " ").trim()}`).join("\n")}\n\n${content}` : content
 
 export const splitUiNotes = (text: string): { notes: string[]; text: string } => {
   if (!text.startsWith(`${UI_NOTES_HEADER}\n`)) return { notes: [], text }

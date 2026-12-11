@@ -72,8 +72,11 @@ export const attachmentTag = (
     ...(attachment.size !== undefined ? [`size="${attachment.size}"`] : []),
     ...(attachment.key ? [`key="${escapeAttribute(attachment.key)}"`] : [])
   ].join(" ")
-  return body === undefined ? `<attachment ${attributes} />` : `<attachment ${attributes}>\n${body}\n</attachment>`
+  return body === undefined ? `<attachment ${attributes} />` : `<attachment ${attributes}>\n${fenced(body)}\n</attachment>`
 }
+
+/** A file's own text can't close its tag (and pass the rest off as the user's words): its `</attachment` reads `<\/attachment`. */
+const fenced = (body: string) => body.replace(/<\/(attachment)/gi, "<\\/$1")
 
 /** A file named in a message: what the apps show for it. */
 export interface AttachedFile {

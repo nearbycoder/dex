@@ -95,6 +95,57 @@ import Testing
         #expect(Spaces.parseUpdates("[Space update] Thread “x” (y z) finished.") == [])
     }
 
+    @Test func anUpdateWhoseBodyHasARuleInItReadsBackWhole() {
+        let text = [
+            Spaces.update(thread: ("a", "One"), outcome: .finished, body: "Did the thing.\n\n---\n\nDetails after a rule."),
+            Spaces.update(thread: ("b", "Two"), outcome: .stopped)
+        ].joined(separator: Spaces.updateSeparator)
+        #expect(Spaces.parseUpdates(text) == [
+            SpaceUpdate(threadId: "a", title: "One", outcome: .finished, body: "Did the thing.\n\n---\n\nDetails after a rule."),
+            SpaceUpdate(threadId: "b", title: "Two", outcome: .stopped)
+        ])
+        // Found by the web's property test: a body that is a rule.
+        let rule = [Spaces.update(thread: ("a", ""), outcome: .finished, body: "---"), Spaces.update(thread: ("a", ""), outcome: .finished)]
+            .joined(separator: Spaces.updateSeparator)
+        #expect(Spaces.parseUpdates(rule) == [
+            SpaceUpdate(threadId: "a", title: "", outcome: .finished, body: "---"),
+            SpaceUpdate(threadId: "a", title: "", outcome: .finished)
+        ])
+    }
+
+    /// The web's property (apps/web/tests/spaces.test.ts) on seeded random updates: joined updates read back as each
+    /// thread's id, title, outcome and body, rules and all.
+    @Test func joinedUpdatesReadBackAsEachThreadsIdTitleOutcomeAndBody() {
+        var random = SeededRandom(seed: 0x5ACE_0001)
+        // Titles with quotes, brackets, and words an update's own line has; bodies with rules, the separator itself,
+        // tables, code, and lines like an update's.
+        let titleWords = ["Fix", "the", "“login”", "\"quoted\"", "(draft)", ")", "finished.", "[Space update]", "Thread", "—", ""]
+        let bodyPieces = ["Fixed it.", "PR: #42", "\n", "\n\n", "---", Spaces.updateSeparator, "\n---\n", " ", "***", "| a | b |", "```\ncode\n```",
+                          "[Space update] ", "Thread “x” (y) finished.", "Thread “x” (y) done.", "“x”"]
+        var checked = 0
+        var withRule = 0
+        for _ in 0..<500 {
+            let updates = (0..<Int.random(in: 1...4, using: &random)).map { _ in
+                (id: String((0..<Int.random(in: 1...8, using: &random)).map { _ in "aZ09_-".randomElement(using: &random)! }),
+                 title: (0..<Int.random(in: 0...6, using: &random)).map { _ in titleWords.randomElement(using: &random)! }.joined(separator: " "),
+                 outcome: [SpaceUpdate.Outcome.finished, .failed, .stopped].randomElement(using: &random)!,
+                 body: (0..<Int.random(in: 0...12, using: &random)).map { _ in bodyPieces.randomElement(using: &random)! }.joined())
+            }
+            // A body with a whole update in it after the separator reads as two updates; nothing else is ambiguous.
+            let nextUpdate = /\n\n---\n\n\[Space update\] Thread “.*?” \([^)\s]+\) (?:finished|failed|stopped)\.(?:\n\n|\s*\z)/
+            if updates.contains(where: { ("\n\n" + $0.body.trimmingCharacters(in: .whitespacesAndNewlines)).contains(nextUpdate) }) { continue }
+            checked += 1
+            if updates.contains(where: { $0.body.contains("---") }) { withRule += 1 }
+            let message = updates.map { Spaces.update(thread: ($0.id, $0.title), outcome: $0.outcome, body: $0.body) }.joined(separator: Spaces.updateSeparator)
+            let expected = updates.map {
+                SpaceUpdate(threadId: $0.id, title: $0.title.replacingOccurrences(of: "“", with: "\"").replacingOccurrences(of: "”", with: "\""),
+                            outcome: $0.outcome, body: $0.body.trimmingCharacters(in: .whitespacesAndNewlines))
+            }
+            #expect(Spaces.parseUpdates(message) == expected, "\(message.debugDescription)")
+        }
+        #expect(checked >= 300 && withRule >= 100, "\(checked) checked, \(withRule) with a rule")
+    }
+
     @Test func draftsEncodeLikeTheServerExpects() throws {
         let new = try JSONValue(encoding: SpaceDraft(name: "Launch", goal: "Ship"))
         #expect(new["id"] == nil && new["name"] == "Launch" && new["goal"] == "Ship" && new["projectId"] == .null)

@@ -8,7 +8,8 @@ import Foundation
 //
 // The text rules are the web's regular expressions, run with NSRegularExpression (UTF-16, like JavaScript's strings).
 // Where ICU reads a pattern differently from JavaScript, it's spelled out: `\s` as JavaScript's whitespace, `\b` as an
-// ASCII word's start, `\d` as ASCII digits, and the end of the text as `\z`.
+// ASCII word's start, `\d` as ASCII digits, the end of the text as `\z`, and a line's start and end (`^`, `$`, and `.`
+// with the `m` flag) as JavaScript's line ends. The streams count, compare, and cut UTF-16 units, as the web does.
 
 /// Languages Reverb-TTS speaks.
 public enum ReverbLanguage: String, CaseIterable, Codable, Sendable, Hashable, Identifiable {
@@ -420,29 +421,55 @@ public enum VoiceText {
 
     private static let spaces = regex(#"\s+"#)
     private static let edges = regex(#"^\s+|\s+\z"#)
-    private static let boundary = regex(#"(?<=[.!?…]["')\]]?)\s+(?=["'(\[]?[A-Z0-9])"#)
-    /// ABBREVIATIONS, matched against the text with A–Z lowered (the web's `i` flag), and its `\b` as "no ASCII word
-    /// character before".
-    private static let abbreviation = regex(#"(?:(?<![A-Za-z0-9_])(?:mr|mrs|ms|dr|prof|sr|jr|st|vs|etc|no|inc|ltd|co|e\.g|i\.e|a\.m|p\.m)|(?<![A-Za-z0-9_])[a-z])\.\z"#)
+    /// Where one sentence ends and the next begins: after `.!?…` and a closing quote or bracket, before a capital or a
+    /// digit in any script, after any opening quotes, brackets, `¿` `¡`, or inline marks that may yet go ("Hi. **Bold**").
+    private static let boundary = regex(##"(?<=[.!?…]["'”’)\]}]?)\s+(?=[*_~`"'“‘(\[¿¡]*[\p{Lu}\p{N}])"##)
+    /// Titles and Latin abbreviations, whose full stop ends no sentence ("Dr.", "e.g.").
+    private static let abbreviations = ["mr", "mrs", "ms", "dr", "prof", "sr", "jr", "st", "vs", "etc", "inc", "ltd", "co", "e.g", "i.e", "a.m", "p.m"]
+    /// Titles and Latin abbreviations ("Dr.", "e.g."), matched against the text with A–Z lowered (the web's `i` flag),
+    /// and its `\b` as "no ASCII word character before".
+    private static let abbreviation = regex(##"(?<![A-Za-z0-9_])(?:\##(abbreviations.joined(separator: "|").replacingOccurrences(of: ".", with: #"\."#)))\.\z"##)
+    /// An initial ("J.", "É."): a capital letter on its own.
+    private static let initial = regex(#"(?<![\p{L}\p{N}_])\p{Lu}\.\z"#)
+    /// "No." (lowered as above) is the number sign before a number ("No. 5") and otherwise the word ("No. It's sunny.").
+    private static let numberSign = regex(#"(?<![A-Za-z0-9_])no\.\z"#)
+    /// Inline marks before a word, which may yet turn out to be emphasis or code ("No. **5**").
+    private static let leadingMarks = Set("*_~`".utf16)
     private static let letterOrDigit = regex(#"[\p{L}\p{N}]"#)
 
-    /// Sentences, without breaking after titles, initials, or inside numbers.
+    /// Whether the full stop that ends `before` is a title's, a Latin abbreviation's, or an initial's, whatever follows.
+    static func endsInAbbreviation(_ before: String) -> Bool {
+        matches(abbreviation, asciiLowercased(before)) || matches(initial, before)
+    }
+
+    /// Whether the full stop that ends `before` belongs to an abbreviation rather than ending a sentence, given the text
+    /// after it (empty when that hasn't come yet).
+    static func abbreviated(_ before: String, _ after: some Collection<UInt16>) -> Bool {
+        if endsInAbbreviation(before) { return true }
+        guard matches(numberSign, asciiLowercased(before)) else { return false }
+        guard let next = after.first(where: { !leadingMarks.contains($0) }) else { return true }
+        return (0x30...0x39).contains(next)
+    }
+
+    /// Sentences, without breaking after titles, initials, or inside numbers. A sentence starts with a capital letter or
+    /// a digit in any script ("Élise", "¿Qué"), and "No." ends one unless a number follows.
     public static func sentences(_ text: String) -> [String] {
+        let pieces = split(trim(replace(spaces, in: text, with: " ")), at: boundary)
         var parts: [String] = []
         var current = ""
-        for piece in split(trim(replace(spaces, in: text, with: " ")), at: boundary) {
+        for (index, piece) in pieces.enumerated() {
             current = current.isEmpty ? piece : "\(current) \(piece)"
-            if !matches(abbreviation, asciiLowercased(current)) {
+            if !abbreviated(current, index + 1 < pieces.count ? pieces[index + 1].utf16 : "".utf16) {
                 parts.append(current)
                 current = ""
             }
         }
         if !current.isEmpty { parts.append(current) }
-        return parts.filter { matches(letterOrDigit, $0) }
+        return parts.filter(hasLetterOrDigit)
     }
 
     private static let trailingSpace = regex(#"\s+\z"#)
-    private static let lastMarked = regex(#"[.!?…,;:]["'”’)\]»]*\z"#)
+    private static let lastMarked = regex(##"[.!?…,;:]["'”’)\]»*_~`]*\z"##)
     private static let anyStop = regex(#"[.!?…]"#)
     private static let onlyPause = regex(#"^[,;:]\z"#)
 
@@ -452,43 +479,200 @@ public enum VoiceText {
         let body = replace(trailingSpace, in: text, with: "")
         guard !body.isEmpty else { return text }
         let last = split(body, at: spaces).last ?? body
-        let marked = matches(letterOrDigit, last) ? matches(lastMarked, last) : matches(anyStop, last) || matches(onlyPause, last)
+        let marked = hasLetterOrDigit(last) ? matches(lastMarked, last) : matches(anyStop, last) || matches(onlyPause, last)
         return marked ? text : "\(body)."
     }
 
+    // Inline Markdown (links, images, tags, code, emphasis) never spans the end of a line or a sentence: a mark from
+    // `.!?…`, the closing quotes and brackets after it, and a space. Nor does what its marks enclose start with a space
+    // or with closers and a space, so taking the marks away can't make a sentence end where there was none ("x.`) y`").
+    // So no text before a sentence's end can change as more of a reply streams in, and a stray `*` or backtick can't
+    // swallow the sentences after it. The `(?!…)` guards step over other inline marks after the stop too ("[see *this.*
+    // now](x)"), since a later step takes those away. JavaScript's `.` is `[^\n\r\u2028\u2029]` and its `^` and `$`
+    // (with the `m` flag) are the lookarounds around it: ICU also ends lines at `\v`, `\f`, and U+0085.
+    //
+    // They step over the full stop of a title, a Latin abbreviation, or an initial too ("**Dr. Smith**"), which
+    // `abbreviated` decides from the text before it, so it ends no sentence however the reply goes on. Not "No.", which
+    // depends on what follows, nor a stop with a closer after it ("(Dr.) Next"), which ends a sentence anyway. And the
+    // word must stay a word of its own whatever marks go: it follows the start or a character that can't join it to the
+    // word before, past any marks that may yet go (`*~`[`). A `_` that stays is a word's character, and a link's `)`
+    // goes with the link ("[a](u)Dr." reads "aDr."). Nor is half of a surrogate pair such a character: Java's lookbehind
+    // may start between the halves of a letter ("𝐀*Dr.").
+    /// `abbreviations` in any case, a letter at a time (`[dD][rR]`), as the web spells them.
+    private static let anyCaseAbbreviations = abbreviations.map { word in
+        word.map { letter in letter == "." ? #"\."# : "[\(letter)\(letter.uppercased())]" }.joined()
+    }.joined(separator: "|")
+    /// A title's, a Latin abbreviation's, or an initial's full stop that the guards step over, as above.
+    private static let abbreviationStop = ##"(?:^|[^\p{L}\p{N}\p{Cs}_)*~`\[])[*~`\[]{0,4}(?:\##(anyCaseAbbreviations)|\p{Lu})\."##
+    /// Not a sentence's end: a mark from `.!?…` (but an abbreviation's stop), closing quotes, brackets, or `marks`, a space.
+    private static func noEnd(_ marks: String) -> String {
+        ##"(?![!?…]["'”’)\]}\##(marks)]*\s|\.(?:(?<!\##(abbreviationStop))["'”’)\]}\##(marks)]*|[\##(marks)]*["'”’)\]}]["'”’)\]}\##(marks)]*)\s)"##
+    }
+    /// Not closing quotes, brackets, or `marks` and then a space: what inline Markdown's marks enclose doesn't start so.
+    private static func noSpace(_ marks: String) -> String { ##"(?!["'”’)\]}\##(marks)]*\s)"## }
+    private static let inlineMarks = "*_~`"
     private static let codeBlocks = regex(#"```[\s\S]*?(?:```|\z)"#)
-    private static let tableRows = regex(#"^\s*\|.*\|\s*$"#, .anchorsMatchLines)
-    private static let images = regex(#"!\[[^\]]*\]\([^)]*\)"#)
-    private static let links = regex(#"\[([^\]]+)\]\([^)]*\)"#)
-    private static let tags = regex(#"<[^>\n]+>"#)
-    private static let inlineCode = regex(#"`([^`]*)`"#)
-    private static let headings = regex(#"^\s{0,3}#{1,6}\s+(.*)$"#, .anchorsMatchLines)
-    private static let listItems = regex(#"^\s*(?:[-*+]|[0-9]+[.)])\s+(.*)$"#, .anchorsMatchLines)
-    private static let quotes = regex(#"^\s*>\s?"#, .anchorsMatchLines)
-    private static let emphasis = regex(#"(\*\*|__|\*|_|~~)(?=\S)([^*_~\n]+?)\1"#)
+    private static let tableRows = regex(#"(?<![^\n\r\u2028\u2029])\s*\|[^\n\r\u2028\u2029]*\|\s*(?![^\n\r\u2028\u2029])"#)
+    private static let images = regex(##"!\[(?:\##(noEnd(inlineMarks))[^\]\n<>])*\]\((?:\##(noEnd(inlineMarks))[^)\n<>])*\)"##)
+    private static let links = regex(##"\[\##(noSpace(inlineMarks))((?:\##(noEnd(inlineMarks))[^\]\n<>])+)\]\((?:\##(noEnd(inlineMarks))[^)\n<>])*\)"##)
+    /// An HTML tag starts with a letter (`<b>`, `</p>`, `<Card …/>`), so "a < b … c > d" isn't one.
+    private static let tags = regex(##"</?[A-Za-z](?:\##(noEnd(inlineMarks))[^<>\n])*>"##)
+    private static let inlineCode = regex(##"`\##(noSpace("*_~"))((?:\##(noEnd("*_~"))[^`\n])*)`"##)
+    private static let headings = regex(#"(?<![^\n\r\u2028\u2029])[ \t]{0,3}#{1,6}[ \t]+([^\n\r\u2028\u2029]*)(?![^\n\r\u2028\u2029])"#)
+    private static let listItems = regex(#"(?<![^\n\r\u2028\u2029])[ \t]*(?:[-*+]|[0-9]+[.)])[ \t]+([^\n\r\u2028\u2029]*)(?![^\n\r\u2028\u2029])"#)
+    private static let listTrigger = regex(#"(?:^|\n)[ \t]*(?:[-*+]|[0-9]+[.)])[ \t]"#)
+    private static let quotes = regex(#"(?<![^\n\r\u2028\u2029])\s*>\s?"#)
+    /// `*a*`, `**a**`, `~~a~~` anywhere; `_a_` and `__a__` only around words, so snake_case and `get_user` keep theirs.
+    private static let emphasis = regex(
+        ##"(?<![\p{L}\p{N}_])(__|_)\##(noSpace("`"))((?:\##(noEnd("`"))[^*_~\n])+?)\1(?![\p{L}\p{N}_])"##
+            + ##"|(\*\*|\*|~~)\##(noSpace("`"))((?:\##(noEnd("`"))[^*_~\n])+?)\3"##
+    )
     private static let addresses = regex(#"https?://\S+"#)
     private static let runs = regex(#"[ \t]+"#)
     private static let blankLines = regex(#"\n{2,}"#)
 
     /// What of a reply's Markdown can be read aloud: code, tables, images, and UI cards are left out, links read as their
-    /// text, and the marks around words go.
+    /// text, and the marks around words go. As in Markdown, a line's own marks (a heading's, a list item's, a quote's) are
+    /// read from the line as written, before what's inside it, so taking away an image or tag can't make one.
     public static func speakable(_ markdown: String) -> String {
         var text = markdown
         // Skip regex passes whose trigger tokens don't appear in plain prose.
-        if text.contains("```") { text = replace(codeBlocks, in: text, with: " ") }
-        if text.contains("|") { text = replace(tableRows, in: text, with: " ") }
-        if text.contains("![") { text = replace(images, in: text, with: " ") }
-        if text.contains("[") { text = replace(links, in: text, with: "$1") }
-        if text.contains("<") { text = replace(tags, in: text, with: " ") }
-        if text.contains("`") { text = replace(inlineCode, in: text, with: "$1") }
-        if text.contains("#") { text = replace(headings, in: text, with: "$1.") }
-        text = replace(listItems, in: text) { groups in finished(groups[1]) }
-        if text.contains(">") { text = replace(quotes, in: text, with: "") }
-        if text.contains("*") || text.contains("_") || text.contains("~") { text = replace(emphasis, in: text, with: "$2") }
-        if text.contains("http") { text = replace(addresses, in: text, with: "a link") }
+        if includes(text, "```") { text = replace(codeBlocks, in: text, with: " ") }
+        if includes(text, "|") { text = replace(tableRows, in: text, with: " ") }
+        if includes(text, "#") { text = replace(headings, in: text, with: "$1.") }
+        if matches(listTrigger, text) { text = replace(listItems, in: text) { groups in finished(groups[1]) } }
+        if includes(text, ">") { text = replace(quotes, in: text, with: "") }
+        if includes(text, "![") { text = replace(images, in: text, with: " ") }
+        if includes(text, "](") { text = replace(links, in: text, with: "$1") }
+        if includes(text, "<") { text = replace(tags, in: text, with: " ") }
+        if includes(text, "`") { text = replace(inlineCode, in: text, with: "$1") }
+        if includes(text, "*") || includes(text, "_") || includes(text, "~") {
+            // One of the two is the text inside the marks; the other didn't take part.
+            text = replace(emphasis, in: text) { groups in groups[2] + groups[4] }
+        }
+        if includes(text, "http") { text = replace(addresses, in: text, with: "a link") }
         text = replace(runs, in: text, with: " ")
-        if text.contains("\n\n") { text = replace(blankLines, in: text, with: "\n") }
+        if includes(text, "\n\n") { text = replace(blankLines, in: text, with: "\n") }
         return trim(text)
+    }
+
+    // MARK: Streaming (`speakableSoFar`, `sentenceStream`, `phraseStream` in apps/web/src/shared/voice.ts)
+
+    /// Stands for where a reply so far ends, so what `speakable` adds at a line's end (a heading's or item's stop) is left off.
+    private static let endOfSoFar: UInt16 = 0xE000
+    /// A line that may yet be a table row, which isn't read.
+    private static let tableStart = regex(#"^\s*\|"#)
+    /// A line so far that may yet be the mark of a list item or heading ("1.", "-", "##"), which isn't read, also as the
+    /// start of a heading's text ("# 1."): `speakable` takes a list item's mark from it too.
+    private static let lineMarkStart = regex(#"^[ \t]*(?:#{1,6}[ \t]+)?(?:[-*+]|[0-9]+[.)]?|#{1,6})\z"#)
+
+    /// A reply so far without a code fence that's still open (`speakable` leaves it out anyway, but it would take the end
+    /// mark with it), a table row still coming in, or a line that may yet start with a list item's or heading's mark.
+    static func settledPart(_ markdown: String) -> String {
+        let units = Array(markdown.utf16)
+        // Fences pair up as `codeBlocks` takes them; a line break inside one doesn't end the line it's in.
+        var open = -1
+        var lineStart = 0
+        var at = 0
+        while at < units.count {
+            if UTF16Text.starts(units, with: UTF16Text.fence, at: at) {
+                open = open < 0 ? at : -1
+                at += 3
+            } else {
+                if open < 0 && units[at] == UTF16Text.newline { lineStart = at + 1 }
+                at += 1
+            }
+        }
+        let text = open < 0 ? units[...] : units[..<open]
+        let lastLine = UTF16Text.string(text[lineStart...])
+        if matches(tableStart, lastLine) || matches(lineMarkStart, lastLine) { return UTF16Text.string(text[..<lineStart]) }
+        return open < 0 ? markdown : UTF16Text.string(text)
+    }
+
+    /// What can be read aloud of a reply that is still streaming in. Up to its last sentence end or line break it is the
+    /// start of `speakable` of the whole reply, however the reply goes on (inline Markdown never spans one); after that,
+    /// the words may still change. A table row still coming in isn't in it, nor the stop `speakable` gives a heading or
+    /// list item when its line is over.
+    public static func speakableSoFar(_ markdown: String) -> String {
+        let clean = Array(speakable(settledPart(markdown) + String(decoding: [endOfSoFar], as: UTF16.self)).utf16)
+        // An address takes the mark (and a line's stop) with it; it reads "a link" however it goes on.
+        let end = clean.lastIndex(of: endOfSoFar) ?? clean.count
+        return trim(UTF16Text.string(clean[..<end]))
+    }
+
+    /// The start of the last paragraph of `tail` outside a code fence (-1 if none). Inline Markdown never spans a line
+    /// and line rules start at one, so Markdown before and after it cleans the same as the whole.
+    static func lastParagraphStart(_ tail: [UInt16]) -> Int {
+        var inFence = false
+        var best = -1
+        var at = 0
+        while at < tail.count {
+            if UTF16Text.starts(tail, with: UTF16Text.fence, at: at) {
+                inFence.toggle()
+                at += 3
+            } else if !inFence && tail[at] == UTF16Text.newline && at + 1 < tail.count && tail[at + 1] == UTF16Text.newline {
+                var next = at + 2
+                while next < tail.count && tail[next] == UTF16Text.newline { next += 1 }
+                if next < tail.count { best = next }
+                at = next
+            } else {
+                at += 1
+            }
+        }
+        return best
+    }
+
+    /// Marks of inline Markdown, which more of a reply may still pair up differently.
+    private static let openMarks = Set("*_~`<[".utf16)
+    /// Closing quotes and brackets: a stop before one ends a sentence, after an abbreviation too.
+    private static let sentenceClosers = Set("\"'”’)]}".utf16)
+    /// What may stand between a sentence's last mark and the space after it: closing quotes and brackets, inline marks.
+    private static let afterSentenceMark = Set("\"'”’)]}*_~`".utf16)
+
+    /// Whether the full stop at `stop` of a reply's Markdown may be one that inline Markdown's guards step over: after a
+    /// title, a Latin abbreviation, or an initial, as written or once a code span or link that ends at it goes ("`Dr`.",
+    /// "[Dr](u)."). What comes before the word may change too, so this doesn't ask that it can't join the word before.
+    private static func mayBeAbbreviationStop(_ units: [UInt16], _ stop: Int) -> Bool {
+        // A backtick or a link's `)`.
+        if stop > 0 && (units[stop - 1] == 0x60 || units[stop - 1] == 0x29) { return true }
+        // Enough for the longest ("prof.") and what's before it.
+        return endsInAbbreviation(UTF16Text.string(units[max(0, stop - 5)...stop]))
+    }
+
+    /// Whether the last sentence of a reply so far (after its last sentence end or line break) has inline Markdown in it.
+    /// More of the reply may still pair its marks up differently (a `*` an image takes, a backtick that opens a fence), and
+    /// change the words before a clause pause in it; a sentence end or a line break bounds them. An abbreviation's stop
+    /// doesn't ("**See Dr. Smith, who …").
+    static func lastSentenceHasMarks(_ markdown: String) -> Bool {
+        let units = Array(markdown.utf16)
+        var at = units.count - 1
+        while at >= 0 {
+            let unit = units[at]
+            if unit == UTF16Text.newline { return false }
+            if UTF16Text.isSpace(unit) {
+                var before = at - 1
+                var closed = false
+                while before >= 0 && afterSentenceMark.contains(units[before]) {
+                    closed = closed || sentenceClosers.contains(units[before])
+                    before -= 1
+                }
+                if before >= 0 && UTF16Text.sentenceEnds.contains(units[before])
+                    && (units[before] != UTF16Text.fullStop || closed || !mayBeAbbreviationStop(units, before)) {
+                    return false
+                }
+            } else if openMarks.contains(unit) {
+                return true
+            }
+            at -= 1
+        }
+        return false
+    }
+
+    static func hasLetterOrDigit(_ text: String) -> Bool { matches(letterOrDigit, text) }
+
+    /// How many words `text` has as it's written (lowercasing may split one: "İ").
+    static func wordCount(_ text: String) -> Int {
+        wordPattern.numberOfMatches(in: text, range: NSRange(location: 0, length: (text as NSString).length))
     }
 
     private static let wordPattern = regex(#"[\p{L}\p{N}']+"#)
@@ -610,34 +794,141 @@ public enum VoiceText {
     private static func asciiLowercased(_ text: String) -> String {
         String(String.UnicodeScalarView(text.unicodeScalars.map { (65...90).contains($0.value) ? Unicode.Scalar($0.value + 32)! : $0 }))
     }
+
+    /// `String.prototype.includes`: UTF-16 units as they are (`String.contains` compares characters).
+    private static func includes(_ text: String, _ part: String) -> Bool {
+        (text as NSString).range(of: part, options: .literal).location != NSNotFound
+    }
+}
+
+/// JavaScript's strings, for the streams: UTF-16 code units, compared and cut as they are. (`String` compares and cuts
+/// characters, so "e" and "e\u{301}" are one character, and a precomposed "é" equals "e\u{301}".)
+private enum UTF16Text {
+    static let newline: UInt16 = 0x0A
+    static let fullStop: UInt16 = 0x2E
+    static let fence = Array("```".utf16)
+    static let sentenceEnds = Set(".!?…".utf16)
+
+    /// JavaScript's `\s`, which `trim` takes too.
+    static func isSpace(_ unit: UInt16) -> Bool {
+        switch unit {
+        case 0x09...0x0D, 0x20, 0xA0, 0x1680, 0x2000...0x200A, 0x2028, 0x2029, 0x202F, 0x205F, 0x3000, 0xFEFF: true
+        default: false
+        }
+    }
+
+    static func string(_ units: some Collection<UInt16>) -> String { String(decoding: units, as: UTF16.self) }
+
+    /// `startsWith(part, offset)`.
+    static func starts(_ units: [UInt16], with part: [UInt16], at offset: Int) -> Bool {
+        guard offset >= 0, offset + part.count <= units.count else { return false }
+        return units[offset..<(offset + part.count)].elementsEqual(part)
+    }
+
+    static func trimmed(_ units: ArraySlice<UInt16>) -> ArraySlice<UInt16> {
+        guard let first = units.firstIndex(where: { !isSpace($0) }), let last = units.lastIndex(where: { !isSpace($0) }) else { return [] }
+        return units[first...last]
+    }
+
+    static func trimmedEnd(_ units: [UInt16]) -> [UInt16] {
+        guard let last = units.lastIndex(where: { !isSpace($0) }) else { return [] }
+        return Array(units[...last])
+    }
+
+    static func same(_ one: String, _ other: String) -> Bool { one.utf16.elementsEqual(other.utf16) }
 }
 
 /// Cuts a reply into sentences while it streams (`sentenceStream`): `take` returns the sentences complete so far that
 /// haven't been taken (a sentence is complete once text follows it), `rest` what's left once the reply has ended.
+/// Together they are `sentences(speakable(reply))`, each once. Advances a raw-text commit cursor at paragraph starts
+/// so streaming stays O(L) instead of O(L²).
 public struct SentenceStream: Sendable {
-    private var spoken = 0
-    private var last = ""
+    private var last: [UInt16] = []
+    private var lastText = ""
+    private var rawOffset = 0
+    private var headAnchor: [UInt16] = []
+    private var cutAnchor: [UInt16] = []
+    private var lastTail: [UInt16] = []
+    private var tailSaid = ""
+    private var tailSaidList: [String] = []
+    private var committed: [String] = []
 
     public init() {}
 
-    private static func split(_ text: String) -> [String] { VoiceText.sentences(VoiceText.speakable(text)) }
-
     public mutating func take(_ text: String) -> [String] {
-        guard text != last else { return [] }
-        last = text
-        let all = Self.split(text)
-        // The last sentence may still be growing.
-        let complete = Array(all.dropLast())
-        let fresh = complete.count > spoken ? Array(complete[spoken...]) : []
-        spoken = complete.count
-        return fresh
+        text.utf16.elementsEqual(last) ? [] : run(text, isFinal: false)
     }
 
-    public mutating func rest(_ text: String? = nil) -> [String] {
-        let all = Self.split(text ?? last)
-        let fresh = all.count > spoken ? Array(all[spoken...]) : []
-        spoken += fresh.count
-        return fresh
+    public mutating func rest(_ text: String? = nil) -> [String] { run(text ?? lastText, isFinal: true) }
+
+    /// The sentences of `list` (all so far) after `prior` (those said, `priorJoined` joined), and what's said after it.
+    private static func diff(_ list: [String], _ prior: [String], _ priorJoined: String) -> (next: [String], list: [String], joined: String) {
+        if list.isEmpty { return ([], prior, priorJoined) }
+        if !prior.isEmpty && list.count >= prior.count && zip(prior, list).allSatisfy({ UTF16Text.same($0, $1) }) {
+            return list.count == prior.count ? ([], prior, priorJoined) : (Array(list[prior.count...]), list, list.joined(separator: " "))
+        }
+        let joined = list.joined(separator: " ")
+        let saidLength = priorJoined.utf16.count
+        if joined.utf16.count <= saidLength { return ([], prior, priorJoined) }
+        if joined.utf16.starts(with: priorJoined.utf16) {
+            return (VoiceText.sentences(UTF16Text.string(joined.utf16.dropFirst(saidLength))), list, joined)
+        }
+        var start = 0
+        let next = list.filter { sentence in
+            let at = start
+            start += sentence.utf16.count + 1
+            return at >= saidLength
+        }
+        return (next, list, joined)
+    }
+
+    /// Only lowercase words and light punctuation (`^[a-z ,;:']+$`): what came in can't have ended a sentence.
+    private static func lowerOnly(_ units: ArraySlice<UInt16>) -> Bool {
+        !units.isEmpty && units.allSatisfy { (0x61...0x7A).contains($0) || [0x20, 0x2C, 0x3B, 0x3A, 0x27].contains($0) }
+    }
+
+    private mutating func run(_ text: String, isFinal: Bool) -> [String] {
+        let units = Array(text.utf16)
+        let appended = units == last || (units.count >= last.count && (rawOffset == 0
+            ? units.starts(with: last)
+            : units.starts(with: headAnchor) && UTF16Text.starts(units, with: cutAnchor, at: rawOffset - cutAnchor.count)
+                && UTF16Text.starts(units, with: lastTail, at: rawOffset)))
+        let previousLength = last.count
+        last = units
+        lastText = text
+        // Until the reply is over, only what can't change: the last sentence may still be growing.
+        let split = { (markdown: String) -> [String] in
+            isFinal ? VoiceText.sentences(VoiceText.speakable(markdown)) : Array(VoiceText.sentences(VoiceText.speakableSoFar(markdown)).dropLast())
+        }
+        if !appended {
+            rawOffset = 0; headAnchor = []; cutAnchor = []; lastTail = units
+            let allPrior = committed + tailSaidList
+            let res = Self.diff(split(text), allPrior, allPrior.joined(separator: " "))
+            committed = []; tailSaidList = res.list; tailSaid = res.joined
+            return res.next
+        }
+        let tail = rawOffset > 0 ? Array(units[rawOffset...]) : units
+        lastTail = tail
+        if !isFinal && previousLength > 0 && Self.lowerOnly(units[previousLength...]) { return [] }
+        let res = Self.diff(split(rawOffset > 0 ? UTF16Text.string(tail) : text), tailSaidList, tailSaid)
+        tailSaidList = res.list
+        tailSaid = res.joined
+        if !res.next.isEmpty && !isFinal && tail.count > 160 {
+            let cut = VoiceText.lastParagraphStart(tail)
+            if cut > 0 {
+                let pre = VoiceText.sentences(VoiceText.speakable(UTF16Text.string(tail[..<cut])))
+                if !pre.isEmpty && pre.count <= tailSaidList.count && zip(pre, tailSaidList).allSatisfy({ UTF16Text.same($0, $1) }) {
+                    committed += pre
+                    if rawOffset == 0 { headAnchor = Array(last.prefix(min(32, cut))) }
+                    rawOffset += cut
+                    cutAnchor = Array(tail[max(0, cut - 32)..<cut])
+                    lastTail = Array(tail[cut...])
+                    tailSaidList = Array(tailSaidList.dropFirst(pre.count))
+                    tailSaid = tailSaidList.joined(separator: " ")
+                }
+            }
+        }
+        return res.next
     }
 }
 
@@ -645,51 +936,52 @@ public struct SentenceStream: Sendable {
 /// - Emits a completed sentence as soon as whitespace follows `.`, `!`, `?`, or `…` (without waiting for sentence 2).
 /// - Reads sentences whole: Reverb-TTS reads each piece on its own, so a sentence cut into fragments loses its
 ///   intonation and sounds rushed. Only a long run-on sentence is split, at a clause pause (`,` `;` `:` `—` `–`), once
-///   the part before it has reached `firstClauseMin*` (the first phrase of a reply) or `clauseMin*` (later ones).
+///   the part before it has reached `firstClauseMin*` (the first phrase of a reply) or `clauseMin*` (later ones), and
+///   while the reply streams in, only when its last sentence has no inline Markdown that may still change.
+/// - Reads only what more of the reply can't change (`speakableSoFar`), so together the phrases are
+///   `speakable(reply)`, each word once, however the reply arrives.
 public struct VoicePhraseStream: Sendable {
     private var lastRaw = ""
-    private var emittedText = ""
+    /// The cleaned text read so far, without the space after it: the start of every cleaned text after it.
+    private var readText: [UInt16] = []
     private var emittedCount = 0
 
     public init() {}
 
-    public mutating func take(_ raw: String) -> [String] {
-        guard raw != lastRaw else { return [] }
-        return run(raw, isFinal: false)
-    }
+    public mutating func take(_ raw: String) -> [String] { run(raw, isFinal: false) }
 
-    public mutating func rest(_ raw: String? = nil) -> [String] {
-        run(raw ?? lastRaw, isFinal: true)
-    }
+    public mutating func rest(_ raw: String? = nil) -> [String] { run(raw ?? lastRaw, isFinal: true) }
 
     private mutating func run(_ raw: String, isFinal: Bool) -> [String] {
+        if !isFinal && raw.utf16.elementsEqual(lastRaw.utf16) { return [] }
         lastRaw = raw
-        let hasTrailingBreak = raw.last.map(\.isWhitespace) ?? false
-        let clean = VoiceText.speakable(raw)
-        guard !clean.isEmpty else { return [] }
-        if !clean.hasPrefix(emittedText) {
-            let common = String(zip(clean, emittedText).prefix { $0 == $1 }.map(\.0))
-            emittedText = common
-        }
-        var remaining = String(clean.dropFirst(emittedText.count))
+        let settled = isFinal ? raw : VoiceText.settledPart(raw)
+        // What's left off for now (an open code fence, a line that may yet be a table row or a list item) comes after a break.
+        let hasTrailingBreak = settled.utf16.count != raw.utf16.count || raw.utf16.last.map(UTF16Text.isSpace) == true
+        let clausesSettled = isFinal || !VoiceText.lastSentenceHasMarks(settled)
+        let clean = Array((isFinal ? VoiceText.speakable(raw) : VoiceText.speakableSoFar(settled)).utf16)
+        if clean.isEmpty { return [] }
+        // What was read stays the start of the text as more streams in, so reading goes on where it stopped. A reply that
+        // was rewritten rather than continued isn't read again from where they differ.
+        if !clean.starts(with: readText) { readText = Array(clean.prefix(readText.count)) }
+        var remaining = Array(clean[readText.count...])
         var out: [String] = []
         while !remaining.isEmpty {
-            guard let cut = Self.findNextFlush(in: remaining, isFirst: emittedCount == 0, hasTrailingBreak: hasTrailingBreak) else {
-                break
-            }
-            let prefix = String(remaining[..<cut])
-            let piece = VoiceText.trim(prefix)
-            emittedText += prefix
-            remaining = String(remaining[cut...])
-            if !piece.isEmpty, !VoiceText.words(piece).isEmpty {
+            let cut = Self.findNextFlush(remaining, isFirst: emittedCount == 0, hasTrailingBreak: hasTrailingBreak, clausesSettled: clausesSettled)
+            if cut <= 0 { break }
+            let piece = UTF16Text.string(UTF16Text.trimmed(remaining[..<cut]))
+            readText += remaining[..<cut]
+            remaining.removeFirst(cut)
+            if VoiceText.hasLetterOrDigit(piece) {
                 out.append(piece)
                 emittedCount += 1
             }
         }
+        readText = UTF16Text.trimmedEnd(readText)
         if isFinal {
-            let tail = VoiceText.trim(remaining)
-            emittedText = clean
-            if !tail.isEmpty, !VoiceText.words(tail).isEmpty {
+            let tail = UTF16Text.string(UTF16Text.trimmed(remaining[...]))
+            readText = clean
+            if VoiceText.hasLetterOrDigit(tail) {
                 out.append(tail)
                 emittedCount += 1
             }
@@ -697,86 +989,63 @@ public struct VoicePhraseStream: Sendable {
         return out
     }
 
-    private static let closers: Set<Character> = ["\"", "'", "”", "’", ")", "]", "}"]
-    private static let sentenceEnds: Set<Character> = [".", "!", "?", "…"]
-    private static let clauseEnds: Set<Character> = [",", ";", ":", "—", "–"]
-    private static let abbreviationList: Set<String> = [
-        "mr.", "mrs.", "ms.", "dr.", "prof.", "sr.", "jr.", "st.", "vs.", "etc.",
-        "no.", "inc.", "ltd.", "co.", "e.g.", "i.e.", "a.m.", "p.m."
-    ]
-
-    private static func isAbbreviationOrDigit(_ candidate: String) -> Bool {
-        guard candidate.hasSuffix(".") else { return false }
-        let lastWord = candidate.split(whereSeparator: \.isWhitespace).last.map(String.init) ?? candidate
-        let lower = lastWord.lowercased()
-        if abbreviationList.contains(lower) { return true }
-        // Single-letter initial like "J." or numeric prefix like "3."
-        if lower.count == 2, let first = lower.first, first.isLetter || first.isNumber { return true }
-        if lower.dropLast().allSatisfy(\.isNumber) { return true }
-        return false
-    }
+    private static let closers = Set("\"'”’)]}".utf16)
+    private static let clauseEnds = Set(",;:—–".utf16)
 
     public static let firstClauseMinChars = 80
     public static let firstClauseMinWords = 12
     public static let clauseMinChars = 120
     public static let clauseMinWords = 18
 
-    private static func findNextFlush(in text: String, isFirst: Bool, hasTrailingBreak: Bool) -> String.Index? {
+    /// A list item's number ("1."), held for the item it numbers.
+    private static func isItemNumber(_ units: ArraySlice<UInt16>) -> Bool {
+        units.count >= 2 && units.last == UTF16Text.fullStop && units.dropLast().allSatisfy { (0x30...0x39).contains($0) }
+    }
+
+    /// Where the next phrase of `remaining` ends, after the space that follows it (-1 while it may still go on).
+    private static func findNextFlush(_ remaining: [UInt16], isFirst: Bool, hasTrailingBreak: Bool, clausesSettled: Bool) -> Int {
         let minClauseWords = isFirst ? firstClauseMinWords : clauseMinWords
         let minClauseChars = isFirst ? firstClauseMinChars : clauseMinChars
-        var idx = text.startIndex
-        while idx < text.endIndex {
-            let ch = text[idx]
-            if ch == "\n" {
-                let before = VoiceText.trim(String(text[..<idx]))
-                let nextIdx = text.index(after: idx)
-                let after = VoiceText.trim(String(text[nextIdx...]))
-                if !before.isEmpty && !after.isEmpty { return nextIdx }
-                idx = nextIdx
+        let count = remaining.count
+        for at in 0..<count {
+            let unit = remaining[at]
+            // A line break with something before and after it.
+            if unit == UTF16Text.newline {
+                let hasBefore = remaining[..<at].contains { !UTF16Text.isSpace($0) }
+                if hasBefore && remaining[(at + 1)...].contains(where: { !UTF16Text.isSpace($0) }) { return at + 1 }
                 continue
             }
-            if sentenceEnds.contains(ch) {
-                var end = text.index(after: idx)
-                while end < text.endIndex, closers.contains(text[end]) {
-                    end = text.index(after: end)
-                }
-                let followedBySpace = (end < text.endIndex && text[end].isWhitespace) || (end == text.endIndex && hasTrailingBreak)
+            // A sentence's end: `.!?…`, any closing quotes and brackets, and a space (or the break after what's left off).
+            if UTF16Text.sentenceEnds.contains(unit) {
+                var end = at + 1
+                while end < count && closers.contains(remaining[end]) { end += 1 }
+                let followedBySpace = (end < count && UTF16Text.isSpace(remaining[end])) || (end == count && hasTrailingBreak)
                 if followedBySpace {
-                    let candidate = VoiceText.trim(String(text[..<end]))
-                    if ch == "." && isAbbreviationOrDigit(candidate) {
-                        idx = end
-                        continue
-                    }
-                    if !VoiceText.words(candidate).isEmpty {
-                        var next = end
-                        while next < text.endIndex, text[next].isWhitespace {
-                            next = text.index(after: next)
-                        }
-                        return next
-                    }
+                    let candidate = UTF16Text.trimmed(remaining[..<end])
+                    var next = end
+                    while next < count && UTF16Text.isSpace(remaining[next]) { next += 1 }
+                    let text = UTF16Text.string(candidate)
+                    if unit == UTF16Text.fullStop && (VoiceText.abbreviated(text, remaining[next...]) || isItemNumber(candidate)) { continue }
+                    if VoiceText.hasLetterOrDigit(text) { return next }
                 }
-                idx = end
                 continue
             }
-            if clauseEnds.contains(ch) {
-                let end = text.index(after: idx)
-                if end < text.endIndex, text[end].isWhitespace {
+            // A clause pause with more after it, in a long run-on sentence.
+            if clauseEnds.contains(unit) {
+                let end = at + 1
+                if end < count && UTF16Text.isSpace(remaining[end]) {
                     var next = end
-                    while next < text.endIndex, text[next].isWhitespace {
-                        next = text.index(after: next)
-                    }
-                    if next < text.endIndex {
-                        let candidate = VoiceText.trim(String(text[..<end]))
-                        if candidate.count >= minClauseChars && VoiceText.words(candidate).count >= minClauseWords {
+                    while next < count && UTF16Text.isSpace(remaining[next]) { next += 1 }
+                    if next < count {
+                        let candidate = UTF16Text.trimmed(remaining[..<end])
+                        if clausesSettled && candidate.count >= minClauseChars
+                            && VoiceText.wordCount(UTF16Text.string(candidate)) >= minClauseWords {
                             return next
                         }
                     }
                 }
-                idx = end
-                continue
             }
-            idx = text.index(after: idx)
         }
-        return nil
+        return -1
     }
 }

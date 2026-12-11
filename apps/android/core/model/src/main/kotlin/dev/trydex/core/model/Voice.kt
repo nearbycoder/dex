@@ -357,22 +357,57 @@ object Voices {
     /** `[A-Za-z]` for each letter: JavaScript's `i` flag without `u` folds ASCII only, which Android's regex doesn't. */
     private fun anyCase(word: String) = word.map { if (it.isLetter()) "[${it.lowercaseChar()}${it.uppercaseChar()}]" else "\\$it" }.joinToString("")
 
-    private val ABBREVIATIONS = Regex(
-        "(?:$WORD_START(?:" +
-            listOf("mr", "mrs", "ms", "dr", "prof", "sr", "jr", "st", "vs", "etc", "no", "inc", "ltd", "co", "e.g", "i.e", "a.m", "p.m").joinToString("|", transform = ::anyCase) +
-            ")|$WORD_START[A-Za-z])\\.\\z",
-    )
+    /** JavaScript's `/\s/.test(ch)` for one character. */
+    internal fun isSpace(ch: Char): Boolean = when (ch) {
+        '\t', '\n', '\u000B', '\u000C', '\r', ' ', ' ', ' ', ' ', ' ', ' ', ' ', '　', '﻿' -> true
+        else -> ch in ' '..' '
+    }
+
+    /** Titles and Latin abbreviations, whose full stop ends no sentence ("Dr.", "e.g."): a pattern of each, in any case. */
+    private val ABBREVIATIONS =
+        listOf("mr", "mrs", "ms", "dr", "prof", "sr", "jr", "st", "vs", "etc", "inc", "ltd", "co", "e.g", "i.e", "a.m", "p.m").joinToString("|", transform = ::anyCase)
+    /** Titles and Latin abbreviations ("Dr.", "e.g."), in any case. */
+    private val ABBREVIATION = Regex("$WORD_START(?:$ABBREVIATIONS)\\.\\z")
+    /** An initial ("J.", "É."): a capital letter on its own. */
+    private val INITIAL = Regex("""(?<![\p{L}\p{N}_])\p{Lu}\.\z""")
+    /** "No." is the number sign before a number ("No. 5") and otherwise the word ("No. It's sunny."). */
+    private val NUMBER_SIGN = Regex("$WORD_START${anyCase("no")}\\.\\z")
+    /** Inline marks before a word, which may yet turn out to be emphasis or code ("No. **5**"). */
+    private val LEADING_MARKS = Regex("^[*_~`]+")
+
+    /** Whether the full stop that ends [before] is a title's, a Latin abbreviation's, or an initial's, whatever follows. */
+    private fun endsInAbbreviation(before: String) = ABBREVIATION.containsMatchIn(before) || INITIAL.containsMatchIn(before)
+
+    /**
+     * Whether the full stop that ends [before] belongs to an abbreviation rather than ending a sentence, given the text
+     * after it (empty when that hasn't come yet).
+     */
+    internal fun abbreviated(before: String, after: String): Boolean {
+        if (endsInAbbreviation(before)) return true
+        if (!NUMBER_SIGN.containsMatchIn(before)) return false
+        val next = LEADING_MARKS.replaceFirst(after, "")
+        return next.isEmpty() || next[0] in '0'..'9'
+    }
+
     private val SPACES = Regex("[$WS]+")
-    private val SENTENCE_BREAK = Regex("""(?<=[.!?…]["')\]]?)[$WS]+(?=["'(\[]?[A-Z0-9])""")
+    /**
+     * Where one sentence ends and the next begins: after `.!?…` and a closing quote or bracket, before a capital or a
+     * digit in any script, after any opening quotes, brackets, `¿` `¡`, or inline marks that may yet go ("Hi. **Bold**").
+     */
+    private val SENTENCE_BREAK = Regex("""(?<=[.!?…]["'”’)\]}]?)[$WS]+(?=[*_~`"'“‘(\[¿¡]*[\p{Lu}\p{N}])""")
     private val SAYS_SOMETHING = Regex("""[\p{L}\p{N}]""")
 
-    /** Sentences, without breaking after titles, initials, or inside numbers. */
+    /**
+     * Sentences, without breaking after titles, initials, or inside numbers. A sentence starts with a capital letter or
+     * a digit in any script ("Élise", "¿Qué"), and "No." ends one unless a number follows.
+     */
     fun sentences(text: String): List<String> {
         val parts = mutableListOf<String>()
+        val pieces = jsTrim(SPACES.replace(text, " ")).split(SENTENCE_BREAK)
         var current = ""
-        for (piece in jsTrim(SPACES.replace(text, " ")).split(SENTENCE_BREAK)) {
+        pieces.forEachIndexed { index, piece ->
             current = if (current.isNotEmpty()) "$current $piece" else piece
-            if (!ABBREVIATIONS.containsMatchIn(current)) {
+            if (!abbreviated(current, pieces.getOrElse(index + 1) { "" })) {
                 parts += current
                 current = ""
             }
@@ -382,7 +417,7 @@ object Voices {
     }
 
     private val TRAILING_SPACE = Regex("[$WS]+\\z")
-    private val MARKED_WORD = Regex("""[.!?…,;:]["'”’)\]»]*\z""")
+    private val MARKED_WORD = Regex("""[.!?…,;:]["'”’)\]»*_~`]*\z""")
     private val STOP = Regex("[.!?…]")
     private val PAUSE = Regex("[,;:]")
 
@@ -398,44 +433,197 @@ object Voices {
         return if (marked) text else "$body."
     }
 
+    // Inline Markdown (links, images, tags, code, emphasis) never spans the end of a line or a sentence: a mark from
+    // `.!?…`, the closing quotes and brackets after it, and a space. Nor does what its marks enclose start with a space
+    // or with closers and a space, so taking the marks away can't make a sentence end where there was none ("x.`) y`").
+    // So no text before a sentence's end can change as more of a reply streams in, and a stray `*` or backtick can't
+    // swallow the sentences after it. The `(?!…)` guards step over other inline marks after the stop too ("[see *this.*
+    // now](x)"), since a later step takes those away.
+    //
+    // They step over the full stop of a title, a Latin abbreviation, or an initial too ("**Dr. Smith**"), which
+    // [abbreviated] decides from the text before it, so it ends no sentence however the reply goes on. Not "No.", which
+    // depends on what follows, nor a stop with a closer after it ("(Dr.) Next"), which ends a sentence anyway. And the
+    // word must stay a word of its own whatever marks go: it follows the start or a character that can't join it to the
+    // word before, past any marks that may yet go (`*~`[`). A `_` that stays is a word's character, and a link's `)`
+    // goes with the link ("[a](u)Dr." reads "aDr."). Nor is half of a surrogate pair such a character: Java's lookbehind
+    // may start between the halves of a letter ("𝐀*Dr.").
+    private const val INLINE_MARKS = "*_~`"
+    /** A title's, a Latin abbreviation's, or an initial's full stop that the guards step over, as above. */
+    private val ABBREVIATION_STOP = """(?:^|[^\p{L}\p{N}\p{Cs}_)*~`\[])[*~`\[]{0,4}(?:$ABBREVIATIONS|\p{Lu})\."""
+    /** Not a sentence's end: a mark from `.!?…` (but an abbreviation's stop), closing quotes, brackets, or [marks], a space. */
+    private fun noEnd(marks: String) =
+        """(?![!?…]["'”’)\]}$marks]*[$WS]|\.(?:(?<!$ABBREVIATION_STOP)["'”’)\]}$marks]*|[$marks]*["'”’)\]}]["'”’)\]}$marks]*)[$WS])"""
+    /** Not closing quotes, brackets, or [marks] and then a space: what inline Markdown's marks enclose doesn't start so. */
+    private fun noSpace(marks: String) = """(?!["'”’)\]}$marks]*[$WS])"""
+
     private val CODE_BLOCK = Regex("```[\\s\\S]*?(```|\\z)")
     private val TABLE_ROW = Regex("""$BOL[$WS]*\|$DOT*\|[$WS]*$EOL""")
-    private val IMAGE = Regex("""!\[[^\]]*\]\([^)]*\)""")
-    private val LINK = Regex("""\[([^\]]+)\]\([^)]*\)""")
-    private val TAG = Regex("""<[^>\n]+>""")
-    private val INLINE_CODE = Regex("""`([^`]*)`""")
-    private val HEADING = Regex("""$BOL[$WS]{0,3}#{1,6}[$WS]+($DOT*)$EOL""")
-    private val LIST_ITEM = Regex("""$BOL[$WS]*(?:[-*+]|[0-9]+[.)])[$WS]+($DOT*)$EOL""")
+    private val IMAGE = Regex("""!\[(?:${noEnd(INLINE_MARKS)}[^\]\n<>])*\]\((?:${noEnd(INLINE_MARKS)}[^)\n<>])*\)""")
+    private val LINK = Regex("""\[${noSpace(INLINE_MARKS)}((?:${noEnd(INLINE_MARKS)}[^\]\n<>])+)\]\((?:${noEnd(INLINE_MARKS)}[^)\n<>])*\)""")
+    /** An HTML tag starts with a letter (`<b>`, `</p>`, `<Card …/>`), so "a < b … c > d" isn't one. */
+    private val TAG = Regex("""</?[A-Za-z](?:${noEnd(INLINE_MARKS)}[^<>\n])*>""")
+    private val INLINE_CODE = Regex("""`${noSpace("*_~")}((?:${noEnd("*_~")}[^`\n])*)`""")
+    private val HEADING = Regex("""$BOL[ \t]{0,3}#{1,6}[ \t]+($DOT*)$EOL""")
+    private val LIST_ITEM = Regex("""$BOL[ \t]*(?:[-*+]|[0-9]+[.)])[ \t]+($DOT*)$EOL""")
+    private val LIST_START = Regex("""(?:^|\n)[ \t]*(?:[-*+]|[0-9]+[.)])[ \t]""")
     private val QUOTE = Regex("""$BOL[$WS]*>[$WS]?""")
-    private val EMPHASIS = Regex("""(\*\*|__|\*|_|~~)(?=[^$WS])([^*_~\n]+?)\1""")
+    /** `*a*`, `**a**`, `~~a~~` anywhere; `_a_` and `__a__` only around words, so snake_case and `get_user` keep theirs. */
+    private val EMPHASIS = Regex(
+        """(?<![\p{L}\p{N}_])(__|_)${noSpace("`")}((?:${noEnd("`")}[^*_~\n])+?)\1(?![\p{L}\p{N}_])""" +
+            """|(\*\*|\*|~~)${noSpace("`")}((?:${noEnd("`")}[^*_~\n])+?)\3""",
+    )
     private val URL = Regex("""https?://[^$WS]+""")
     private val RUNS = Regex("[ \\t]+")
     private val BLANK_LINES = Regex("\\n{2,}")
 
     /**
      * What of a reply's Markdown can be read aloud: code, tables, images, and UI cards are left out, links read as their
-     * text, and the marks around words go.
+     * text, and the marks around words go. As in Markdown, a line's own marks (a heading's, a list item's, a quote's) are
+     * read from the line as written, before what's inside it, so taking away an image or tag can't make one.
      */
     fun speakable(markdown: String): String {
         var text = markdown
-        text = CODE_BLOCK.replace(text, " ")
-        text = TABLE_ROW.replace(text, " ")
-        text = IMAGE.replace(text, " ")
-        text = LINK.replace(text, "$1")
-        text = TAG.replace(text, " ")
-        text = INLINE_CODE.replace(text, "$1")
-        text = HEADING.replace(text, "$1.")
-        text = LIST_ITEM.replace(text) { finished(it.groupValues[1]) }
-        text = QUOTE.replace(text, "")
-        text = EMPHASIS.replace(text, "$2")
-        text = URL.replace(text, "a link")
+        if (text.contains("```")) text = CODE_BLOCK.replace(text, " ")
+        if (text.contains('|')) text = TABLE_ROW.replace(text, " ")
+        if (text.contains('#')) text = HEADING.replace(text, "$1.")
+        if (LIST_START.containsMatchIn(text)) text = LIST_ITEM.replace(text) { finished(it.groupValues[1]) }
+        if (text.contains('>')) text = QUOTE.replace(text, "")
+        if (text.contains("![")) text = IMAGE.replace(text, " ")
+        if (text.contains("](")) text = LINK.replace(text, "$1")
+        if (text.contains('<')) text = TAG.replace(text, " ")
+        if (text.contains('`')) text = INLINE_CODE.replace(text, "$1")
+        if (text.contains('*') || text.contains('_') || text.contains('~')) {
+            text = EMPHASIS.replace(text) { it.groups[2]?.value ?: it.groups[4]?.value ?: "" }
+        }
+        if (text.contains("http")) text = URL.replace(text, "a link")
         text = RUNS.replace(text, " ")
         text = BLANK_LINES.replace(text, "\n")
         return jsTrim(text)
     }
 
+    /** Stands for where a reply so far ends, so what [speakable] adds at a line's end (a heading's or item's stop) is left off. */
+    private const val END_OF_SO_FAR = ""
+    /** A line that may yet be a table row, which isn't read. */
+    private val TABLE_START = Regex("""^[$WS]*\|""")
+    /**
+     * A line so far that may yet be the mark of a list item or heading ("1.", "-", "##"), which isn't read, also as the
+     * start of a heading's text ("# 1."): [speakable] takes a list item's mark from it too.
+     */
+    private val LINE_MARK_START = Regex("""^[ \t]*(?:#{1,6}[ \t]+)?(?:[-*+]|[0-9]+[.)]?|#{1,6})\z""")
+
+    /**
+     * A reply so far without a code fence that's still open ([speakable] leaves it out anyway, but it would take the end
+     * mark with it), a table row still coming in, or a line that may yet start with a list item's or heading's mark.
+     */
+    internal fun settledPart(markdown: String): String {
+        // Fences pair up as CODE_BLOCK takes them; a line break inside one doesn't end the line it's in.
+        var open = -1
+        var lineStart = 0
+        var at = 0
+        while (at < markdown.length) {
+            if (markdown.startsWith("```", at)) {
+                open = if (open < 0) at else -1
+                at += 2
+            } else if (open < 0 && markdown[at] == '\n') {
+                lineStart = at + 1
+            }
+            at++
+        }
+        val text = if (open < 0) markdown else markdown.substring(0, open)
+        val lastLine = text.substring(lineStart)
+        return if (TABLE_START.containsMatchIn(lastLine) || LINE_MARK_START.containsMatchIn(lastLine)) text.substring(0, lineStart) else text
+    }
+
+    /**
+     * What can be read aloud of a reply that is still streaming in. Up to its last sentence end or line break it is the
+     * start of [speakable] of the whole reply, however the reply goes on (inline Markdown never spans one); after that,
+     * the words may still change. A table row still coming in isn't in it, nor the stop [speakable] gives a heading or
+     * list item when its line is over.
+     */
+    fun speakableSoFar(markdown: String): String {
+        val clean = speakable(settledPart(markdown) + END_OF_SO_FAR)
+        val end = clean.lastIndexOf(END_OF_SO_FAR)
+        // An address takes the mark (and a line's stop) with it; it reads "a link" however it goes on.
+        return jsTrim(if (end < 0) clean else clean.substring(0, end))
+    }
+
+    /**
+     * The start of the last paragraph of [tail] outside a code fence (-1 if none). Inline Markdown never spans a line
+     * and line rules start at one, so Markdown before and after it cleans the same as the whole.
+     */
+    internal fun lastParagraphStart(tail: String): Int {
+        var inFence = false
+        var best = -1
+        var at = 0
+        while (at < tail.length) {
+            if (tail.startsWith("```", at)) {
+                inFence = !inFence
+                at += 3
+            } else if (!inFence && tail[at] == '\n' && at + 1 < tail.length && tail[at + 1] == '\n') {
+                var next = at + 2
+                while (next < tail.length && tail[next] == '\n') next++
+                if (next < tail.length) best = next
+                at = next
+            } else {
+                at++
+            }
+        }
+        return best
+    }
+
+    /** Closing quotes and brackets: a stop before one ends a sentence, after an abbreviation too. */
+    private const val SENTENCE_CLOSERS = "\"'”’)]}"
+    /** What may stand between a sentence's last mark and the space after it: closing quotes and brackets, inline marks. */
+    private const val AFTER_SENTENCE_MARK = "$SENTENCE_CLOSERS*_~`"
+    /** Marks of inline Markdown, which more of a reply may still pair up differently. */
+    private const val OPEN_MARKS = "*_~`<["
+
+    /**
+     * Whether the full stop at [stop] of a reply's Markdown may be one that inline Markdown's guards step over: after a
+     * title, a Latin abbreviation, or an initial, as written or once a code span or link that ends at it goes ("`Dr`.",
+     * "[Dr](u)."). What comes before the word may change too, so this doesn't ask that it can't join the word before.
+     */
+    private fun mayBeAbbreviationStop(markdown: String, stop: Int): Boolean {
+        // A backtick or a link's `)`.
+        if (stop > 0 && markdown[stop - 1] in "`)") return true
+        // Enough for the longest ("prof.") and what's before it.
+        return endsInAbbreviation(markdown.substring(maxOf(0, stop - 5), stop + 1))
+    }
+
+    /**
+     * Whether the last sentence of a reply so far (after its last sentence end or line break) has inline Markdown in it.
+     * More of the reply may still pair its marks up differently (a `*` an image takes, a backtick that opens a fence), and
+     * change the words before a clause pause in it; a sentence end or a line break bounds them. An abbreviation's stop
+     * doesn't ("**See Dr. Smith, who …").
+     */
+    internal fun lastSentenceHasMarks(markdown: String): Boolean {
+        for (at in markdown.indices.reversed()) {
+            val ch = markdown[at]
+            if (ch == '\n') return false
+            if (isSpace(ch)) {
+                var before = at - 1
+                var closed = false
+                while (before >= 0 && markdown[before] in AFTER_SENTENCE_MARK) {
+                    closed = closed || markdown[before] in SENTENCE_CLOSERS
+                    before--
+                }
+                if (before >= 0 && markdown[before] in ".!?…" &&
+                    (markdown[before] != '.' || closed || !mayBeAbbreviationStop(markdown, before))
+                ) {
+                    return false
+                }
+            } else if (ch in OPEN_MARKS) {
+                return true
+            }
+        }
+        return false
+    }
+
     private val EDGES = Regex("^[$WS]+|[$WS]+\\z")
-    private fun jsTrim(text: String) = EDGES.replace(text, "")
+    /** JavaScript's `trim()`. */
+    internal fun jsTrim(text: String) = EDGES.replace(text, "")
+    /** JavaScript's `trimEnd()`. */
+    internal fun jsTrimEnd(text: String) = TRAILING_SPACE.replace(text, "")
 
     /** Words, for telling the speaker's own voice in the microphone apart from yours (call.ts `words`). */
     fun words(text: String): List<String> = WORDS.findAll(text.lowercase()).map { it.value }.toList()
@@ -561,28 +749,98 @@ object Voices {
 }
 
 /**
- * Cuts a reply into sentences while it streams: [take] returns the sentences complete so far that haven't been taken
- * (a sentence is complete once text follows it), [rest] what's left once the reply has ended.
+ * Cuts a reply into sentences while it streams (mirrors `sentenceStream()` in `apps/web/src/shared/voice.ts` and
+ * `SentenceStream` in `apps/ios/DexKit/Sources/DexCore/Voice/VoiceText.swift`): [take] returns the sentences complete so
+ * far that haven't been taken (a sentence is complete once text follows it), [rest] what's left once the reply has ended.
+ * Together they are `sentences(speakable(reply))`, each once. Advances a raw-text commit cursor at paragraph starts so
+ * streaming stays O(L) instead of O(L²).
  */
 class SentenceStream {
-    private var spoken = 0
     private var last = ""
-    private fun split(text: String) = Voices.sentences(Voices.speakable(text))
+    private var rawOffset = 0
+    private var headAnchor = ""
+    private var cutAnchor = ""
+    private var lastTail = ""
+    private var tailSaid = ""
+    private var tailSaidList: List<String> = emptyList()
+    private val committed = mutableListOf<String>()
 
-    fun take(text: String): List<String> {
-        last = text
-        val all = split(text)
-        // The last sentence may still be growing.
-        val complete = all.dropLast(1)
-        val fresh = complete.drop(spoken)
-        spoken = complete.size
-        return fresh
+    fun take(text: String): List<String> = if (text == last) emptyList() else run(text, isFinal = false)
+
+    fun rest(text: String = last): List<String> = run(text, isFinal = true)
+
+    private class Diff(val next: List<String>, val list: List<String>, val joined: String)
+
+    /** The sentences of [list] (all so far) after [prior] (those said, [priorJoined] joined), and what's said after it. */
+    private fun diff(list: List<String>, prior: List<String>, priorJoined: String): Diff {
+        if (list.isEmpty()) return Diff(emptyList(), prior, priorJoined)
+        if (prior.isNotEmpty() && list.size >= prior.size && prior.indices.all { list[it] == prior[it] }) {
+            return if (list.size == prior.size) Diff(emptyList(), prior, priorJoined) else Diff(list.drop(prior.size), list, list.joinToString(" "))
+        }
+        val joined = list.joinToString(" ")
+        if (joined.length <= priorJoined.length) return Diff(emptyList(), prior, priorJoined)
+        if (joined.startsWith(priorJoined)) return Diff(Voices.sentences(joined.substring(priorJoined.length)), list, joined)
+        var start = 0
+        val next = list.filter { sentence ->
+            val at = start
+            start += sentence.length + 1
+            at >= priorJoined.length
+        }
+        return Diff(next, list, joined)
     }
 
-    fun rest(text: String = last): List<String> {
-        val fresh = split(text).drop(spoken)
-        spoken += fresh.size
-        return fresh
+    private fun run(text: String, isFinal: Boolean): List<String> {
+        val appended = text == last || (
+            text.length >= last.length && (
+                if (rawOffset == 0) text.startsWith(last)
+                else text.startsWith(headAnchor) && text.startsWith(cutAnchor, rawOffset - cutAnchor.length) && text.startsWith(lastTail, rawOffset)
+                )
+            )
+        val previousLength = last.length
+        last = text
+        // Until the reply is over, only what can't change: the last sentence may still be growing.
+        val split = { markdown: String ->
+            if (isFinal) Voices.sentences(Voices.speakable(markdown)) else Voices.sentences(Voices.speakableSoFar(markdown)).dropLast(1)
+        }
+        if (!appended) {
+            rawOffset = 0
+            headAnchor = ""
+            cutAnchor = ""
+            lastTail = text
+            val allPrior = committed + tailSaidList
+            val res = diff(split(text), allPrior, allPrior.joinToString(" "))
+            committed.clear()
+            tailSaidList = res.list
+            tailSaid = res.joined
+            return res.next
+        }
+        val tail = if (rawOffset > 0) text.substring(rawOffset) else text
+        lastTail = tail
+        if (!isFinal && previousLength > 0 && LOWER_ONLY.matches(text.substring(previousLength))) return emptyList()
+        val res = diff(split(tail), tailSaidList, tailSaid)
+        tailSaidList = res.list
+        tailSaid = res.joined
+        if (res.next.isNotEmpty() && !isFinal && tail.length > 160) {
+            val cut = Voices.lastParagraphStart(tail)
+            if (cut > 0) {
+                val pre = Voices.sentences(Voices.speakable(tail.substring(0, cut)))
+                if (pre.isNotEmpty() && pre.size <= tailSaidList.size && pre.indices.all { pre[it] == tailSaidList[it] }) {
+                    committed += pre
+                    if (rawOffset == 0) headAnchor = last.substring(0, minOf(32, cut))
+                    rawOffset += cut
+                    cutAnchor = tail.substring(maxOf(0, cut - 32), cut)
+                    lastTail = tail.substring(cut)
+                    tailSaidList = tailSaidList.drop(pre.size)
+                    tailSaid = tailSaidList.joinToString(" ")
+                }
+            }
+        }
+        return res.next
+    }
+
+    private companion object {
+        /** Only lowercase words and light punctuation: what came in can't have ended a sentence. */
+        val LOWER_ONLY = Regex("[a-z ,;:']+")
     }
 }
 
@@ -592,49 +850,51 @@ class SentenceStream {
  * - Emits a completed sentence as soon as whitespace follows `.`, `!`, `?`, or `…` (without waiting for sentence 2).
  * - Reads sentences whole: Reverb-TTS reads each piece on its own, so a sentence cut into fragments loses its
  *   intonation and sounds rushed. Only a long run-on sentence is split, at a clause pause (`,` `;` `:` `—` `–`), once
- *   the part before it has reached [FIRST_CLAUSE_MIN_CHARS] (the first phrase of a reply) or [CLAUSE_MIN_CHARS] (later).
+ *   the part before it has reached [FIRST_CLAUSE_MIN_CHARS] (the first phrase of a reply) or [CLAUSE_MIN_CHARS] (later),
+ *   and while the reply streams in, only when its last sentence has no inline Markdown that may still change.
+ * - Reads only what more of the reply can't change ([Voices.speakableSoFar]), so together the phrases are
+ *   [Voices.speakable] of the reply, each word once, however the reply arrives.
  */
 class VoicePhraseStream {
     private var lastRaw = ""
-    private var emittedText = ""
+    /** The cleaned text read so far, without the space after it: the start of every cleaned text after it. */
+    private var readText = ""
     private var emittedCount = 0
 
-    fun take(raw: String): List<String> {
-        if (raw == lastRaw) return emptyList()
-        return run(raw, isFinal = false)
-    }
+    fun take(raw: String): List<String> = run(raw, isFinal = false)
 
     fun rest(raw: String = lastRaw): List<String> = run(raw, isFinal = true)
 
     private fun run(raw: String, isFinal: Boolean): List<String> {
+        if (!isFinal && raw == lastRaw) return emptyList()
         lastRaw = raw
-        val hasTrailingBreak = raw.lastOrNull()?.isWhitespace() == true
-        val clean = Voices.speakable(raw)
+        val settled = if (isFinal) raw else Voices.settledPart(raw)
+        // What's left off for now (an open code fence, a line that may yet be a table row or a list item) comes after a break.
+        val hasTrailingBreak = settled != raw || raw.lastOrNull()?.let(Voices::isSpace) == true
+        val clausesSettled = isFinal || !Voices.lastSentenceHasMarks(settled)
+        val clean = if (isFinal) Voices.speakable(raw) else Voices.speakableSoFar(settled)
         if (clean.isEmpty()) return emptyList()
-        if (!clean.startsWith(emittedText)) {
-            var common = 0
-            val limit = minOf(clean.length, emittedText.length)
-            while (common < limit && clean[common] == emittedText[common]) common++
-            emittedText = clean.substring(0, common)
-        }
-        var remaining = clean.substring(emittedText.length)
+        // What was read stays the start of the text as more streams in, so reading goes on where it stopped. A reply that
+        // was rewritten rather than continued isn't read again from where they differ.
+        if (!clean.startsWith(readText)) readText = clean.take(readText.length)
+        var remaining = clean.substring(readText.length)
         val out = mutableListOf<String>()
         while (remaining.isNotEmpty()) {
-            val cut = findNextFlush(remaining, isFirst = emittedCount == 0, hasTrailingBreak = hasTrailingBreak)
-                ?: break
-            val prefix = remaining.substring(0, cut)
-            val piece = prefix.trim()
-            emittedText += prefix
+            val cut = findNextFlush(remaining, isFirst = emittedCount == 0, hasTrailingBreak = hasTrailingBreak, clausesSettled = clausesSettled)
+            if (cut <= 0) break
+            val piece = Voices.jsTrim(remaining.substring(0, cut))
+            readText += remaining.substring(0, cut)
             remaining = remaining.substring(cut)
-            if (piece.isNotEmpty() && Voices.words(piece).isNotEmpty()) {
+            if (piece.isNotEmpty() && SAYS_SOMETHING.containsMatchIn(piece)) {
                 out += piece
                 emittedCount++
             }
         }
+        readText = Voices.jsTrimEnd(readText)
         if (isFinal) {
-            val tail = remaining.trim()
-            emittedText = clean
-            if (tail.isNotEmpty() && Voices.words(tail).isNotEmpty()) {
+            val tail = Voices.jsTrim(remaining)
+            readText = clean
+            if (tail.isNotEmpty() && SAYS_SOMETHING.containsMatchIn(tail)) {
                 out += tail
                 emittedCount++
             }
@@ -643,80 +903,57 @@ class VoicePhraseStream {
     }
 
     companion object {
-        private const val CLOSERS = "\"'”’)]}"
-        private const val SENTENCE_ENDS = ".!?…"
-        private const val CLAUSE_ENDS = ",;:—–"
-        private val ABBREVIATIONS = setOf(
-            "mr.", "mrs.", "ms.", "dr.", "prof.", "sr.", "jr.", "st.", "vs.", "etc.",
-            "no.", "inc.", "ltd.", "co.", "e.g.", "i.e.", "a.m.", "p.m.",
-        )
-
-        private fun isAbbreviationOrDigit(candidate: String): Boolean {
-            if (!candidate.endsWith('.')) return false
-            val lastWord = candidate.substringAfterLast(' ').substringAfterLast('\n').lowercase()
-            if (lastWord in ABBREVIATIONS) return true
-            if (lastWord.length == 2 && (lastWord[0].isLetter() || lastWord[0].isDigit())) return true
-            val stem = lastWord.dropLast(1)
-            if (stem.isNotEmpty() && stem.all { it.isDigit() }) return true
-            return false
-        }
-
         const val FIRST_CLAUSE_MIN_CHARS = 80
         const val FIRST_CLAUSE_MIN_WORDS = 12
         const val CLAUSE_MIN_CHARS = 120
         const val CLAUSE_MIN_WORDS = 18
 
-        private fun findNextFlush(text: String, isFirst: Boolean, hasTrailingBreak: Boolean): Int? {
+        private const val CLOSERS = "\"'”’)]}"
+        private const val CLAUSE_ENDS = ",;:—–"
+        private val SAYS_SOMETHING = Regex("""[\p{L}\p{N}]""")
+        private val WORD = Regex("""[\p{L}\p{N}']+""")
+        /** A list item's number ("1."), held for the item it numbers. */
+        private val ITEM_NUMBER = Regex("[0-9]+\\.")
+
+        private fun findNextFlush(remaining: String, isFirst: Boolean, hasTrailingBreak: Boolean, clausesSettled: Boolean): Int {
             val minClauseWords = if (isFirst) FIRST_CLAUSE_MIN_WORDS else CLAUSE_MIN_WORDS
             val minClauseChars = if (isFirst) FIRST_CLAUSE_MIN_CHARS else CLAUSE_MIN_CHARS
-            var i = 0
-            val n = text.length
-            while (i < n) {
-                val ch = text[i]
+            val n = remaining.length
+            for (i in 0 until n) {
+                val ch = remaining[i]
+                // A paragraph break with something before and after it.
                 if (ch == '\n') {
-                    val before = text.substring(0, i).trim()
-                    val after = text.substring(i + 1).trim()
-                    if (before.isNotEmpty() && after.isNotEmpty()) return i + 1
-                    i++
+                    if (Voices.jsTrim(remaining.substring(0, i)).isNotEmpty() && Voices.jsTrim(remaining.substring(i + 1)).isNotEmpty()) return i + 1
                     continue
                 }
-                if (ch in SENTENCE_ENDS) {
+                // A sentence's end: `.!?…` and closing quotes and brackets, then a space (or, at the end, a break in the reply).
+                if (ch == '.' || ch == '!' || ch == '?' || ch == '…') {
                     var end = i + 1
-                    while (end < n && text[end] in CLOSERS) end++
-                    val followedBySpace = (end < n && text[end].isWhitespace()) || (end == n && hasTrailingBreak)
+                    while (end < n && remaining[end] in CLOSERS) end++
+                    val followedBySpace = (end < n && Voices.isSpace(remaining[end])) || (end == n && hasTrailingBreak)
                     if (followedBySpace) {
-                        val candidate = text.substring(0, end).trim()
-                        if (ch == '.' && isAbbreviationOrDigit(candidate)) {
-                            i = end
-                            continue
-                        }
-                        if (Voices.words(candidate).isNotEmpty()) {
-                            var next = end
-                            while (next < n && text[next].isWhitespace()) next++
-                            return next
-                        }
+                        val candidate = Voices.jsTrim(remaining.substring(0, end))
+                        var next = end
+                        while (next < n && Voices.isSpace(remaining[next])) next++
+                        if (ch == '.' && (Voices.abbreviated(candidate, remaining.substring(next)) || ITEM_NUMBER.matches(candidate))) continue
+                        if (SAYS_SOMETHING.containsMatchIn(candidate)) return next
                     }
-                    i = end
                     continue
                 }
+                // A clause pause with more after it.
                 if (ch in CLAUSE_ENDS) {
                     val end = i + 1
-                    if (end < n && text[end].isWhitespace()) {
+                    if (end < n && Voices.isSpace(remaining[end])) {
                         var next = end
-                        while (next < n && text[next].isWhitespace()) next++
+                        while (next < n && Voices.isSpace(remaining[next])) next++
                         if (next < n) {
-                            val candidate = text.substring(0, end).trim()
-                            if (candidate.length >= minClauseChars && Voices.words(candidate).size >= minClauseWords) {
-                                return next
-                            }
+                            val candidate = Voices.jsTrim(remaining.substring(0, end))
+                            if (clausesSettled && candidate.length >= minClauseChars && WORD.findAll(candidate).count() >= minClauseWords) return next
                         }
                     }
-                    i = end
-                    continue
                 }
-                i++
             }
-            return null
+            return -1
         }
     }
 }

@@ -58,6 +58,8 @@ const QUICK_NAV: ReadonlyArray<PaletteItem> = [
   { key: "nav:settings", title: "Settings", subtitle: "Providers, defaults, and instructions", route: "/settings", icon: Settings, badge: "Page" }
 ]
 
+const NO_HITS = { query: "", hits: [] }
+
 export const openCommandPalette = () => window.dispatchEvent(new CustomEvent("dex:open-command-palette"))
 
 /**
@@ -68,7 +70,9 @@ export function CommandPalette() {
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState("")
   const [active, setActive] = useState(0)
-  const [remote, setRemote] = useState<SearchHit[]>([])
+  // Server hits, with the query they answer: until the current query's arrive, the last query's aren't listed (Enter
+  // would open one of them).
+  const [remote, setRemote] = useState<{ readonly query: string; readonly hits: ReadonlyArray<SearchHit> }>(NO_HITS)
   const [searching, setSearching] = useState(false)
   const inputRef = useRef<HTMLInputElement>(null)
   const navigate = useNavigate()
@@ -97,7 +101,7 @@ export function CommandPalette() {
   useEffect(() => {
     if (!open) {
       setQuery("")
-      setRemote([])
+      setRemote(NO_HITS)
       setActive(0)
       return
     }
@@ -109,7 +113,7 @@ export function CommandPalette() {
     if (!open) return
     const q = query.trim()
     if (!q) {
-      setRemote([])
+      setRemote(NO_HITS)
       setSearching(false)
       return
     }
@@ -119,10 +123,10 @@ export function CommandPalette() {
       stub
         .search(q, 20)
         .then((hits) => {
-          if (!cancelled) setRemote(hits)
+          if (!cancelled) setRemote({ query: q, hits })
         })
         .catch(() => {
-          if (!cancelled) setRemote([])
+          if (!cancelled) setRemote({ query: q, hits: [] })
         })
         .finally(() => {
           if (!cancelled) setSearching(false)
@@ -154,8 +158,8 @@ export function CommandPalette() {
       seen.add(item.route)
       out.push(item)
     }
-    // Live FTS5 hits first (includes workspace file body matches!)
-    for (const hit of remote) {
+    // Live FTS5 hits first (includes workspace file body matches!), only once they're this query's.
+    for (const hit of remote.query === query.trim() ? remote.hits : []) {
       push({
         key: `fts:${hit.kind}:${hit.id}`,
         title: hit.title,

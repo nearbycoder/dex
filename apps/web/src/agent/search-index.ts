@@ -1,7 +1,19 @@
 import type { EntryRecord } from "@earendil-works/pi-durable"
 import type { DexState, SessionMeta } from "~/shared/protocol"
 import type { SearchHit } from "~/shared/search"
-import type { Workspace } from "./workspace"
+import type { Workspace, WorkspaceChange } from "./workspace"
+
+const strictUtf8 = new TextDecoder("utf-8", { fatal: true })
+
+/** A file's text for search: none for a big file, or one that isn't text. */
+const searchableText = (bytes: Uint8Array | undefined) => {
+  if (!bytes || bytes.length > 32_000) return ""
+  try {
+    return strictUtf8.decode(bytes)
+  } catch {
+    return ""
+  }
+}
 
 interface FtsRow {
   kind: string
@@ -183,18 +195,20 @@ export class SearchIndex {
     })
   }
 
-  /** Incrementally indexes a single workspace file on write. */
-  indexFile(path: string, content: string, updatedAt = Date.now()) {
-    const rel = path.replace(/^\/workspace\//, "")
-    this.upsert({
-      kind: "file",
-      id: path,
-      title: rel,
-      subtitle: `${content.length} B`,
-      body: content,
-      route: `/files?path=${encodeURIComponent(path)}`,
-      updatedAt
-    })
+  /** Keeps workspace files current as they change, whoever changed them (the Files page, a chat's tools, a shell). */
+  fileChanged(change: WorkspaceChange) {
+    for (const path of change.removed) this.remove("file", path)
+    for (const [path, bytes] of change.written) {
+      this.upsert({
+        kind: "file",
+        id: path,
+        title: path.replace(/^\/workspace\//, ""),
+        subtitle: `${bytes.length} B`,
+        body: searchableText(bytes),
+        route: `/files?path=${encodeURIComponent(path)}`,
+        updatedAt: change.mtime
+      })
+    }
   }
 
   remove(kind: SearchHit["kind"], id: string) {
@@ -263,7 +277,7 @@ export class SearchIndex {
         this.sql.exec(`DELETE FROM dex_search_fts WHERE kind = 'file'`)
         for (const file of workspace.list().slice(0, 200)) {
           const rel = file.path.replace(/^\/workspace\//, "")
-          const text = file.size <= 32_000 ? (workspace.readText(file.path) ?? "") : ""
+          const text = file.size <= 32_000 ? searchableText(workspace.read(file.path)) : ""
           this.insertRow({ kind: "file", id: file.path, title: rel, subtitle: `${file.size} B`, body: text, route: `/files?path=${encodeURIComponent(file.path)}`, updatedAt: file.mtime })
         }
         this.initialized = true
@@ -324,7 +338,7 @@ export class SearchIndex {
     }
     for (const file of workspace.list().slice(0, 200)) {
       const rel = file.path.replace(/^\/workspace\//, "")
-      const text = file.size <= 32_000 ? (workspace.readText(file.path) ?? "") : ""
+      const text = file.size <= 32_000 ? searchableText(workspace.read(file.path)) : ""
       const score = scoreText(rel, text)
       if (score) hits.push({ kind: "file", id: file.path, title: rel, subtitle: "Workspace file", snippet: text ? buildSnippet(text, clean) : undefined, route: `/files?path=${encodeURIComponent(file.path)}`, updatedAt: file.mtime, score })
     }

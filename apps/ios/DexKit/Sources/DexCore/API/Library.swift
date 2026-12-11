@@ -184,7 +184,8 @@ public enum Repos {
     public static func normalize(_ input: String) -> String? {
         var value = input.trimmingCharacters(in: .whitespacesAndNewlines)
         while value.hasSuffix("/") { value.removeLast() }
-        if !value.contains(":"), let match = value.wholeMatch(of: /(?:github\.com\/)?([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?/) {
+        if !value.contains(":"), let match = value.wholeMatch(of: /(?:github\.com\/)?([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?/),
+           isGitHubName(match.output.1), isGitHubName(match.output.2) {
             return "https://github.com/\(match.output.1)/\(match.output.2).git"
         }
         guard let url = URL(string: value), url.scheme == "https", url.user == nil, url.password == nil, url.host() != nil,
@@ -192,21 +193,27 @@ public enum Repos {
         return url.absoluteString
     }
 
+    /// A GitHub owner or repo name. Never all dots: in a URL, `.` and `..` are path steps, not names.
+    static func isGitHubName(_ name: Substring) -> Bool {
+        name.wholeMatch(of: /[A-Za-z0-9_.-]{1,100}/) != nil && name.contains { $0 != "." }
+    }
+
     /// The `owner/repo` of a GitHub clone URL; nil for other hosts.
     public static func githubFullName(_ url: String) -> String? {
-        guard let match = url.wholeMatch(of: /https:\/\/github\.com\/([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+?)(?:\.git)?\/?/) else { return nil }
-        return String(match.output.1)
+        guard let match = url.wholeMatch(of: /https:\/\/github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?/),
+              isGitHubName(match.output.1), isGitHubName(match.output.2) else { return nil }
+        return "\(match.output.1)/\(match.output.2)"
     }
 
     /// The GitHub `owner/repo` behind anything the editor accepts (`owner/repo` or a URL).
     public static func githubRepo(_ input: String) -> String? { normalize(input).flatMap(githubFullName) }
 
-    /// A repo's default folder: the last path segment without `.git`.
+    /// A repo's default folder: the last path segment without `.git`. Never all dots, which would name ~/work or its parent.
     public static func dirName(_ url: String) -> String {
-        let last = url.split(separator: "/").last.map(String.init) ?? "repo"
+        let last = url.split(separator: "/").last.map(String.init) ?? ""
         let trimmed = last.hasSuffix(".git") ? String(last.dropLast(4)) : last
         let cleaned = trimmed.replacing(/[^A-Za-z0-9_.-]/, with: "-")
-        return cleaned.isEmpty ? "repo" : cleaned
+        return cleaned.isEmpty || cleaned.allSatisfy({ $0 == "." }) ? "repo" : cleaned
     }
 
     /// A short label: `owner/repo` for GitHub, else the URL without `https://` and `.git`.

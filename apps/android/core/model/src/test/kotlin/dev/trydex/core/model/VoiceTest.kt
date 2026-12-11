@@ -46,6 +46,43 @@ class VoiceTest {
         }
     }
 
+    @Test fun speakableWhileAReplyStreams() {
+        for (case in cases("speakableSoFar")) {
+            assertWithMessage(case.string("input")).that(Voices.speakableSoFar(case.string("input"))).isEqualTo(case.string("output"))
+        }
+    }
+
+    @Test fun phrasesWhileAReplyStreams() {
+        for (case in cases("phrases")) {
+            val stream = VoicePhraseStream()
+            for (take in case["takes"]!!.jsonArray.map { it.jsonObject }) {
+                assertWithMessage("${case.string("text")} by ${case["size"]!!.jsonPrimitive.int}: ${take.string("text")}")
+                    .that(stream.take(take.string("text"))).isEqualTo(take.strings("taken"))
+            }
+            assertWithMessage("rest of ${case.string("text")}").that(stream.rest()).isEqualTo(case.strings("rest"))
+        }
+    }
+
+    @Test fun aRewrittenReplyIsntReadAgain() {
+        for (case in cases("rewrites")) {
+            val stream = VoicePhraseStream()
+            for (take in case["takes"]!!.jsonArray.map { it.jsonObject }) {
+                assertWithMessage(take.string("text")).that(stream.take(take.string("text"))).isEqualTo(take.strings("taken"))
+            }
+            assertWithMessage("rest").that(stream.rest()).isEqualTo(case.strings("rest"))
+        }
+    }
+
+    @Test fun aRewrittenReplyIsntCutIntoSentencesAgain() {
+        for (case in cases("sentenceRewrites")) {
+            val stream = SentenceStream()
+            for (take in case["takes"]!!.jsonArray.map { it.jsonObject }) {
+                assertWithMessage(take.string("text")).that(stream.take(take.string("text"))).isEqualTo(take.strings("taken"))
+            }
+            assertWithMessage("rest").that(stream.rest()).isEqualTo(case.strings("rest"))
+        }
+    }
+
     @Test fun voiceOf() {
         for (case in cases("voiceOf")) {
             val voice = case["voice"]!!.jsonPrimitive.contentOrNull

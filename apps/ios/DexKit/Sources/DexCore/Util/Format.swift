@@ -2,10 +2,12 @@ import Foundation
 
 /// Formatting shared by every screen, matching the web's client/lib/format.ts.
 public enum Format {
-    /// "just now", "5 min. ago", "3 hr. ago", "yesterday", "2 wk. ago" (the web's Intl short relative time).
+    /// "just now", "5 min. ago", "3 hr. ago", "yesterday", "2 wk. ago" (the web's Intl short relative time). A time ahead
+    /// of this device's clock is "just now" too: the agent's clock and this one can disagree.
     public static func ago(_ milliseconds: Double, now: Date = .now) -> String {
+        guard milliseconds.isFinite else { return "" }
         let date = Date(timeIntervalSince1970: milliseconds / 1000)
-        if abs(now.timeIntervalSince(date)) < 60 { return "just now" }
+        if now.timeIntervalSince(date) < 60 { return "just now" }
         return relative.localizedString(for: date, relativeTo: now)
     }
 
@@ -34,14 +36,17 @@ public enum Format {
         Date(timeIntervalSince1970: milliseconds / 1000).formatted(.dateTime.hour().minute())
     }
 
-    /// "34.2 KB".
+    /// "34.2 KB", "512 KB". Never "1024 KB": that's "1.0 MB".
     public static func bytes(_ count: Int) -> String {
-        if count < 1024 { return "\(count) B" }
-        let units = ["KB", "MB", "GB", "TB"]
-        var value = Double(count) / 1024
+        let sign = count < 0 ? "-" : ""
+        if count.magnitude < 1024 { return "\(sign)\(count.magnitude) B" }
+        let units = ["KB", "MB", "GB", "TB", "PB", "EB"]
+        var value = Double(count.magnitude) / 1024
         var unit = 0
-        while value >= 1024, unit < units.count - 1 { value /= 1024; unit += 1 }
-        return String(format: value >= 100 ? "%.0f %@" : "%.1f %@", value, units[unit])
+        // The number as it's shown: whole from 100 up, else to one decimal.
+        let shown = { (value: Double) in value >= 100 ? value.rounded() : (value * 10).rounded() / 10 }
+        while shown(value) >= 1024, unit < units.count - 1 { value /= 1024; unit += 1 }
+        return sign + String(format: value >= 100 ? "%.0f %@" : "%.1f %@", value, units[unit])
     }
 
     /// "1.2M", "34K", "980".

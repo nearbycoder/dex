@@ -161,7 +161,8 @@ fun ChatScreen(id: String) {
     }
     val unread = session?.unread == true
     LaunchedEffect(id, unread, connected) {
-        if (unread && connected) {
+        // Not once it's leaving: marking it unread closes it, and it mustn't read itself again on the way out.
+        if (unread && connected && repository.isOnScreen(id)) {
             dev.trydex.android.notifications.Notifier.clear(context, id)
             runCatching { repository.api.markSessionRead(id) }
         }

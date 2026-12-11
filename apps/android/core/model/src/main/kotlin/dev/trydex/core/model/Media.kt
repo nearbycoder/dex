@@ -134,17 +134,22 @@ object Media {
 /** Project repo helpers (apps/web/src/shared/projects.ts). */
 object Repos {
     const val PROJECT_ROOT = "/home/user/work"
-    private val GITHUB_FULL_NAME = Regex("^https://github\\.com/([\\w.-]+/[\\w.-]+?)(?:\\.git)?/?$")
+    private val GITHUB_FULL_NAME = Regex("^https://github\\.com/([\\w.-]+)/([\\w.-]+?)(?:\\.git)?/?$")
+    private val GITHUB_NAME = Regex("^[\\w.-]{1,100}$")
     private val SHORTHAND = Regex("^(?:github\\.com/)?([\\w.-]+)/([\\w.-]+?)(?:\\.git)?$")
     private val LABEL = Regex("github\\.com/([\\w.-]+/[\\w.-]+?)(?:\\.git)?$")
     private val OWNER_REPO = Regex("^[\\w.-]+/[\\w.-]+$")
 
-    fun githubFullName(url: String): String? = GITHUB_FULL_NAME.find(url)?.groupValues?.get(1)
+    /** A GitHub owner or repo name. Never all dots: in a URL, `.` and `..` are path steps, not names. */
+    fun isGitHubName(name: String): Boolean = GITHUB_NAME.matches(name) && name.any { it != '.' }
+
+    fun githubFullName(url: String): String? =
+        GITHUB_FULL_NAME.find(url)?.destructured?.let { (owner, repo) -> if (isGitHubName(owner) && isGitHubName(repo)) "$owner/$repo" else null }
 
     /** `owner/repo`, `github.com/owner/repo`, or a full URL, as a clone URL; null if it isn't a repo. */
     fun normalize(input: String): String? {
         val value = input.trim().replace(Regex("/+$"), "")
-        val shorthand = SHORTHAND.find(value)
+        val shorthand = SHORTHAND.find(value)?.takeIf { isGitHubName(it.groupValues[1]) && isGitHubName(it.groupValues[2]) }
         if (shorthand != null && ':' !in value) return "https://github.com/${shorthand.groupValues[1]}/${shorthand.groupValues[2]}.git"
         val url = runCatching { URI(value) }.getOrNull() ?: return null
         if (url.scheme != "https" || url.host == null || url.rawUserInfo != null) return null
@@ -152,8 +157,10 @@ object Repos {
         return url.toString()
     }
 
+    /** Never all dots, which would name ~/work or its parent. */
     fun dirName(url: String): String =
-        (url.split('/').lastOrNull { it.isNotEmpty() } ?: "repo").removeSuffix(".git").replace(Regex("[^\\w.-]"), "-").ifEmpty { "repo" }
+        (url.split('/').lastOrNull { it.isNotEmpty() } ?: "").removeSuffix(".git").replace(Regex("[^\\w.-]"), "-")
+            .let { name -> if (name.isEmpty() || name.all { it == '.' }) "repo" else name }
 
     /** `owner/repo` for GitHub repos, else the URL without its scheme and `.git`. */
     fun label(url: String): String =

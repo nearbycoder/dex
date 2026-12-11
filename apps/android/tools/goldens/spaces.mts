@@ -11,6 +11,8 @@ const NOW = Date.UTC(2026, 9, 19, 22, 8, 30)
 const finished = spaceUpdate({ id: "chat-a1", title: "Write the “release” notes" }, "finished", "  Done: notes are in docs/RELEASE.md.\n\n- 12 items  ")
 const failedUpdate = spaceUpdate({ id: "chat-b2", title: "Fix CI" }, "failed", "")
 const stopped = spaceUpdate({ id: "chat-c3", title: "Icons" }, "stopped", "Stopped by you.")
+// A reply with its own `---` rule, which mustn't be cut there.
+const ruled = spaceUpdate({ id: "chat-d4", title: "Docs" }, "finished", "Intro.\n\n---\n\nAfter the rule.\n\n---\n\n[Space update] is quoted here.")
 const session = (id: string, extra: Record<string, unknown> = {}) => ({ id, title: id, createdAt: NOW, updatedAt: NOW, busy: false, muted: false, settledAt: null, snoozedUntil: null, ...extra })
 const pending = [
   { id: "p1", sessionId: "t-confirm", status: "pending" },
@@ -49,6 +51,8 @@ write("spaces.json", {
     "[Space update] Thread “Odd” (has space) finished.",
     `${failedUpdate}${SPACE_UPDATE_SEPARATOR}not an update`,
     "[Space update] Thread “Multi\nline” (chat-m) finished.\n\nbody\n\n---\n\nmore",
+    ruled,
+    [ruled, failedUpdate, ruled].join(SPACE_UPDATE_SEPARATOR),
     "plain message"
   ].map((input) => ({ input, updates: parseSpaceUpdates(input) })),
   status: { pending, cases: statusSessions.map((s) => ({ session: s, status: threadStatus(s as never, pending as never) })) },

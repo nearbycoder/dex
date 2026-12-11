@@ -46,7 +46,19 @@ object Lexer {
                 '?' -> { single(T.Question); continue }
                 '+' -> { single(T.Plus); continue }
                 '*' -> { single(T.Star); continue }
-                '/' -> { single(T.Slash); continue }
+                // A `//` or `#` line comment, to the end of the line.
+                '#' -> {
+                    while (i < n && src[i] != '\n') i++
+                    continue
+                }
+                '/' -> {
+                    if (i + 1 < n && src[i + 1] == '/') {
+                        while (i < n && src[i] != '\n') i++
+                    } else {
+                        single(T.Slash)
+                    }
+                    continue
+                }
                 '%' -> { single(T.Percent); continue }
                 '=', '!', '>', '<' -> {
                     val double = i + 1 < n && src[i + 1] == '='

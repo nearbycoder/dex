@@ -60,6 +60,11 @@ export async function finishGitHubConnect(request: Request, env: Env): Promise<R
   const agent = await getAgentByName(env.DexAgent as unknown as DurableObjectNamespace<DexAgent>, viewer.id)
   type Result = { ok: true; login: string } | { ok: false; error: string }
   // An agent still on an older build has only connectGitHub (no refresh token, so an expiring one lasts its 8 hours).
-  const result = (await (agent.connectGitHubGrant(exchanged.grant) as Promise<Result>).catch(() => agent.connectGitHub(exchanged.grant.accessToken, "oauth") as Promise<Result>))
+  // Only for that: any other failure would save the token again without its refresh token.
+  const result = await (agent.connectGitHubGrant(exchanged.grant) as Promise<Result>).catch((error: unknown) =>
+    String(error).includes("connectGitHubGrant")
+      ? (agent.connectGitHub(exchanged.grant.accessToken, "oauth") as Promise<Result>)
+      : ({ ok: false, error: "Couldn't save the GitHub connection. Try again." } as const)
+  )
   return result.ok ? backToSettings(`github=connected`, [clearState]) : fail(result.error)
 }

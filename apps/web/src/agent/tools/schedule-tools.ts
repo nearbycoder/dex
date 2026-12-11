@@ -54,12 +54,24 @@ export const scheduleTools = (scheduler: Scheduler) => [
   }),
   defineTool({
     name: "cancel_scheduled_prompt",
-    description: "Cancel a scheduled prompt by id.",
+    description:
+      "Cancel a one-time prompt this chat scheduled for itself, by id. Recurring schedules and other chats' prompts " +
+      "go through app_call with app_cancel_schedule, which asks the user to confirm.",
     parameters: Type.Object({ id: Type.String() }),
     replay: "safe",
-    execute: async ({ id }) =>
-      (await scheduler.cancelScheduledPrompt(id))
+    execute: async ({ id }, api) => {
+      const match = (await scheduler.listScheduledPrompts()).find((prompt) => prompt.id === id)
+      if (!match) return { output: text(`No scheduled prompt ${id}.`), isError: true }
+      // Cancelling what the user set up (a recurring schedule, another chat's prompt) is theirs to confirm.
+      if (match.cron || match.sessionId !== String(api.conversationId)) {
+        return {
+          output: text(`${id} isn't a one-time prompt of this chat's. To cancel it, use app_call with app_cancel_schedule (the user confirms it).`),
+          isError: true
+        }
+      }
+      return (await scheduler.cancelScheduledPrompt(id))
         ? { output: text(`Cancelled ${id}.`) }
         : { output: text(`No scheduled prompt ${id}.`), isError: true }
+    }
   })
 ]

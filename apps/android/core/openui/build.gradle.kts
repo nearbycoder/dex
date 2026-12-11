@@ -24,7 +24,7 @@ dependencies {
 
 // The component spec the agent teaches the model (apps/web/src/shared/openui-spec.json) is the one the app parses with:
 // copied in at build time, never duplicated in the repo.
-val syncOpenUiSpec by tasks.registering(Sync::class) {
+val syncOpenUiSpec = tasks.register<Sync>("syncOpenUiSpec") {
     from(rootProject.layout.projectDirectory.file("../web/src/shared/openui-spec.json"))
     into(layout.buildDirectory.dir("generated/openui-spec/dev/trydex/openui"))
 }

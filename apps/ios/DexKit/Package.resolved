@@ -1,12 +1,12 @@
 {
-  "originHash" : "72c7047445988965b461e26c00b37ab12e26890c48c5dc1871ec3b3525a5b064",
+  "originHash" : "18850920ce163b84cb68856943b1ffc64ba24ad1e7644d1a81bc9bc12903a2f8",
   "pins" : [
     {
       "identity" : "executorch",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/pytorch/executorch",
       "state" : {
-        "revision" : "75dee83109eab7200ead7684c77b1fcea38307b9"
+        "revision" : "1cd39217b6f17e1c312439377353cebf35876e70"
       }
     }
   ],

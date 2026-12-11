@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from "react"
 import { ask } from "~/client/components/confirm-dialog"
 import { inputClass } from "~/client/components/ui"
 import { useDex } from "~/client/lib/dex"
+import { useUnsaved } from "~/client/lib/unsaved"
 import { type DecodedClip, decodeAudioClip, startMicRecorder } from "~/client/voice/audio"
 import { canUseReverb, cloneVoiceWithReverb, sayOnce, transcribeWithWhisper } from "~/client/voice/call"
 import type { WhisperTask } from "~/client/voice/whisper.worker"
@@ -229,6 +230,8 @@ function VoiceCloneStudio({ onCreated, onCancel }: { onCreated: (voice: CustomVo
   const [recording, setRecording] = useState<{ stop: () => Promise<Blob>; cancel: () => void; seconds: number } | null>(null)
   const [stage, setStage] = useState<null | { kind: "decoding" | "whisper" | "encoding" | "saving"; progress: number | null }>(null)
   const [error, setError] = useState<string | null>(null)
+  // A recording, or a clip not yet saved as a voice: a quiet reload after a deploy would lose it.
+  useUnsaved(Boolean(recording || clip || stage))
 
   useEffect(() => {
     return () => {

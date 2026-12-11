@@ -22,10 +22,10 @@ export const clearPageCache = () => cache.clear()
 type Updater<T> = T | ((current: T | undefined) => T)
 
 /**
- * `load` must be stable (wrap it in useCallback); it runs whenever `enabled` turns true or `key` changes.
- * `data` is undefined until the first load for this key, which is when a page shows its skeleton.
+ * `load` must be stable (wrap it in useCallback); it runs whenever `enabled` turns true or `key` changes, and gets the
+ * data as it is then. `data` is undefined until the first load for this key, which is when a page shows its skeleton.
  */
-export function useCachedFetch<T>(key: string | null, load: () => Promise<T>, enabled: boolean) {
+export function useCachedFetch<T>(key: string | null, load: (current: T | undefined) => Promise<T>, enabled: boolean) {
   const [entry, setEntry] = useState<{ readonly key: string | null; readonly value: T | undefined }>(() => ({
     key,
     value: key ? (cache.get(key) as T | undefined) : undefined
@@ -61,13 +61,28 @@ export function useCachedFetch<T>(key: string | null, load: () => Promise<T>, en
     [key]
   )
 
+  /**
+   * Changes the data without dropping a load under way, for live updates: that load's result replaces the data when it
+   * lands, so it must include them (see mergeVmHistory in vm-activity-log.ts). `setData` instead supersedes any load
+   * under way.
+   */
+  const mutate = useCallback(
+    (update: (current: T | undefined) => T) => {
+      if (!key) return
+      const value = update(cache.get(key) as T | undefined)
+      cacheSet(key, value)
+      if (current.current === key) setEntry({ key, value })
+    },
+    [key]
+  )
+
   const refresh = useCallback(async () => {
     if (!key || current.current !== key) return
     const id = ++seq.current
     setLoading(true)
     setError(null)
     try {
-      const value = await load()
+      const value = await load(cache.get(key) as T | undefined)
       if (id !== seq.current) return
       cacheSet(key, value)
       if (current.current === key) setEntry({ key, value })
@@ -82,5 +97,5 @@ export function useCachedFetch<T>(key: string | null, load: () => Promise<T>, en
     if (enabled) void refresh()
   }, [enabled, refresh])
 
-  return { data: skeletonPreview() ? undefined : data, loading, error, refresh, setData }
+  return { data: skeletonPreview() ? undefined : data, loading, error, refresh, setData, mutate }
 }

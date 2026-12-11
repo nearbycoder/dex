@@ -34,7 +34,19 @@ async function handleOne(message: unknown, access: AccessCenter, token: AccessTo
   if (!isRequest(message)) return fail(null, -32600, "Invalid request")
   // Notifications (no id) get no response.
   if (message.id === undefined) return null
-  const { id, method, params = {} } = message
+  const { id, method } = message
+  // `"params": null` (or a non-object) counts as no params.
+  const params: Record<string, unknown> = typeof message.params === "object" && message.params !== null ? message.params : {}
+  try {
+    return await answer(id, method, params, access, token)
+  } catch (error) {
+    // One bad message gets a JSON-RPC error, not a 500 for the whole body (and the other batch entries).
+    console.error(`MCP ${method} failed:`, error)
+    return fail(id, -32603, "Internal error")
+  }
+}
+
+async function answer(id: JsonRpcId, method: string, params: Record<string, unknown>, access: AccessCenter, token: AccessToken) {
   const caller = { kind: "mcp" as const, tokenId: token.id, label: token.label }
 
   switch (method) {

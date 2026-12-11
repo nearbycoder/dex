@@ -75,8 +75,10 @@ class OpenUIRuntime(
     private var refreshing = false
     private var dirty = false
     private var revision = 0L
-    private var lastQueryKey: String? = null
-    private var lastMutationKey: String? = null
+    /** What queries and mutations were last run with: they run again when it changes, as react-lang's effects do. */
+    private var syncedQueries: List<QueryStatement>? = null
+    private var syncedStore: Map<String, Any?>? = null
+    private var syncedMutations: List<MutationStatement>? = null
     private val jobs = ArrayList<Job>()
     /** The query snapshot the current state was computed from. */
     @Volatile private var rendered: QuerySnapshot? = null
@@ -151,31 +153,24 @@ class OpenUIRuntime(
         }
     }
 
-    private fun syncQueries(result: ParseResult) {
+    /**
+     * Runs the program's queries and registers its mutations (useOpenUIState's effects): queries when the statements or
+     * the store change, mutations when the statements change. Always: an empty list clears removed ones and their errors.
+     */
+    private fun syncQueries(result: ParseResult?) {
+        val statements = result?.queryStatements ?: emptyList()
         val snapshot = store.snapshot
-        val nodes = result.queryStatements.map { q ->
-            val deps = LinkedHashMap<String, Any?>()
-            q.deps?.forEach { ref -> deps[ref] = if (snapshot.containsKey(ref)) snapshot[ref] else Undefined }
-            QueryNode(
-                statementId = q.statementId,
-                toolName = q.toolAst?.let { Js.toStr(Evaluator.evaluate(it, context)) } ?: "",
-                args = q.argsAst?.let { Evaluator.evaluate(it, context) },
-                defaults = q.defaultsAst?.let { Evaluator.evaluate(it, context) },
-                deps = deps.ifEmpty { null },
-                refreshInterval = q.refreshAst?.let { (Evaluator.evaluate(it, context) as? Double) },
-                complete = q.complete,
-            )
+        if (statements !== syncedQueries || snapshot !== syncedStore) {
+            syncedQueries = statements
+            syncedStore = snapshot
+            // The context reads the store and query results live: the manager evaluates a query again after a fetch
+            // it waits on.
+            queries.evaluateStatements(statements, context)
         }
-        val queryKey = nodes.joinToString("\n") { "${it.statementId}|${it.toolName}|${Js.stableStringify(it.args)}|${Js.stableStringify(it.defaults)}|${Js.stableStringify(it.deps)}|${it.refreshInterval}" }
-        if (queryKey != lastQueryKey) {
-            lastQueryKey = queryKey
-            queries.evaluateQueries(nodes)
-        }
-        val mutations = result.mutationStatements.map { m -> MutationNode(m.statementId, m.toolAst?.let { Js.toStr(Evaluator.evaluate(it, context)) } ?: "") }
-        val mutationKey = mutations.joinToString("\n") { "${it.statementId}|${it.toolName}" }
-        if (mutationKey != lastMutationKey) {
-            lastMutationKey = mutationKey
-            queries.registerMutations(mutations)
+        val mutations = result?.mutationStatements ?: emptyList()
+        if (mutations !== syncedMutations) {
+            syncedMutations = mutations
+            queries.registerMutations(mutations.map { m -> MutationNode(m.statementId, m.toolAst?.let { Js.toStr(Evaluator.evaluate(it, context)) } ?: "") })
         }
     }
 
@@ -199,7 +194,14 @@ class OpenUIRuntime(
     private fun compute() {
         initializeStore()
         val result = result
-        if (result != null && !streaming) syncQueries(result)
+        if (streaming) {
+            // Queries keep running as they were until the program is complete.
+            syncedQueries = null
+            syncedStore = null
+            syncedMutations = null
+        } else {
+            syncQueries(result)
+        }
         val runtimeErrors = ArrayList<OpenUIError>()
         val root = if (result == null) null else try {
             Evaluator.evaluateRoot(result, context, catalog, runtimeErrors)
@@ -341,7 +343,7 @@ class OpenUIRuntime(
                     is ActionStep.SetState -> store.set(step.target, Evaluator.evaluate(step.valueAst, context))
                     is ActionStep.Reset -> {
                         val declarations = result?.stateDeclarations ?: emptyMap()
-                        for (target in step.targets) store.set(target, declarations[target], pristine = true)
+                        for (target in step.targets) store.set(target, declarations[target].takeUnless { Js.isNullish(it) }, pristine = true)
                     }
                 }
             }

@@ -1,4 +1,5 @@
 import { type McpCheck, type McpCheckReport, type RegistryHeader, type RegistryServer, registryPublisher, registryTitle } from "~/shared/mcp-registry"
+import { githubFullName } from "~/shared/projects"
 
 const REGISTRY = "https://registry.modelcontextprotocol.io/v0/servers"
 const PAGES = 2
@@ -479,8 +480,7 @@ export async function checkServer(listed: RegistryServer, githubToken: string | 
 
 /** The source: is it maintained, licensed, used? */
 async function repoChecks(repository: string | null, githubToken: string | null, add: (id: string, label: string, status: McpCheck["status"], detail: string) => void) {
-  const match = repository && /^https:\/\/github\.com\/((?!\.+$)[\w.-]+)\/((?!\.+$)[\w.-]+?)(?:\.git)?\/?$/.exec(repository)
-  const repo = match ? `${match[1]}/${match[2]}` : null
+  const repo = repository ? githubFullName(repository) : null
   if (repo) {
     const response = await fetch(`https://api.github.com/repos/${repo}`, {
       headers: { accept: "application/vnd.github+json", "user-agent": "Dex (MCP checks)", ...(githubToken ? { authorization: `Bearer ${githubToken}` } : {}) },

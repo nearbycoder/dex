@@ -14,6 +14,7 @@ import { chatOfVm, connectedProviders, type DexState, type VmSize, VM_SIZES, vmN
 import { USAGE_RANGES, type UsageRange } from "~/shared/usage"
 import { MAX_VOICE_NAME_CHARS, MAX_VOICE_TRANSCRIPT_CHARS, PRESET_VOICE_LIST, PRESET_VOICES, REVERB_LANGUAGES, type ReverbLanguage, type Voice } from "~/shared/voice"
 import { VM_PEEK_VIEWS } from "./vm-peek"
+import { resolveWorkspacePath, WORKSPACE_ROOT } from "./workspace"
 import type { DexAgent } from "./dex-agent"
 
 /**
@@ -43,6 +44,7 @@ export type OperationHost = Pick<
   | "modelCatalog"
   | "refreshModelList"
   | "sendMessage"
+  | "postMessage"
   | "abort"
   | "continueSession"
   | "search"
@@ -330,6 +332,16 @@ const vmTitle = (state: DexState, key: string) => {
   return n === 1 ? chatTitle(state, key) : `${chatTitle(state, chatOfVm(key))} (VM ${n})`
 }
 const quote = (text: string, max = 60) => `“${text.length > max ? `${text.slice(0, max)}…` : text}”`
+
+/** /workspace/MEMORY.md and sidekicks' memories (`characterMemoryPath`), however the path is spelled. */
+const isMemoryPath = (path: string) => {
+  try {
+    const resolved = resolveWorkspacePath(path)
+    return resolved === `${WORKSPACE_ROOT}/MEMORY.md` || /^\/workspace\/sidekicks\/[^/]+\/MEMORY\.md$/.test(resolved)
+  } catch {
+    return false
+  }
+}
 
 const sessionSummary = (state: DexState) => (session: DexState["sessions"][number]) => ({
   id: session.id,
@@ -933,7 +945,8 @@ export const OPERATIONS: ReadonlyArray<Operation> = [
     description:
       "Start a new chat, optionally with an agent, a project (its VM boots with the repos cloned), a model, and MCP servers. " +
       "Give `message` to send its first message right away; the chat then works on it independently.",
-    risk: "write",
+    // Like app_update_session: attaching MCP servers or a VPN needs the user's go-ahead.
+    risk: (args) => (args.mcp_servers?.length || args.vpn_id ? "admin" : "write"),
     parameters: Type.Object({
       title: Type.Optional(Type.String({ maxLength: 120 })),
       message: Type.Optional(Type.String({ maxLength: 50_000, description: "First message; the chat starts working on it." })),
@@ -965,7 +978,7 @@ export const OPERATIONS: ReadonlyArray<Operation> = [
         vpnId: args.vpn_id ?? null
       })
       if (parent) host.noteSessionParent(session.id, parent)
-      if (args.message?.trim()) await host.sendMessage(session.id, args.message)
+      if (args.message?.trim()) await host.postMessage(session.id, args.message)
       return { id: session.id, title: args.message?.trim() && !args.title ? args.message.slice(0, 60) : session.title, url: `/chat/${session.id}` }
     }
   }),
@@ -985,8 +998,10 @@ export const OPERATIONS: ReadonlyArray<Operation> = [
     run: async (host, args, caller) => {
       if (caller.kind === "chat" && caller.sessionId === args.session_id) throw new Error("A chat can't message itself; just keep working.")
       if (!host.appState().sessions.some((session) => session.id === args.session_id)) throw new Error(`No chat ${args.session_id}.`)
-      const willRelayReply = caller.kind === "chat" && args.wait_for_reply === true && host.registerReplyRelay(caller.sessionId, args.session_id)
-      await host.sendMessage(args.session_id, args.text)
+      // The relay waits for this message's own answer, not whatever run in that chat ends next.
+      const operationId = crypto.randomUUID()
+      const willRelayReply = caller.kind === "chat" && args.wait_for_reply === true && host.registerReplyRelay(caller.sessionId, args.session_id, operationId)
+      await host.postMessage(args.session_id, args.text, undefined, { operationId })
       return { sent: true, willRelayReply }
     }
   }),
@@ -1234,7 +1249,7 @@ export const OPERATIONS: ReadonlyArray<Operation> = [
       if (args.project_id && !host.appState().projects.some((project) => project.id === args.project_id)) throw new Error(`No project ${args.project_id}.`)
       const space = await host.saveSpace({ name: args.name, goal: args.goal, projectId: args.project_id ?? null })
       if (parent) host.noteSessionParent(space.sessionId, parent)
-      if (args.message?.trim()) await host.sendMessage(space.sessionId, args.message)
+      if (args.message?.trim()) await host.postMessage(space.sessionId, args.message)
       return { ...spaceSummary(host.appState())(space), url: `/chat/${space.sessionId}` }
     }
   }),
@@ -1658,7 +1673,8 @@ export const OPERATIONS: ReadonlyArray<Operation> = [
   define({
     name: "app_write_file",
     description: "Write a file in the agent's /workspace (memory lives in /workspace/MEMORY.md).",
-    risk: "write",
+    // Memory (shared or a sidekick's) changes what future chats see.
+    risk: (args) => (isMemoryPath(args.path) ? "admin" : "write"),
     inChats: false,
     parameters: Type.Object({ path: Type.String({ minLength: 1, maxLength: 500 }), content: Type.String({ maxLength: 1_000_000 }) }),
     covers: ["writeFile"],

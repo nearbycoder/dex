@@ -77,6 +77,17 @@ object Builtins {
 
     private fun sum(values: List<*>) = values.fold(0.0) { total, item -> total + Js.toNumber(item) }
 
+    /** JavaScript's `Math.round`: a half rounds toward +∞ (0.49999999999999994 is 0, where `floor(x + 0.5)` gives 1). */
+    private fun mathRound(x: Double): Double {
+        if (x.isNaN() || x.isInfinite()) return x
+        val down = floor(x)
+        val rounded = if (x - down >= 0.5) down + 1 else down
+        return if (rounded == 0.0 && x < 0) -0.0 else rounded
+    }
+
+    /** A numeric function of a number, or of each element of a list (nested lists too). */
+    private fun elementwise(value: Any?, fn: (Double) -> Double): Any = if (value is List<*>) value.map { elementwise(it, fn) } else fn(Js.toNumber(value))
+
     private val collator: Collator = Collator.getInstance(Locale.ENGLISH)
 
     private fun isNumeric(value: Any?) = value is Double || (value is String && value != "" && !Js.numberOf(value).isNaN())
@@ -131,14 +142,13 @@ object Builtins {
                 }
             }
             "Round" -> {
-                val number = Js.toNumber(arg("number"))
                 val decimals = arg("decimals").let { if (Js.isNullish(it)) 0.0 else Js.toNumber(it) }
                 val factor = 10.0.pow(decimals)
-                floor(number * factor + 0.5) / factor
+                elementwise(arg("number")) { mathRound(it * factor) / factor }
             }
-            "Abs" -> kotlin.math.abs(Js.toNumber(arg("number")))
-            "Floor" -> floor(Js.toNumber(arg("number")))
-            "Ceil" -> ceil(Js.toNumber(arg("number")))
+            "Abs" -> elementwise(arg("number")) { kotlin.math.abs(it) }
+            "Floor" -> elementwise(arg("number")) { floor(it) }
+            "Ceil" -> elementwise(arg("number")) { ceil(it) }
             else -> null
         }
     }

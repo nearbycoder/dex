@@ -7,10 +7,21 @@ import kotlinx.serialization.json.JsonPrimitive
 
 /** OpenUI Lang's expression tree (ASTNode in lang-core's parser/ast.ts); `k` names match its discriminants. */
 sealed interface Ast {
-    /** A component, built-in, function, action step, Query, or Mutation call. `mappedProps` are its args by name. */
-    class Comp(val name: String, val args: List<Ast>, var mappedProps: Map<String, Ast>? = null, val fn: Boolean = false) : Ast {
-        fun copy(args: List<Ast> = this.args, mappedProps: Map<String, Ast>? = this.mappedProps) = Comp(name, args, mappedProps, fn)
-        override fun equals(other: Any?) = other is Comp && other.name == name && other.args == args && other.mappedProps == mappedProps && other.fn == fn
+    /**
+     * A component, built-in, function, action step, Query, or Mutation call. `mappedProps` are its args by name.
+     * A component call has a `componentId`: its statement's name, or `name.n` for the nth call inside statement `name`.
+     */
+    class Comp(
+        val name: String,
+        val args: List<Ast>,
+        var mappedProps: Map<String, Ast>? = null,
+        val fn: Boolean = false,
+        var componentId: String? = null,
+    ) : Ast {
+        /** A copy with other args (`{ ...node, args, mappedProps }`): it keeps the componentId. */
+        fun copy(args: List<Ast> = this.args, mappedProps: Map<String, Ast>? = this.mappedProps) = Comp(name, args, mappedProps, fn, componentId)
+        override fun equals(other: Any?) = other is Comp && other.name == name && other.args == args && other.mappedProps == mappedProps &&
+            other.fn == fn && other.componentId == componentId
         override fun hashCode() = name.hashCode() * 31 + args.hashCode()
         override fun toString() = "Comp($name, $args)"
     }
@@ -46,6 +57,7 @@ sealed interface Ast {
                 put("args", JsonArray(args.map { it.toJson() }))
                 mappedProps?.let { props -> put("mappedProps", JsonObject(props.mapValues { it.value.toJson() })) }
                 if (fn) put("fn", JsonPrimitive(true))
+                componentId?.let { put("componentId", s(it)) }
             })
             is Str -> o(k("Str"), "v" to s(v))
             is Num -> o(k("Num"), "v" to Js.toJson(v))
@@ -135,8 +147,11 @@ class ElementNode(
     /** False when every prop is a plain value, so evaluation can skip it. */
     val hasDynamicProps: Boolean? = null,
     var statementId: String? = null,
+    /** The call that made it ([Ast.Comp.componentId]), so it can be named even without a statementId. */
+    val componentId: String? = null,
 ) {
-    fun copy(props: Map<String, Any?> = this.props) = ElementNode(typeName, props, partial, hasDynamicProps, statementId)
+    fun copy(props: Map<String, Any?> = this.props, statementId: String? = this.statementId) =
+        ElementNode(typeName, props, partial, hasDynamicProps, statementId, componentId)
 
     fun toJson(): JsonElement = JsonObject(buildMap {
         put("type", JsonPrimitive("element"))
@@ -145,10 +160,11 @@ class ElementNode(
         put("props", Js.toJson(props))
         put("partial", JsonPrimitive(partial))
         hasDynamicProps?.let { put("hasDynamicProps", JsonPrimitive(it)) }
+        componentId?.let { put("componentId", JsonPrimitive(it)) }
     })
 
     override fun equals(other: Any?) = other is ElementNode && other.typeName == typeName && other.props == props &&
-        other.partial == partial && other.statementId == statementId
+        other.partial == partial && other.statementId == statementId && other.componentId == componentId
 
     override fun hashCode() = typeName.hashCode() * 31 + props.hashCode()
     override fun toString() = "ElementNode($typeName, $props)"

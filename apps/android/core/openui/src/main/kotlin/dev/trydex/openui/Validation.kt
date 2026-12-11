@@ -34,7 +34,10 @@ internal class MaterializeCtx(
     val partial: Boolean,
     var currentStatementId: String?,
     val unreached: MutableSet<String>?,
-)
+) {
+    /** Per-pass cache of resolved refs, keyed by `mode:name` (a value may be null, so check the key). */
+    val memo = HashMap<String, Any?>()
+}
 
 /** An invalid value, after its problem was reported (lang-core's INVALID symbol). */
 internal object Invalid
@@ -98,6 +101,7 @@ internal object Validation {
         data class ExcessArgs(val declared: Int, val got: Int) : Issue
         data object UnknownFunction : Issue
         data class NoRoot(val reason: String) : Issue
+        data class QueryCycle(val cycle: List<String>) : Issue
     }
 
     private fun code(issue: Issue) = when (issue) {
@@ -109,6 +113,7 @@ internal object Validation {
         is Issue.ExcessArgs -> "excess-args"
         Issue.UnknownFunction -> "unknown-function"
         is Issue.NoRoot -> "no-root"
+        is Issue.QueryCycle -> "query-cycle"
     }
 
     private fun message(component: String, path: String, issue: Issue): String = when (issue) {
@@ -125,6 +130,7 @@ internal object Validation {
             "fallback" -> "No root statement. Rendering the first statement that calls the root component $component"
             else -> if (component.isNotEmpty()) "No root statement, and no statement calls the root component $component" else "No root statement"
         }
+        is Issue.QueryCycle -> "Queries ${issue.cycle.joinToString(", ")} read each other's results, so none of them can run first. They do not run"
     }
 
     fun push(ctx: MaterializeCtx, component: String, path: String, issue: Issue) {

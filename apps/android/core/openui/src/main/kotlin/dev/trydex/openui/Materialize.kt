@@ -1,8 +1,5 @@
 package dev.trydex.openui
 
-import java.util.Collections
-import java.util.IdentityHashMap
-
 /**
  * Schema-aware lowering (parser/materialize.ts): resolves references, maps positional args to named props, validates
  * them, applies defaults, turns literals into plain values, and keeps runtime expressions as [Ast] for the evaluator.
@@ -14,7 +11,7 @@ internal object Materialize {
         null, Undefined -> false
         is Ast -> true
         is List<*> -> value.any { containsDynamic(it) }
-        is ElementNode -> value.props.values.any { containsDynamic(it) }
+        is ElementNode -> value.hasDynamicProps ?: value.props.values.any { containsDynamic(it) }
         // A `{steps: [...]}` literal is evaluated too, so data can't pose as custom action steps.
         is Map<*, *> -> value["steps"] is List<*> || value.values.any { containsDynamic(it) }
         else -> false
@@ -25,6 +22,34 @@ internal object Materialize {
     private const val MAX_REF_EXPANSIONS = 5_000
     private val expansionBudget = ThreadLocal<Int>()
 
+    /**
+     * Tags an element with the statement it came from. One already tagged with another statement is a shared memoized
+     * element reached through an alias (`b = a`): it's copied (withStatementId).
+     */
+    fun withStatementId(el: ElementNode, id: String): ElementNode {
+        if (el.statementId == null || el.statementId == id) {
+            el.statementId = id
+            return el
+        }
+        return el.copy(statementId = id)
+    }
+
+    /** Runs [fn] with the ctx's current statement set to [id], so the issues it reports name that statement. */
+    inline fun <R> withStatement(ctx: MaterializeCtx, id: String?, fn: () -> R): R {
+        val previous = ctx.currentStatementId
+        ctx.currentStatementId = id
+        try {
+            return fn()
+        } finally {
+            ctx.currentStatementId = previous
+        }
+    }
+
+    /**
+     * Inlines a statement, or makes a RuntimeRef to a Query or Mutation. Memoized per pass: a statement used many times
+     * materializes once and reports its errors once; a result that met an unresolved or cyclic ref depends on the path,
+     * so it isn't memoized. Validation copies on write, so a shared result is never pruned in place.
+     */
     private fun resolveRef(name: String, ctx: MaterializeCtx, mode: Mode): Any? {
         if (name in ctx.visited || !ctx.syms.containsKey(name)) {
             ctx.unresolved += name
@@ -35,19 +60,22 @@ internal object Materialize {
         if (target is Ast.Comp && Builtins.isReserved(target.name)) {
             return Ast.RuntimeRef(name, if (target.name == Builtins.MUTATION) "mutation" else "query")
         }
+        val key = (if (mode == Mode.Value) "value:" else "expr:") + name
+        if (ctx.memo.containsKey(key)) return ctx.memo[key]
         val isRoot = ctx.visited.isEmpty()
         val used = if (isRoot) 0 else (expansionBudget.get() ?: 0)
         if (used >= MAX_REF_EXPANSIONS) return if (mode == Mode.Expr) Ast.Null else null
         expansionBudget.set(used + 1)
         ctx.visited += name
-        val previous = ctx.currentStatementId
-        ctx.currentStatementId = name
         try {
-            val result = if (mode == Mode.Value) value(target, ctx) else expr(target, ctx)
-            if (mode == Mode.Value && result is ElementNode) result.statementId = name
-            return result
+            return withStatement(ctx, name) {
+                val unresolvedBefore = ctx.unresolved.size
+                var result = if (mode == Mode.Value) value(target, ctx) else expr(target, ctx)
+                if (mode == Mode.Value && result is ElementNode) result = withStatementId(result, name)
+                if (ctx.unresolved.size == unresolvedBefore) ctx.memo[key] = result
+                result
+            }
         } finally {
-            ctx.currentStatementId = previous
             ctx.visited -= name
             if (isRoot) expansionBudget.remove()
         }
@@ -102,23 +130,6 @@ internal object Materialize {
         if (mapped != null) return node.copy(args = args, mappedProps = mapped)
         // An invalid action step is an empty plan.
         return if (def.kind == "action") Ast.Comp("Action", listOf(Ast.Arr(emptyList()))) else Ast.Null
-    }
-
-    /** Names the args of calls inside Query/Mutation args in place; an invalid library call keeps raw names. */
-    fun nameRawCallArgs(args: List<Ast>, ctx: MaterializeCtx, statementId: String) {
-        val previous = ctx.currentStatementId
-        ctx.currentStatementId = statementId
-        val seen: MutableSet<Ast> = Collections.newSetFromMap(IdentityHashMap())
-        for (arg in args) {
-            Ast.walk(arg) { node ->
-                if (node !is Ast.Comp || !seen.add(node)) return@walk
-                val def = calls(ctx)[node.name] ?: return@walk
-                if (def.lazy) return@walk
-                val checked = if (def.builtin) null else mapCallArgs(node.name, node.args, def, ctx)
-                node.mappedProps = checked ?: nameArgs(node.args, def.params)
-            }
-        }
-        ctx.currentStatementId = previous
     }
 
     private fun lazyBuiltin(node: Ast.Comp, ctx: MaterializeCtx, scoped: Set<String>): Ast? {
@@ -243,6 +254,6 @@ internal object Materialize {
             }
         }
         if (drop) return null
-        return ElementNode(name, props, ctx.partial, props.values.any { containsDynamic(it) })
+        return ElementNode(name, props, ctx.partial, props.values.any { containsDynamic(it) }, componentId = node.componentId)
     }
 }

@@ -63,19 +63,29 @@ export const mcpToolNeedsApproval = (approval: McpApproval | undefined, tool: Pi
 export const shouldDeferMcpTools = (deferTools: boolean | undefined, toolCount: number): boolean =>
   deferTools !== undefined ? deferTools : toolCount > AUTO_DEFER_TOOL_THRESHOLD
 
-/** Human-readable summary of a pending MCP tool call for confirmation cards and audit logs. */
+const MAX_SHOWN_VALUE = 200
+const MAX_SHOWN_ARGS = 25
+const MAX_SUMMARY = 2_000
+
+const cut = (text: string, max: number) => (text.length > max ? `${text.slice(0, max)}… (+${text.length - max} more characters)` : text)
+
+/**
+ * What a confirmation card shows for an MCP tool call (and the audit log keeps). The user approves the call on this
+ * alone, and the model chose the arguments, so: every argument is listed, shortest first (a long body can't push a
+ * `bcc` out of view); runs of whitespace are collapsed (padding can't hide the rest of a value); anything cut says so.
+ */
 export const summarizeMcpCall = (serverName: string, toolName: string, args: Record<string, unknown>): string => {
-  const keys = Object.keys(args)
-  if (keys.length === 0) return `Run ${serverName} tool "${toolName}"`
-  const preview = keys
-    .slice(0, 4)
-    .map((key) => {
-      const value = args[key]
-      const text = typeof value === "string" ? value : JSON.stringify(value)
-      return `${key}=${(text ?? "").slice(0, 60)}`
+  const head = `Run ${serverName} tool "${toolName}"`
+  const shown = Object.entries(args)
+    .map(([key, value]) => {
+      const text = typeof value === "string" ? JSON.stringify(value.replace(/\s+/g, " ")) : (JSON.stringify(value) ?? String(value))
+      return `${key.replace(/\s+/g, " ")}=${text.replace(/\s+/g, " ")}`
     })
-    .join(", ")
-  return `Run ${serverName} tool "${toolName}" (${preview}${keys.length > 4 ? ", …" : ""})`.slice(0, 280)
+    .sort((a, b) => a.length - b.length)
+  if (!shown.length) return head
+  const listed = shown.slice(0, MAX_SHOWN_ARGS).map((part) => cut(part, MAX_SHOWN_VALUE))
+  const more = shown.length > MAX_SHOWN_ARGS ? `, +${shown.length - MAX_SHOWN_ARGS} more arguments` : ""
+  return cut(`${head} (${listed.join(", ")}${more})`, MAX_SUMMARY)
 }
 
 /** An MCP result as a Pi tool result: text and images pass through; everything else becomes text. */
@@ -236,4 +246,34 @@ export const mcpExtension = (server: McpExtensionInput): Extension => {
       })
     ]
   })
+}
+
+/**
+ * Whether an MCP request failed before the server got it, so sending it again can't run a tool twice: no connection
+ * (`NOT_CONNECTED`, or none registered), nothing listening behind the VM's proxy (502, 503), a sandbox or session
+ * that's gone (404: a restarted server forgets its sessions), or a refused connection. A timeout, a dropped stream, or
+ * any other error may have come after the tool ran, so those aren't retried.
+ */
+export function neverReachedServer(error: unknown): boolean {
+  if (!error || typeof error !== "object") return false
+  const record = error as { name?: unknown; code?: unknown; status?: unknown; data?: { status?: unknown } | null; message?: unknown; cause?: unknown }
+  if (record.name === "MCPConnectionNotFoundError" || record.code === "NOT_CONNECTED") return true
+  const status = typeof record.data?.status === "number" ? record.data.status : typeof record.status === "number" ? record.status : undefined
+  if (status === 404 || status === 502 || status === 503) return true
+  const cause = record.cause && typeof record.cause === "object" ? (record.cause as { code?: unknown; message?: unknown }) : null
+  if (cause?.code === "ECONNREFUSED") return true
+  return /ECONNREFUSED|\(HTTP (?:404|502|503)\)/.test(`${String(record.message ?? "")} ${String(cause?.message ?? "")}`)
+}
+
+/**
+ * Runs an MCP call, and when it fails before reaching the server (see neverReachedServer), lets `restart` bring the
+ * server back and runs it once more. `restart` returns false when it can't (the call then fails with its own error).
+ */
+export async function retryUnreached<T>(call: () => Promise<T>, restart: () => Promise<boolean>): Promise<T> {
+  try {
+    return await call()
+  } catch (error) {
+    if (!neverReachedServer(error) || !(await restart())) throw error
+    return call()
+  }
 }

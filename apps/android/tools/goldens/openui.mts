@@ -58,6 +58,38 @@ const cases: Record<string, string> = {
   halfStatement: `root = Card([header, tbl])\nheader = CardHeader("Report")\ntbl = Table([Col("A", [1, 2`,
   duplicate: `root = Card([t])\nt = TextContent("first")\nt = TextContent("second")`,
   member: `$o = {a: {b: [10, 20]}}\nroot = Card([TextContent("v" + $o.a.b[1] + $o.a.b.length + $o["a"].b[0])])`,
+  // Fences (stripFences): the program in fenced blocks, else outside them.
+  fenceProseStatements: "Here is the card:\nroot = Card([t])\nt = TextContent(\"outside\")\n```js\nconst x = 1\n```\nThat is all.",
+  fenceProseWins: "x = 5 is my guess.\n  ```openui\nroot = Card([TextContent(\"fenced\")])\n  ```",
+  fenceSeveral: "First part:\n```openui\nroot = Card([a, b])\n```\nThen the rest:\n```openui\na = TextContent(\"A\")\nb = TextContent(\"B\")\n```\nDone.",
+  fenceScript: "```openui-js\nfunction helper() { return \"root = Card([])\" }\n```\n```openui\nroot = Card([TextContent(\"kept\")])\n```\n```OpenUI-JS\nignored = 1\n```",
+  fenceOpenerCode: "```root = Card([t])\nt = TextContent(\"x\")\n```",
+  fenceOpenerTag: "```openui root = Card([openui])\n```\n```openui = TextContent(\"named openui\")\n```\n```openui == nope\n```",
+  fenceInlinePair: "```root = Card([])``` is inline code\nUse ```x``` too.\n```openui\nroot = Card([TextContent(\"real\")])\n```",
+  fenceUnclosed: "Sure:\n```openui\nroot = Card([t])\nt = TextContent(\"still streaming\")",
+  fenceBackticksInString: "The screen is 5\" wide.\n```openui\nroot = Card([t, c])\nt = TextContent(\"Use ``` to fence code\")\nc = CodeBlock(\"md\", \"```js\nx = 1\n```\")\n```\nAfter.",
+  fenceBackticksOutside: "root = Card([c])\nc = CodeBlock(\"md\", \"a\n```\nb\")\n```js\nlet y = 2\n```",
+  fenceOpenQuote: "width = 5\" is the size\n```openui\nroot = Card([TextContent(\"x\")])\n```",
+  fenceCrlf: "Here:\r\n```openui\r\nroot = Card([t])\r\nt = TextContent(\"crlf\")\r\n```\r\n",
+  // componentId: a statement's own call is named after it, an inline call `name.n`.
+  componentIdNested: `root = Card([CardHeader("a"), TextContent("b"), Buttons([Button("x", @ToAssistant("go")), Button("y")])])`,
+  componentIdRef: `root = Card([h, Buttons([Button("z")])])\nh = CardHeader("t")`,
+  componentIdTernary: `$on = true\nroot = Card([$on ? TextContent("on") : TextContent("off"), TextContent("after")])`,
+  componentIdEach: `$rows = [{name: "a"}, {name: "b"}]\nroot = Card([ListBlock(@Each($rows, "r", ListItem(r.name, "sub")))])`,
+  componentIdState: `$panel = TextContent("from state")\n$parts = [CardHeader("h"), 1]\n$open = true\nroot = Card([$open ? TextContent("open") : TextContent("closed"), Buttons([Button("Toggle", @Set($open, !$open))])])`,
+  // Shared statements materialize once: aliases get their own statementId, errors are reported once.
+  aliases: `a = CardHeader("shared")\nb = a\nroot = Card([a, b, c])\nc = b`,
+  rootAlias: `root = main\nmain = Card([TextContent("via alias")])`,
+  sharedRefs: `bad = TextContent(42)\nroot = Card([bad, bad, wrap, TextContent("ok")])\nwrap = Buttons([Button(5), Button(5)])`,
+  stateDefaults: `$base = 10\n$double = $base * 2\n$label = "n=" + @Round($double / 3, 1)\n$count = @Count([1, 2, 3])\n$fromFn = @Ago(5)\n$fromQuery = sessions.rows\n$obj = {total: $base + 1, list: [$base, @Abs(-2)], neg: -$base}\n$early = $late + 1\n$late = 5\n$missing = $base.nope\nsessions = Query("app_list_sessions", {}, {rows: []})\nroot = Card([TextContent($label)])`,
+  // Queries: args materialized, deps through aliases, waitFor on other queries, cycles.
+  queryWaitFor: `sessions = Query("app_list_sessions", {limit: 5}, {rows: []})\ndetail = Query("app_get_session", {id: sessions.rows[0].id}, null)\ncfg = Query("app_get_settings", {})\ndyn = Query(cfg.tool, {q: detail.title}, {rows: []})\nroot = Card([TextContent("x")])`,
+  queryAliasDeps: `$q = "x"\nfilter = {q: $q, limit: $limit}\ntool = "app_list_sessions"\nsessions = Query(tool, filter, {rows: []}, refresh)\nrefresh = 60\nroot = Card([Table([Col("Title", sessions.rows.title)])])`,
+  queryCycle: `a = Query("app_list_sessions", {x: b.rows}, {rows: []})\nb = Query("app_list_sessions", {y: a.rows}, {rows: []})\nc = Query("app_list_sessions", {z: c.rows})\nd = Query("app_list_sessions", {w: a.rows})\nroot = Card([TextContent("x")])`,
+  queryInvalidCall: `sessions = Query("app_list_sessions", {since: @DateTime(), label: @Bytes(1024)}, {rows: []})\nstop = Mutation("app_stop_vm", {key: @Nope(1), at: @DateTime(null), ok: @Ago(5)})\nroot = Card([TextContent("x")])`,
+  roundList: `xs = [1.25, [2.555, "3.5"], null]\nroot = Card([TextContent("" + @Round(xs, 1) + "|" + @Abs([-1, -2]) + "|" + @Floor([1.5, -1.5]) + "|" + @Ceil([1.2]) + "|" + @Round(0.49999999999999994) + "|" + @Round(-2.5)), Table([Col("n", @Round([1.234, 5.678], 1))])])`,
+  reactiveRootExpression: `$name = "Ada"\n$show = true\nroot = $show ? Card([Form("f", Buttons([Button("Go")]), [FormControl("Name", Input("name", "Your name", "text", null, $name))])]) : Card([TextContent("hidden")])`,
+  commentsInStrings: `root = Card([t, u]) # trailing\nt = TextContent("a // b # c") // tail\nu = TextContent('x # y // z', "small") # end`,
   junk: `this is not openui at all`,
   empty: ``
 }
@@ -85,6 +117,11 @@ const streams = Object.fromEntries(
     newlines.forEach((index, i) => {
       if (i % every === 0) cuts.add(index)
     })
+    // Fences arriving a backtick at a time.
+    for (const match of program.matchAll(/```/g)) {
+      cuts.add(match.index! + 1)
+      cuts.add(match.index! + 2)
+    }
     const steps = [...cuts].sort((a, b) => a - b).filter((cut) => cut > 0 && cut < program.length).map((cut) => ({
       length: cut,
       result: plain(stream.set(program.slice(0, cut)))
