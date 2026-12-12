@@ -1,10 +1,11 @@
 import { createFileRoute, redirect } from "@tanstack/react-router"
 import { Landing } from "~/client/components/landing"
+import landingCss from "~/client/components/landing.css?url"
 import { getSiteOrigin, getViewer } from "~/server/viewer"
 
-const TITLE = "Dex: your personal AI agent, with a computer of its own"
+const TITLE = "Dex — Your AI agent, with its own computer"
 const DESCRIPTION =
-  "An open-source AI agent on Cloudflare: generative UI, ClinePass, OpenCode Go, and ChatGPT models, a cloud VM per chat you can watch, skills, MCP servers, GitHub, and native iOS and Android apps."
+  "An open-source personal AI agent for your Cloudflare account. Choose your model, watch Dex work on a cloud desktop and pick up the same chat on web, iOS or Android."
 
 /** Signed in: straight to your chats. Otherwise, what Dex is. */
 export const Route = createFileRoute("/")({
@@ -15,7 +16,13 @@ export const Route = createFileRoute("/")({
   // Link previews need absolute URLs, and this deployment's origin is the one being shared.
   loader: () => getSiteOrigin(),
   head: ({ loaderData: origin = "" }) => ({
+    links: [
+      { rel: "stylesheet", href: landingCss },
+      { rel: "preload", href: "/landing/Geist-Variable.woff2", as: "font", type: "font/woff2", crossOrigin: "anonymous" }
+    ],
     meta: [
+      { name: "theme-color", content: "#faf9f3" },
+      { name: "color-scheme", content: "light" },
       { title: TITLE },
       { name: "description", content: DESCRIPTION },
       { property: "og:title", content: TITLE },
@@ -24,14 +31,14 @@ export const Route = createFileRoute("/")({
       { property: "og:site_name", content: "Dex" },
       { property: "og:url", content: `${origin}/` },
       // Made from assets/og.html.
-      { property: "og:image", content: `${origin}/landing/og.png` },
+      { property: "og:image", content: `${origin}/landing/og.png?v=launch` },
       { property: "og:image:width", content: "1200" },
       { property: "og:image:height", content: "630" },
-      { property: "og:image:alt", content: "Dex: your personal AI agent, with a computer of its own. A chat with a revenue chart and a phone showing a signups chart." },
+      { property: "og:image:alt", content: "Dex, an open-source AI agent, illustrated by a smiling pixel-art computer." },
       { name: "twitter:card", content: "summary_large_image" },
       { name: "twitter:title", content: TITLE },
       { name: "twitter:description", content: DESCRIPTION },
-      { name: "twitter:image", content: `${origin}/landing/og.png` }
+      { name: "twitter:image", content: `${origin}/landing/og.png?v=launch` }
     ]
   }),
   component: Landing

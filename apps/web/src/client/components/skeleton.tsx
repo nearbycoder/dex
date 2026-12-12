@@ -1114,6 +1114,35 @@ function UsagePageSkeleton() {
   )
 }
 
+/** The public homepage has its own full-width navigation, hero and model row. */
+export function LandingSkeleton() {
+  return (
+    <div className="min-h-full bg-[#faf9f3] text-zinc-950 [&_.dex-bone]:opacity-10">
+      <div className="mx-auto max-w-[1192px] px-[5%] xl:px-0">
+        <div className="flex h-[69px] items-center justify-between border-b border-black/10 md:h-[82px]">
+          <Bone className="h-8 w-24" /><Bone className="h-10 w-28" />
+        </div>
+        <div className="grid items-center gap-10 py-14 md:grid-cols-2 md:gap-0 md:py-[5.5vw]">
+          <div className="flex flex-col items-center md:items-start">
+            <LineBone size="xs" width="12rem" />
+            <div className="my-6 flex w-full flex-col items-center gap-[.2em] text-[min(12.55vw,4.35rem)] md:items-start md:text-[min(6.34vw,5.65rem)]">
+              <Bone className="h-[.85em] w-[5.4em]" />
+              <Bone className="h-[.85em] w-[4.8em]" />
+              <Bone className="h-[.85em] w-[4.4em]" />
+            </div>
+            <div className="w-full max-w-[30rem]"><Lines count={3} className="space-y-3 py-2" /></div>
+            <div className="mt-8 flex w-full max-w-[24rem] gap-4"><Bone className="h-13 flex-1" /><Bone className="h-13 flex-1" /></div>
+          </div>
+          <Bone className="mx-auto aspect-3/2 w-full max-w-[430px] rounded-3xl md:max-w-none" />
+        </div>
+        <div className="flex justify-between gap-4 border-y border-black/10 py-9">
+          {Array.from({ length: 6 }, (_, index) => <Bone key={index} className="h-7 w-30" />)}
+        </div>
+      </div>
+    </div>
+  )
+}
+
 // ── By route ────────────────────────────────────────────────────────────────
 
 /** Pages that draw their own header instead of the app's (the app shell shows its header for the rest). */
@@ -1123,7 +1152,8 @@ export const ownsHeader = (pathname: string) =>
 /** The skeleton for whichever page `pathname` is, so a slow load shows that page's shape. */
 export function RouteSkeleton({ pathname }: { pathname: string }) {
   if (/^\/chat\/[^/]+/.test(pathname)) return <ChatPageSkeleton />
-  if (pathname === "/chat" || pathname === "/") return <NewChatSkeleton />
+  if (pathname === "/") return <LandingSkeleton />
+  if (pathname === "/chat") return <NewChatSkeleton />
   if (pathname.startsWith("/machine/")) return <MachineSkeleton />
   if (pathname.startsWith("/control/")) return <ControlPanelSkeleton />
   if (pathname === "/machine") return <MachinesPageSkeleton />
@@ -1159,6 +1189,7 @@ export function CurrentRouteSkeleton() {
 /** The signed-in app before it can render: sidebar, the app header where the page has none, and the page's shape. */
 export function ShellSkeleton() {
   const pathname = useRouterState({ select: (state) => state.location.pathname })
+  if (pathname === "/") return <Status><LandingSkeleton /></Status>
   return (
     <div className="dex-app flex h-[var(--app-height,100dvh)] overflow-hidden pt-[env(safe-area-inset-top)] pr-[env(safe-area-inset-right)] pl-[env(safe-area-inset-left)]">
       <aside className="hidden w-64 shrink-0 flex-col border-r border-zinc-900 bg-zinc-950 md:flex lg:w-72">

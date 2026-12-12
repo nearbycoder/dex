@@ -1,11 +1,11 @@
 <p align="center">
-  <img src="docs/media/title.png" alt="Dex: your personal AI agent, running on Cloudflare" width="100%">
+  <img src="docs/media/title.png" alt="Dex — Your AI agent, with its own computer" width="100%">
 </p>
 
 <p align="center">
-  <a href="docs/media/dex-promo.mp4"><img src="docs/media/dex-preview.gif" alt="Dex answering a request with a live chart card" width="100%"></a>
+  <a href="docs/media/dex-promo.mp4"><img src="docs/media/dex-preview.gif" alt="Dex charts signups, previews a site and coordinates parallel tasks in a Space" width="100%"></a>
   <br>
-  <sub><b><a href="https://trydex.dev">trydex.dev</a></b> · <b><a href="docs/media/dex-promo.mp4">▶ Watch the 2-minute tour</a></b> · generative UI, ClinePass, OpenCode Go, and ChatGPT, a cloud VM per chat you can watch while you chat, GitHub repos, skills, MCP, usage, and the phone app</sub>
+  <sub><b><a href="https://trydex.dev">trydex.dev</a></b> · <b><a href="docs/media/dex-promo.mp4">▶ Watch the 3-minute tour</a></b> · 17 demos with English captions, from cloud desktops and parallel chats to voice, skills, MCP and mobile apps</sub>
 </p>
 
 **Dex** is a personal agent harness. Each user gets an agent in a Cloudflare Durable Object running [Pi Durable](https://developers.cloudflare.com/agents/harnesses/pi/), thinking with models through [ClinePass](https://docs.cline.bot/getting-started/clinepass), [OpenCode Go](https://opencode.ai/docs/go/), or a ChatGPT plan ([Sign in with ChatGPT](https://developers.openai.com/siwc/token-sharing-open-source)), answering with generative UI from [OpenUI](https://www.openui.com/), and doing real work on its own cloud VM from [boat.dev](https://boat.dev). Built with TanStack Start, Effect, and the Cloudflare Agents SDK, installable on your phone, and with native apps for iPhone, iPad, and Android. See it at **[trydex.dev](https://trydex.dev)**, then [deploy your own](#deploy).
@@ -204,7 +204,7 @@ Neither is in the App Store or Play Store yet: build them from their folders wit
   - What you send shows at once, before the agent has recorded it.
   - The agent batches and dedupes the updates it sends.
 - **Always current:** after a deploy, the first page load restarts a long-running agent onto the new code.
-- **A landing page** at `/` for signed-out visitors shows what Dex does with the app's own screenshots and the tour; signed in, `/` goes straight to your chats.
+- **A landing page** at `/` for signed-out visitors shows what Dex does with screenshots and a chaptered video tour; signed in, `/` goes straight to your chats.
 - **Sign in** with GitHub (allowlisted logins), an owner password, or a local dev login. **Sign out everywhere** revokes every session on every device.
 
 ## Repository
