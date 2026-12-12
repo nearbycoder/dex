@@ -24,6 +24,21 @@ public final class HFTokenizer: Sendable {
     private let addedTrie: TrieNode
     private let merges: [Pair: Int]
     private let splitRegex: NSRegularExpression?
+    /// Bounded BPE piece cache so recurring words encode in O(1) across voice turns.
+    private final class PieceCache: @unchecked Sendable {
+        private let lock = NSLock()
+        private var entries: [String: [Int32]] = [:]
+        func get(_ key: String) -> [Int32]? { lock.withLock { entries[key] } }
+        func set(_ key: String, _ ids: [Int32]) {
+            lock.withLock {
+                if entries.count >= 2_048 { entries.removeAll(keepingCapacity: true) }
+                entries[key] = ids
+            }
+        }
+    }
+    private let bpeCache = PieceCache()
+
+    private static let byteToUnicodeStr: [String] = (0..<256).map { String(byteToUnicode[UInt8($0)]!) }
 
     private static let gpt2Pattern = #"'s|'t|'re|'ve|'m|'ll|'d| ?\p{L}+| ?\p{N}+| ?[^\s\p{L}\p{N}]+|\s+(?!\S)|\s+"#
     private static let qwen2Pattern = #"(?i:'s|'t|'re|'ve|'m|'ll|'d)|[^\r\n\p{L}\p{N}]?\p{L}+|\p{N}| ?[^\s\p{L}\p{N}]+[\r\n]*|\s*[\r\n]+|\s+(?!\S)|\s+"#
@@ -254,13 +269,21 @@ public final class HFTokenizer: Sendable {
         }
 
         for piece in pieces where !piece.isEmpty {
-            let encodedWord = piece.utf8.map { String(Self.byteToUnicode[$0]!) }
+            if let cached = bpeCache.get(piece) {
+                ids.append(contentsOf: cached)
+                continue
+            }
+            let encodedWord = piece.utf8.map { Self.byteToUnicodeStr[Int($0)] }
             let merged = applyBPE(encodedWord)
+            var pieceIds: [Int32] = []
+            pieceIds.reserveCapacity(merged.count)
             for token in merged {
                 if let id = vocab[token] {
-                    ids.append(id)
+                    pieceIds.append(id)
                 }
             }
+            bpeCache.set(piece, pieceIds)
+            ids.append(contentsOf: pieceIds)
         }
     }
 

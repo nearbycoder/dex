@@ -141,7 +141,7 @@ fun Markdown(
     media: @Composable (Media.Source, String?) -> Unit = { _, _ -> },
 ) {
     val document = remember(text, options.gfm) { parseMarkdown(text, options.gfm) }
-    val footnotes = remember(document) { Footnotes.of(document) }
+    val footnotes = remember(document, text) { if ("[^" in text) Footnotes.of(document) else Footnotes.EMPTY }
     val style = options.textStyle ?: MaterialTheme.typography.bodyLarge
     val latestOnLink = rememberUpdatedState(onLink)
     val stableOnLink = remember { { url: String -> latestOnLink.value(url) } }
@@ -173,6 +173,7 @@ private data class MarkdownContext(
 /** The footnotes a document refers to, numbered as the web numbers them; definitions nothing refers to are dropped. */
 internal class Footnotes(val numbers: Map<String, Int>, val definitions: List<FootnoteDefinition>) {
     companion object {
+        val EMPTY = Footnotes(emptyMap(), emptyList())
         private val WHITESPACE = Regex("\\s+")
 
         fun label(label: String) = label.trim().replace(WHITESPACE, " ").lowercase()

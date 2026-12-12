@@ -32,7 +32,8 @@ const item = (row: Row): QueuedItem => ({ id: row.id, text: row.text, attachment
  * A chat you stopped holds its queue until you send something or pick a message to send.
  */
 export class MessageQueue {
-  constructor(private readonly sql: SqlStorage) {
+  constructor(private readonly sql: SqlStorage, { skipInit = false } = {}) {
+    if (skipInit) return
     sql.exec(`CREATE TABLE IF NOT EXISTS dex_queue (
       id TEXT PRIMARY KEY, session_id TEXT NOT NULL, text TEXT NOT NULL, position REAL NOT NULL, created_at INTEGER NOT NULL)`)
     sql.exec(`CREATE INDEX IF NOT EXISTS dex_queue_session ON dex_queue (session_id, position)`)

@@ -82,7 +82,11 @@ object Faces {
      */
     fun isCutOut(picture: Bitmap): Boolean {
         if (!picture.hasAlpha() || picture.width < 4 || picture.height < 4) return false
-        val (right, bottom) = picture.width - 2 to picture.height - 2
-        return listOf(1 to 1, right to 1, 1 to bottom, right to bottom).all { (x, y) -> android.graphics.Color.alpha(picture.getPixel(x, y)) < 16 }
+        val right = picture.width - 2
+        val bottom = picture.height - 2
+        return android.graphics.Color.alpha(picture.getPixel(1, 1)) < 16 &&
+            android.graphics.Color.alpha(picture.getPixel(right, 1)) < 16 &&
+            android.graphics.Color.alpha(picture.getPixel(1, bottom)) < 16 &&
+            android.graphics.Color.alpha(picture.getPixel(right, bottom)) < 16
     }
 }

@@ -1,15 +1,30 @@
 import { type ActionEvent, BuiltinActionType, type McpClientLike, type OpenUIError, type ParseResult, Renderer } from "@openuidev/react-lang"
-import { ThemeProvider } from "@openuidev/react-ui/ThemeProvider"
+import { defaultDarkTheme, ThemeContext, ThemeProvider } from "@openuidev/react-ui/ThemeProvider"
 import { useNavigate } from "@tanstack/react-router"
 import { Check, ShieldAlert, Wrench, X } from "lucide-react"
-import { memo, useContext, useEffect, useMemo, useRef, useState } from "react"
+import { memo, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react"
+import { createRoot } from "react-dom/client"
 import { ChatSecretsContext } from "~/client/lib/chat-secrets"
 import { OpenUIHostContext } from "~/client/lib/openui-host"
 import { isMutationCall, type ParsedProgram } from "~/client/lib/openui-calls"
 import { library } from "~/client/openui/library"
+import { jsonEqual } from "~/shared/json-equal"
 import { uiActionMessage } from "~/shared/ui-action"
 // Loaded with this lazy chunk rather than on every page; its layer order is fixed in styles.css.
 import "@openuidev/react-ui/layered/styles/index.css"
+
+const SHARED_DARK_THEME = { theme: defaultDarkTheme, mode: "dark" as const, portalThemeClassName: "" }
+let sharedThemeMounted = false
+
+/** Mounts a single OpenUI ThemeProvider once so scrolling/mounting multiple cards never duplicates body <style> tags. */
+function ensureSharedOpenUITheme() {
+  if (sharedThemeMounted || typeof document === "undefined") return
+  sharedThemeMounted = true
+  const host = document.createElement("div")
+  host.hidden = true
+  document.body.appendChild(host)
+  createRoot(host).render(<ThemeProvider mode="dark" lightTheme={{}} darkTheme={{}}>{null}</ThemeProvider>)
+}
 
 /** Model-written UI can carry any URL; only open web pages, never `javascript:` or `data:` ones. */
 const safeHttpUrl = (value: unknown) => {
@@ -284,48 +299,61 @@ export default memo(function OpenUIBlock(props: {
 
   // Filters, tabs, and half-filled forms are saved (shortly after each change) so the card opens as you left it.
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
-  useEffect(() => () => {
-    if (saveTimer.current) clearTimeout(saveTimer.current)
-    if (noticeTimer.current) clearTimeout(noticeTimer.current)
-    confirming.current?.(false)
+  const propsRef = useRef(props)
+  propsRef.current = props
+  const hostRef = useRef(host)
+  hostRef.current = host
+  const storeSecretRef = useRef(storeSecret)
+  storeSecretRef.current = storeSecret
+
+  useEffect(() => {
+    ensureSharedOpenUITheme()
+    return () => {
+      if (saveTimer.current) clearTimeout(saveTimer.current)
+      if (noticeTimer.current) clearTimeout(noticeTimer.current)
+      confirming.current?.(false)
+    }
   }, [])
-  const onStateUpdate = (state: Record<string, unknown>) => {
-    if (props.streaming || !host) return
+  const onStateUpdate = useCallback((state: Record<string, unknown>) => {
+    const p = propsRef.current
+    const h = hostRef.current
+    if (p.streaming || !h) return
     const next = withoutPasswords(state, passwordFields())
-    if (JSON.stringify(next) === JSON.stringify(latestState.current)) return
+    if (jsonEqual(next, latestState.current)) return
     latestState.current = next
     if (saveTimer.current) clearTimeout(saveTimer.current)
-    saveTimer.current = setTimeout(() => host.saveState(props.card, latestState.current), 800)
-  }
+    saveTimer.current = setTimeout(() => h.saveState(p.card, latestState.current), 800)
+  }, [])
 
   // Password fields' values never go into the message: Dex stores them and the chat gets placeholders.
-  const submit = async (event: ActionEvent) => {
+  const submit = useCallback(async (event: ActionEvent) => {
     setError(null)
     const fields = passwordFields()
+    const secretStore = storeSecretRef.current
     try {
-      if (fields.size && !storeSecret) throw new Error("Secrets can't be kept out of the chat here, so this wasn't sent.")
+      if (fields.size && !secretStore) throw new Error("Secrets can't be kept out of the chat here, so this wasn't sent.")
       const stored = new Map<string, string>()
-      const formState = fields.size && storeSecret ? await withoutSecrets(event.formState, fields, storeSecret, stored) : event.formState
-      let context = fields.size && storeSecret ? await withoutSecrets(event.params?.context, fields, storeSecret, stored) : event.params?.context
+      const formState = fields.size && secretStore ? await withoutSecrets(event.formState, fields, secretStore, stored) : event.formState
+      let context = fields.size && secretStore ? await withoutSecrets(event.params?.context, fields, secretStore, stored) : event.params?.context
       let message = event.humanFriendlyMessage
       if (stored.size) {
         const replacements = [...stored.entries()].sort((a, b) => b[0].length - a[0].length)
         context = scrubSecretValues(context, replacements)
         message = scrubSecretValues(message, replacements) as string
       }
-      props.onSend(toModelMessage(message, formState, context))
+      propsRef.current.onSend(toModelMessage(message, formState, context))
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : String(cause))
     }
-  }
+  }, [])
 
-  const flash = (text: string) => {
+  const flash = useCallback((text: string) => {
     setNotice(text)
     if (noticeTimer.current) clearTimeout(noticeTimer.current)
     noticeTimer.current = setTimeout(() => setNotice((current) => (current === text ? null : current)), 2_000)
-  }
+  }, [])
 
-  const onAction = (event: ActionEvent) => {
+  const onAction = useCallback((event: ActionEvent) => {
     if (event.type === BuiltinActionType.ContinueConversation) void submit(event)
     else if (event.type === BuiltinActionType.OpenUrl) {
       const url = safeHttpUrl(event.params?.url)
@@ -348,12 +376,32 @@ export default memo(function OpenUIBlock(props: {
         )
       }
     }
-  }
+  }, [navigate, submit, flash])
+
+  const onError = useCallback((errors: OpenUIError[]) => {
+    const messages = errors
+      .filter((item) => (item.source === "query" || item.source === "mutation") && !item.message.endsWith(CANCELLED))
+      .map((item) => item.message.replace(/^(Query|Mutation) "([^"]+)" (returned an error|failed): /, "$2: "))
+    setToolErrors((current) => (current.join("\n") === messages.join("\n") ? current : [...new Set(messages)]))
+    const found = programProblems(errors)
+    setProblems((current) => (current.join("\n") === found.join("\n") ? current : found))
+  }, [])
+
+  const onParseResult = useCallback((result: ParseResult | null) => {
+    if (!result) return
+    const p = propsRef.current
+    parsed.current = { code: p.code, streaming: p.streaming, mutationOnly: mutationOnlyTools(result) }
+    // Avoid per-token regex/AST scans while streaming; final parse runs once streaming finishes.
+    if (!p.streaming) {
+      wantsRows.current = rowsTools(result, p.code)
+      astPasswordKeys(result, knownPasswordKeys.current)
+    }
+  }, [])
 
   const showProblems = !props.streaming && problems.length > 0
 
   return (
-    <ThemeProvider mode="dark" lightTheme={EMPTY_THEME} darkTheme={EMPTY_THEME}>
+    <ThemeContext.Provider value={SHARED_DARK_THEME}>
       <div ref={root} className="dex-openui my-3 w-full max-w-full overflow-hidden rounded-xl [contain:inline-size_paint]">
         {!ready ? (
           <div className="h-24 animate-pulse rounded-xl bg-zinc-900" />
@@ -365,20 +413,8 @@ export default memo(function OpenUIBlock(props: {
             toolProvider={toolProvider}
             initialState={initialState}
             onStateUpdate={onStateUpdate}
-            onError={(errors: OpenUIError[]) => {
-              const messages = errors
-                .filter((item) => (item.source === "query" || item.source === "mutation") && !item.message.endsWith(CANCELLED))
-                .map((item) => item.message.replace(/^(Query|Mutation) "([^"]+)" (returned an error|failed): /, "$2: "))
-              setToolErrors((current) => (current.join("\n") === messages.join("\n") ? current : [...new Set(messages)]))
-              const found = programProblems(errors)
-              setProblems((current) => (current.join("\n") === found.join("\n") ? current : found))
-            }}
-            onParseResult={(result) => {
-              if (!result) return
-              parsed.current = { code: props.code, streaming: props.streaming, mutationOnly: mutationOnlyTools(result) }
-              wantsRows.current = rowsTools(result, props.code)
-              astPasswordKeys(result, knownPasswordKeys.current)
-            }}
+            onError={onError}
+            onParseResult={onParseResult}
             onAction={onAction}
           />
         )}
@@ -435,6 +471,6 @@ export default memo(function OpenUIBlock(props: {
           </div>
         )}
       </div>
-    </ThemeProvider>
+    </ThemeContext.Provider>
   )
 })

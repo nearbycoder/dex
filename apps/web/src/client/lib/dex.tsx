@@ -308,8 +308,27 @@ const reduce = (state: TranscriptState, action: Action): TranscriptState => {
   switch (message.type) {
     case "dex.snapshot":
       return fromSnapshot(message.snapshot, state, message.earlier ?? false)
-    case "dex.events":
-      return message.events.reduce(applyEvent, state)
+    case "dex.events": {
+      const events = message.events
+      if (events.length <= 1) return events.reduce(applyEvent, state)
+      // Coalesce consecutive message_update events within one frame batch into a single applyEvent allocation.
+      let next = state
+      for (let i = 0; i < events.length; i++) {
+        const ev = events[i]!
+        if (ev.type === "message_update" && i + 1 < events.length && events[i + 1]!.type === "message_update") {
+          const merged = [...ev.changes]
+          while (i + 1 < events.length && events[i + 1]!.type === "message_update") {
+            i++
+            const follow = events[i]!
+            if (follow.type === "message_update") merged.push(...follow.changes)
+          }
+          next = applyEvent(next, { type: "message_update", changes: merged })
+        } else {
+          next = applyEvent(next, ev)
+        }
+      }
+      return next
+    }
     case "dex.error":
       return { ...state, error: message.message, loaded: true }
     case "dex.queue":
@@ -348,7 +367,15 @@ export function useTranscript(sessionId: string) {
   const shownLoaded = useRef(false)
   shownLoaded.current = state.loaded
   const latestEntryId = useRef(0)
-  latestEntryId.current = state.entries.reduce((max, entry) => Math.max(max, entry.id), 0)
+  const maxEntryId = useMemo(() => {
+    let max = 0
+    for (let i = 0; i < state.entries.length; i++) {
+      const id = state.entries[i]!.id
+      if (id > max) max = id
+    }
+    return max
+  }, [state.entries])
+  latestEntryId.current = maxEntryId
   const activeSession = useRef(sessionId)
   activeSession.current = sessionId
 

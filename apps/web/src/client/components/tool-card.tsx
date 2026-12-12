@@ -19,7 +19,7 @@ import {
   Terminal,
   Wrench
 } from "lucide-react"
-import { useEffect, useState } from "react"
+import { memo, useEffect, useState } from "react"
 import { useDexActions } from "~/client/lib/dex"
 import type { LiveTool } from "~/client/lib/transcript"
 import { vmKeyFor } from "~/shared/protocol"
@@ -178,7 +178,7 @@ export function TranscriptImage({
   return <div className={placeholderClassName}>{failed ? "Image unavailable" : <LoaderCircle className="size-4 animate-spin" />}</div>
 }
 
-export function ToolCard({ call, result, live }: { call: ToolCall; result?: ToolResultMessage; live?: LiveTool }) {
+export const ToolCard = memo(function ToolCard({ call, result, live }: { call: ToolCall; result?: ToolResultMessage; live?: LiveTool }) {
   const [open, setOpen] = useState(false)
   const params = useParams({ strict: false })
   const chatId = "sessionId" in params ? params.sessionId : undefined
@@ -311,4 +311,4 @@ export function ToolCard({ call, result, live }: { call: ToolCall; result?: Tool
       </Collapse>
     </div>
   )
-}
+})

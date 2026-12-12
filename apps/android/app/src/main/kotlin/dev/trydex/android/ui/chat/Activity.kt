@@ -59,6 +59,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -109,7 +110,16 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonElement
 
 /** One step of a reply's work: a block, and whether it's the end of the message still streaming. */
+@Immutable
 data class Step(val key: String, val block: ContentBlock, val live: Boolean)
+
+private data class ActivitySummary(
+    val failed: Int,
+    val currentName: String?,
+    val detail: String,
+    val detailIsMono: Boolean,
+    val staticCounts: List<String>,
+)
 
 fun toolIcon(name: String): ImageVector = when (Tools.icon(name)) {
     Tools.Icon.Terminal -> Icons.Outlined.Terminal
@@ -158,36 +168,52 @@ fun ActivityRow(
 ) {
     var open by rememberSaveable { mutableStateOf(false) }
     val now = rememberNow(running || endedAt == null)
-    val calls = steps.mapNotNull { it.block as? ToolCallBlock }
-    val thoughts = steps.count { it.block is ThinkingBlock }
-    val failed = calls.count { results[it.id]?.isError == true }
-    val current = calls.lastOrNull { it.id !in results }
-    val latest = steps.lastOrNull { step ->
-        when (val b = step.block) {
-            is ThinkingBlock -> b.thinking.isNotBlank()
-            is TextBlock -> b.text.isNotBlank()
-            else -> true
+    // Memoize step derivations so the 1s `now` clock tick only recomputes the duration string.
+    val summary = remember(steps, results, active) {
+        val calls = steps.mapNotNull { it.block as? ToolCallBlock }
+        val thoughts = steps.count { it.block is ThinkingBlock }
+        val failed = calls.count { results[it.id]?.isError == true }
+        val current = calls.lastOrNull { it.id !in results }
+        val latest = steps.lastOrNull { step ->
+            when (val b = step.block) {
+                is ThinkingBlock -> b.thinking.isNotBlank()
+                is TextBlock -> b.text.isNotBlank()
+                else -> true
+            }
+        }?.block
+        val detail = when {
+            !active -> ""
+            current != null -> Tools.summarize(current.arguments)
+            latest is ThinkingBlock -> Tools.latestLine(latest.thinking)
+            latest is TextBlock -> Tools.latestLine(latest.text)
+            latest is ToolCallBlock -> "${latest.name} ${Tools.summarize(latest.arguments)}"
+            else -> ""
         }
-    }?.block
+        val staticCounts = listOfNotNull(
+            calls.takeIf { it.isNotEmpty() }?.let { Format.plural(it.size, "tool") },
+            thoughts.takeIf { it > 0 }?.let { Format.plural(it, "thought") },
+            failed.takeIf { it > 0 }?.let { "$it failed" },
+        )
+        ActivitySummary(
+            failed = failed,
+            currentName = current?.name,
+            detail = detail,
+            detailIsMono = current != null || latest is ToolCallBlock,
+            staticCounts = staticCounts,
+        )
+    }
+    val failed = summary.failed
     val status = when {
         !active -> "Worked for ${Format.duration((endedAt ?: now) - startedAt)}"
-        current != null -> Tools.activity(current.name)
+        summary.currentName != null -> Tools.activity(summary.currentName)
         else -> "Thinking"
     }
-    val detail = when {
-        !active -> ""
-        current != null -> Tools.summarize(current.arguments)
-        latest is ThinkingBlock -> Tools.latestLine(latest.thinking)
-        latest is TextBlock -> Tools.latestLine(latest.text)
-        latest is ToolCallBlock -> "${latest.name} ${Tools.summarize(latest.arguments)}"
-        else -> ""
+    val detail = summary.detail
+    val counts = if (active) {
+        (summary.staticCounts + Format.duration(now - startedAt)).joinToString(" · ")
+    } else {
+        summary.staticCounts.joinToString(" · ")
     }
-    val counts = listOfNotNull(
-        calls.takeIf { it.isNotEmpty() }?.let { Format.plural(it.size, "tool") },
-        thoughts.takeIf { it > 0 }?.let { Format.plural(it, "thought") },
-        failed.takeIf { it > 0 }?.let { "$it failed" },
-        if (active) Format.duration(now - startedAt) else null,
-    ).joinToString(" · ")
     val chevron by animateFloatAsState(if (open) 90f else 0f, label = "chevron")
     Surface(
         shape = RoundedCornerShape(16.dp),
@@ -217,7 +243,7 @@ fun ActivityRow(
                     if (detail.isNotEmpty()) {
                         Text(
                             detail,
-                            style = if (current != null || latest is ToolCallBlock) Mono.copy(fontSize = 12.sp) else MaterialTheme.typography.bodySmall.copy(fontStyle = FontStyle.Italic),
+                            style = if (summary.detailIsMono) Mono.copy(fontSize = 12.sp) else MaterialTheme.typography.bodySmall.copy(fontStyle = FontStyle.Italic),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,

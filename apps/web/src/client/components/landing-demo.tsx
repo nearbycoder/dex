@@ -36,11 +36,25 @@ export function LandingDemo({ watch, covered }: { watch: (chapter: number) => vo
     const video = player.current!
     if (covered || !visible || paused || failed) return
     let cancelled = false
-    void video.play().catch(() => {
-      if (!cancelled) setPaused(true)
-    })
+    let handle: number | undefined
+    const start = () => {
+      if (cancelled) return
+      void video.play().catch(() => {
+        if (!cancelled) setPaused(true)
+      })
+    }
+    // Defer the 1.3 MB preview stream until after initial paint so hero artwork & fonts win LCP.
+    if (typeof requestIdleCallback === "function") {
+      handle = requestIdleCallback(start, { timeout: 600 })
+    } else {
+      handle = window.setTimeout(start, 200)
+    }
     return () => {
       cancelled = true
+      if (handle !== undefined) {
+        if (typeof cancelIdleCallback === "function") cancelIdleCallback(handle)
+        else clearTimeout(handle)
+      }
       video.pause()
     }
   }, [covered, visible, paused, failed])
@@ -76,9 +90,9 @@ export function LandingDemo({ watch, covered }: { watch: (chapter: number) => vo
         <button type="button" className="demo-screen" onClick={() => watch(demo.chapter)}
           aria-label={`Watch “${demo.name}” in the full tour. ${demo.description}`}>
           <video ref={player} preload="none" muted playsInline loop aria-hidden="true"
-            poster={`/landing/${demo.image}.webp`} src="/tour.mp4?cut=preview"
+            poster="/landing/cloud.webp" src="/tour.mp4?cut=preview"
             onTimeUpdate={update} onError={() => setFailed(true)} hidden={failed} />
-          {failed && <img src={`/landing/${demo.image}.webp`} alt="" />}
+          {failed && <img src={`/landing/${demo.image}.webp`} alt="" decoding="async" />}
           <span><Maximize2 size={15} /> Watch chapter</span>
         </button>
       </div>

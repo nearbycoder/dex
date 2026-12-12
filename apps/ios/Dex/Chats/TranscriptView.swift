@@ -17,11 +17,15 @@ struct TranscriptView: View {
     @State private var position = ScrollPosition(edge: .bottom)
     @State private var pinned = true
     @State private var atBottom = true
-    @State private var interacting = false
     /// Just tapped: growth from a tap (opening an activity row) stays where you tapped.
     @State private var tapped = false
-    /// The latest scroll geometry, for finishing a jump to the bottom.
-    @State private var metrics = Metrics(content: 0, container: 0, distance: 0, bottom: 0)
+    /// Scroll geometry & phase live in a non-observable box so 60–120 Hz scroll ticks never invalidate body.
+    @State private var tracker = ScrollTracker()
+
+    private final class ScrollTracker {
+        var interacting = false
+        var metrics = Metrics(content: 0, container: 0, distance: 0, bottom: 0)
+    }
 
     private struct Metrics: Equatable {
         var content: CGFloat
@@ -36,6 +40,7 @@ struct TranscriptView: View {
         let transcript = feed.transcript
         let items = feed.displayItems
         let results = feed.toolResults
+        let lastItemId = items.last?.id
         let lastUser = items.last { if case .user = $0 { true } else { false } }
         ScrollView(.vertical) {
             LazyVStack(alignment: .leading, spacing: 20) {
@@ -56,7 +61,7 @@ struct TranscriptView: View {
                             .padding(.top, 60)
                     }
                 }
-                ForEach(Array(items.enumerated()), id: \.element.id) { index, item in
+                ForEach(items) { item in
                     switch item {
                     case .user(_, let text, let images, let files, let imageParts):
                         // A prompt Dex ran on a schedule (a sidekick's check-in, a reminder) isn't something you said.
@@ -70,10 +75,11 @@ struct TranscriptView: View {
                             UserBubble(text: text, images: images, feed: feed, files: files, imageParts: imageParts, editInto: composer)
                         }
                     case .assistant(_, let messages, let streaming, let endedAt):
+                        let isLast = item.id == lastItemId
                         // Live tools belong to the latest reply; earlier ones get none, so they don't redraw as a tool's output streams.
-                        let reply = ReplyView(feed: feed, messages: messages, streaming: streaming, running: transcript.running && index == items.count - 1,
-                                              endedAt: endedAt, results: results, tools: index == items.count - 1 ? transcript.tools : Self.noTools,
-                                              onRetry: index == items.count - 1 ? { client.perform { try await feed.continueSession() } } : nil)
+                        let reply = ReplyView(feed: feed, messages: messages, streaming: streaming, running: transcript.running && isLast,
+                                              endedAt: endedAt, results: results, tools: isLast ? transcript.tools : Self.noTools,
+                                              canRetry: isLast)
                         if let speaker {
                             HStack(alignment: .top, spacing: 10) {
                                 CharacterAvatar(speaker, size: 28)
@@ -128,11 +134,11 @@ struct TranscriptView: View {
         .scrollDismissesKeyboard(.interactively)
         .accessibilityIdentifier("chat.transcript")
         .onScrollPhaseChange { _, phase in
-            interacting = phase == .interacting || phase == .decelerating || phase == .tracking
+            tracker.interacting = phase == .interacting || phase == .decelerating || phase == .tracking
             // Your finger on the transcript lets go of the bottom: nothing follows it while you scroll.
-            if phase == .tracking || phase == .interacting { pinned = false }
+            if (phase == .tracking || phase == .interacting), pinned { pinned = false }
             // Coming to rest at the bottom follows it again.
-            if phase == .idle, metrics.distance < 80 { pinned = true }
+            if phase == .idle, tracker.metrics.distance < 80, !pinned { pinned = true }
         }
         .onScrollGeometryChange(for: Metrics.self) { geometry in
             // What's left below the part you can read. The container is that readable height (between the bars and
@@ -144,21 +150,22 @@ struct TranscriptView: View {
             return Metrics(content: geometry.contentSize.height, container: geometry.containerSize.height,
                            distance: max(0, geometry.contentSize.height - readableEnd), bottom: bottom)
         } action: { old, new in
-            metrics = new
-            atBottom = new.distance < 120
+            tracker.metrics = new
+            let newAtBottom = new.distance < 120
+            if newAtBottom != atBottom { atBottom = newAtBottom }
             // Content or the readable area changed size (streaming, media sizing itself, the keyboard), or only the
             // offset moved (you, or the system settling it).
             let resized = new.content != old.content || new.container != old.container
             // Reaching the bottom again takes it back.
-            if new.distance < 80, !interacting { pinned = true }
+            if new.distance < 80, !tracker.interacting, !pinned { pinned = true }
             // Moving away from the bottom by itself is your drag starting: the scroll phase reports it only after the
             // first few points, and following until then pulled the transcript back under your finger (it flickered
             // before it scrolled).
-            if !resized, new.distance > old.distance + 1 { pinned = false }
+            if !resized, new.distance > old.distance + 1, pinned { pinned = false }
             // The anchor above doesn't hold when the transcript starts shorter than the screen (its padding comes and
             // goes as the top inset): follow explicitly, but only when something changed size, never against a scroll.
             // A point position changes with the geometry, so it always scrolls (an unchanged edge position wouldn't).
-            if pinned, resized, !tapped, !interacting, new.distance > 1, new.bottom > 0 {
+            if pinned, resized, !tapped, !tracker.interacting, new.distance > 1, new.bottom > 0 {
                 position.scrollTo(y: new.bottom)
             }
         }
@@ -204,7 +211,7 @@ struct TranscriptView: View {
             position.scrollTo(edge: .bottom)
         } completion: {
             // The animation aims at the bottom as it was when it began; a reply may have grown since.
-            if pinned, metrics.distance > 1, metrics.bottom > 0 { position.scrollTo(y: metrics.bottom) }
+            if pinned, tracker.metrics.distance > 1, tracker.metrics.bottom > 0 { position.scrollTo(y: tracker.metrics.bottom) }
         }
     }
 
@@ -214,8 +221,11 @@ struct TranscriptView: View {
     static func text(_ item: DisplayItem) -> String? { if case .user(_, let text, _, _, _) = item { text } else { nil } }
 
     private func orphanConfirmations(results: [String: ToolResultMessage]) -> [PendingAction] {
+        guard let pending = client.state?.access.pending, !pending.isEmpty else { return [] }
+        let relevant = pending.filter { $0.sessionId == feed.sessionId && $0.status == "pending" }
+        guard !relevant.isEmpty else { return [] }
         let shown = Set(results.values.compactMap { $0.details?["confirmation"]?["id"]?.string })
-        return (client.state?.access.pending ?? []).filter { $0.sessionId == feed.sessionId && $0.status == "pending" && !shown.contains($0.id) }
+        return relevant.filter { !shown.contains($0.id) }
     }
 }
 

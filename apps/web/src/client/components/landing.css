@@ -122,11 +122,10 @@ body:has(.film[open]) { overflow-y: hidden; }
   padding: clamp(6px, .7vw, 11px);
   border: 1px solid #ffffffad;
   border-radius: 28px;
-  background: #ffffff54;
+  background: #ffffffc8;
   box-shadow: 0 24px 64px -22px #07193547, 0 5px 16px -4px #07193524;
-  backdrop-filter: blur(18px);
 }
-[data-landing-theme="dark"] .dex-site .demo { background: #c3d9ff24; border-color: #c3d9ff5e; }
+[data-landing-theme="dark"] .dex-site .demo { background: #142240d9; border-color: #c3d9ff5e; }
 .dex-site .demo-window { background: #0b0b0e; color: #b0b5bf; overflow: hidden; border-radius: 18px; }
 .dex-site .demo-bar { display: flex; align-items: center; border-bottom: 1px solid #ffffff1a; background: #141518; padding-inline: 1.7%; }
 .dex-site .demo-options { display: flex; flex: 1; align-items: stretch; gap: min(2.1vw, 36px); }

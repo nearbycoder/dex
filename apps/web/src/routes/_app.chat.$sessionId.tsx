@@ -186,8 +186,8 @@ function Chat() {
   const [draft, setDraft] = useState<{ text: string; key: number } | undefined>()
   const storeSecret = useCallback((field: string, value: string) => stub.storeChatSecret(sessionId, field, value), [stub, sessionId])
   // Generated UIs in this chat: their operations, and their saved filters and choices.
-  // Only fetch saved UI state when the chat actually contains a `render_ui` card (skips a DO RPC on ordinary chats).
-  const hasRenderUi = useMemo(
+  // Split entry scan from streaming check so 60fps streaming tokens never re-scan transcript.entries.
+  const entriesHaveRenderUi = useMemo(
     () =>
       transcript.entries.some(
         (entry) =>
@@ -196,9 +196,12 @@ function Chat() {
               message.role === "assistant" &&
               message.content.some((block) => block.type === "toolCall" && block.name === "render_ui")
           ) ?? false
-      ) || Boolean(transcript.streaming?.content.some((block) => block.type === "toolCall" && block.name === "render_ui")),
-    [transcript.entries, transcript.streaming]
+      ),
+    [transcript.entries]
   )
+  const hasRenderUi =
+    entriesHaveRenderUi ||
+    Boolean(transcript.streaming?.content.some((block) => block.type === "toolCall" && block.name === "render_ui"))
   const [uiStates, setUiStates] = useState<{ readonly sessionId: string; readonly states: Record<string, unknown> } | null>(null)
   useEffect(() => {
     if (!hasRenderUi) return
@@ -237,6 +240,41 @@ function Chat() {
     shallowEqual
   )
   const vm = useMemo(() => chatVms.find((candidate) => candidate.key === sessionId), [chatVms, sessionId])
+
+  const stopRun = useCallback(() => {
+    void stub.abort(sessionId)
+  }, [stub, sessionId])
+  const configureModel = useCallback(
+    (value: Parameters<typeof stub.configureSession>[1]) => {
+      void stub.configureSession(sessionId, value)
+    },
+    [stub, sessionId]
+  )
+  const configureMcp = useCallback(
+    (mcpServers: string[]) => {
+      void stub.configureSession(sessionId, { mcpServers })
+    },
+    [stub, sessionId]
+  )
+  const configureVpn = useCallback(
+    (vpnId: string | null) => {
+      void stub.configureSession(sessionId, { vpnId })
+    },
+    [stub, sessionId]
+  )
+  const composerToolbar = useMemo(
+    () =>
+      session ? (
+        <div className="flex min-w-0 items-center gap-1">
+          <ModelPicker model={session.model} thinking={session.thinking} onChange={configureModel} />
+          {/* Takes effect from the next model request, also mid-run. */}
+          <McpPicker servers={mcp ?? []} selected={session.mcpServers} onChange={configureMcp} />
+          {/* An agent from before VPNs has no list. The VM's browser switches right away. */}
+          {vpns && <VpnPicker vpns={vpns} selected={session.vpnId ?? null} onChange={configureVpn} />}
+        </div>
+      ) : null,
+    [session?.model, session?.thinking, session?.mcpServers, session?.vpnId, mcp, vpns, configureModel, configureMcp, configureVpn]
+  )
 
   if (hasState && !session) {
     return <div className="flex flex-1 items-center justify-center text-sm text-zinc-500">This chat no longer exists.</div>
@@ -536,7 +574,7 @@ function Chat() {
           disabled={!connected}
           running={transcript.running}
           onSend={send}
-          onStop={() => void stub.abort(sessionId)}
+          onStop={stopRun}
           onVoiceCall={callTarget && canCall() ? beginVoiceCall : undefined}
           voiceCallTitle={`Talk with ${character?.name ?? agent?.name ?? "Dex"}`}
           voiceCallDisabled={!connected || Boolean(activeCall)}
@@ -548,21 +586,7 @@ function Chat() {
                 ? `Tell ${coordinating.name} what to work on…`
                 : `Message ${character?.name ?? "Dex"}, / skills, @ context…`
           }
-          toolbar={
-            session && (
-              <div className="flex min-w-0 items-center gap-1">
-                <ModelPicker model={session.model} thinking={session.thinking} onChange={(value) => void stub.configureSession(sessionId, value)} />
-                {/* Takes effect from the next model request, also mid-run. */}
-                <McpPicker
-                  servers={mcp ?? []}
-                  selected={session.mcpServers}
-                  onChange={(mcpServers) => void stub.configureSession(sessionId, { mcpServers })}
-                />
-                {/* An agent from before VPNs has no list. The VM's browser switches right away. */}
-                {vpns && <VpnPicker vpns={vpns} selected={session.vpnId ?? null} onChange={(vpnId) => void stub.configureSession(sessionId, { vpnId })} />}
-              </div>
-            )
-          }
+          toolbar={composerToolbar}
         />
       </div>
       {/* Watch the VM while reading the chat: a floating button that opens a movable live preview. */}

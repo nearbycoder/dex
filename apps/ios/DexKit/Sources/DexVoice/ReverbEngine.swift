@@ -88,8 +88,18 @@ final class ReverbExecuTorchRunner: @unchecked Sendable {
             cachedRefCodes64 = refCodes64
         }
 
+        // Cache encoded prompt per chunk during partitioning (UTF-8 byte length upper-bounds BPE tokens for a fast fits check).
+        let baseOverhead = tokenizer.encode(ReverbSampler.buildPrompt(language: language, referenceTranscript: voice.transcript, text: "")).count
+        var encodedChunks: [String: [Int32]] = [:]
         func encodePrompt(_ chunk: String) -> [Int32] {
-            tokenizer.encode(ReverbSampler.buildPrompt(language: language, referenceTranscript: voice.transcript, text: chunk))
+            if let cached = encodedChunks[chunk] { return cached }
+            let ids = tokenizer.encode(ReverbSampler.buildPrompt(language: language, referenceTranscript: voice.transcript, text: chunk))
+            encodedChunks[chunk] = ids
+            return ids
+        }
+        func fitsPrompt(_ chunk: String) -> Bool {
+            if baseOverhead + chunk.utf8.count <= maxPromptTokens { return true }
+            return encodePrompt(chunk).count <= maxPromptTokens
         }
 
         func chunkDuration(_ chunk: String) -> Double {
@@ -102,14 +112,14 @@ final class ReverbExecuTorchRunner: @unchecked Sendable {
             trimmed,
             maxDuration: maxChunkDuration,
             duration: chunkDuration,
-            fits: { encodePrompt($0).count <= maxPromptTokens }
+            fits: fitsPrompt
         )
         if let first = chunks.first, chunkDuration(first) > initialCap {
             let splitFirst = ReverbSampler.partitionText(
                 first,
                 maxDuration: initialCap,
                 duration: chunkDuration,
-                fits: { encodePrompt($0).count <= maxPromptTokens }
+                fits: fitsPrompt
             )
             if splitFirst.count > 1 {
                 chunks.replaceSubrange(0...0, with: splitFirst)

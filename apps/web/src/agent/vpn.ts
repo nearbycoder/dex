@@ -91,6 +91,7 @@ export const wireproxyConfig = (config: string) => `${config}\n[Socks5]\nBindAdd
 
 interface VpnHost {
   readonly sql: SqlStorage
+  readonly skipInit?: boolean
   encrypt(value: string): Promise<string>
   decrypt(sealed: string): Promise<string | null>
   publish(vpns: VpnInfo[]): void
@@ -102,6 +103,7 @@ export class VpnStore {
 
   constructor(host: VpnHost) {
     this.host = host
+    if (host.skipInit) return
     host.sql.exec(`CREATE TABLE IF NOT EXISTS dex_vpns (
       id TEXT PRIMARY KEY, name TEXT NOT NULL, sealed TEXT NOT NULL, endpoint TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)`)
   }

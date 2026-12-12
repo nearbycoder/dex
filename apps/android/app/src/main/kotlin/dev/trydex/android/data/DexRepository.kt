@@ -139,7 +139,9 @@ class DexRepository(
             old?.stop()
         }
         sessions.clear()
-        cache.clear()
+        // Invalidate cache generation synchronously so in-flight writes drop immediately, then delete files off the UI thread.
+        cache.invalidateGeneration()
+        scope.launch(Dispatchers.IO) { cache.clearFiles() }
         transcripts.values.forEach { it.job?.cancel() }
         transcripts.clear()
         subscribed.value = null

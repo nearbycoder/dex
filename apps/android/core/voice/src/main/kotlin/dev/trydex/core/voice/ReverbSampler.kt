@@ -177,15 +177,18 @@ object ReverbSampler {
         val rms = sqrt(totalEnergy / sampleCount.toDouble())
         val gain = 0.1 / max(rms, 1e-8)
 
+        val minRms = max(0.0, 10.0.pow(DEFAULT_SILENCE_THRESHOLD / 20.0) - 1e-10)
+        val minRawEnergy = (minRms * minRms * window.toDouble()) / (gain * gain)
+
         val loud = ArrayList<Int>(count)
         for (w in 0 until count) {
             var sq = 0.0
             val base = w * window
             for (i in base until base + window) {
-                val s = audio[i].toDouble() * gain
+                val s = audio[i].toDouble()
                 sq += s * s
             }
-            if (20.0 * log10(sqrt(sq / window.toDouble()) + 1e-10) >= DEFAULT_SILENCE_THRESHOLD) {
+            if (sq >= minRawEnergy) {
                 loud.add(w)
             }
         }
@@ -217,8 +220,7 @@ object ReverbSampler {
         val cutSamples = floor(endCut * sampleRate.toDouble()).toInt()
         val clipEnd = max(0, audio.size - cutSamples)
         if (clipEnd <= 0) return FloatArray(0)
-        val clip = audio.copyOfRange(0, clipEnd)
-        val trimmed = trimSilence(clip, sampleRate = sampleRate, threshold = silenceThreshold, keep = keep)
+        val trimmed = trimSilenceSlice(audio, clipEnd, sampleRate = sampleRate, threshold = silenceThreshold, keep = keep, copyIfUnchanged = true)
         limitPeak(trimmed)
         applySoftEdges(trimmed, sampleRate = sampleRate)
         return trimmed
@@ -242,11 +244,23 @@ object ReverbSampler {
         sampleRate: Int = Voices.SAMPLE_RATE,
         threshold: Double = DEFAULT_SILENCE_THRESHOLD,
         keep: Double = DEFAULT_KEEP,
+    ): FloatArray = trimSilenceSlice(audio, audio.size, sampleRate, threshold, keep, copyIfUnchanged = false)
+
+    private fun trimSilenceSlice(
+        audio: FloatArray,
+        limit: Int,
+        sampleRate: Int,
+        threshold: Double,
+        keep: Double,
+        copyIfUnchanged: Boolean,
     ): FloatArray {
         val window = sampleRate / 100
-        if (window <= 0) return audio
-        val windows = audio.size / window
-        if (windows <= 0) return audio
+        if (window <= 0) return if (copyIfUnchanged || limit != audio.size) audio.copyOfRange(0, limit) else audio
+        val windows = limit / window
+        if (windows <= 0) return if (copyIfUnchanged || limit != audio.size) audio.copyOfRange(0, limit) else audio
+
+        val minRms = max(0.0, 10.0.pow(threshold / 20.0) - 1e-10)
+        val minEnergy = minRms * minRms * window.toDouble()
 
         class SoundRun(val first: Int, var last: Int, var loud: Int)
         val sounds = ArrayList<SoundRun>()
@@ -257,7 +271,7 @@ object ReverbSampler {
                 val s = audio[i].toDouble()
                 energy += s * s
             }
-            if (20.0 * log10(sqrt(energy / window.toDouble()) + 1e-10) < threshold) continue
+            if (energy < minEnergy) continue
             val last = sounds.lastOrNull()
             if (last != null && w - last.last <= SOUND_GAP_WINDOWS) {
                 last.last = w
@@ -266,15 +280,15 @@ object ReverbSampler {
                 sounds.add(SoundRun(w, w, 1))
             }
         }
-        if (sounds.isEmpty()) return audio
+        if (sounds.isEmpty()) return if (copyIfUnchanged || limit != audio.size) audio.copyOfRange(0, limit) else audio
 
         if (sounds.size > 1 && sounds.first().loud <= BLIP_WINDOWS) sounds.removeAt(0)
         if (sounds.size > 1 && sounds.last().loud <= BLIP_WINDOWS) sounds.removeAt(sounds.size - 1)
 
         val margin = roundHalfEven(keep * 100.0)
         val start = max(sounds.first().first - margin, 0) * window
-        val end = min((sounds.last().last + 1 + margin) * window, audio.size)
-        if (start >= end) return audio
+        val end = min((sounds.last().last + 1 + margin) * window, limit)
+        if (start >= end) return if (copyIfUnchanged || limit != audio.size) audio.copyOfRange(0, limit) else audio
         return audio.copyOfRange(start, end)
     }
 
@@ -327,6 +341,7 @@ object ReverbSampler {
     private const val EOS_CHARS = ".?!;…|।॥¿¡。．！？；"
     private const val PAUSE_CHARS = ",:\u2014\u00AB\u00BB、，：〜～"
     private const val WORD_CLOSERS = "\"'”’»)]}"
+    private val WHITESPACE = Regex("\\s+")
 
     /**
      * Splits long text into chunks fitting [maxDuration] seconds (and optional [fits] predicate),
@@ -357,7 +372,7 @@ object ReverbSampler {
             return duration(chunk) <= maxDuration && fits(chunk)
         }
 
-        val words = text.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        val words = text.trim().split(WHITESPACE).filter { it.isNotEmpty() }
         if (words.isEmpty()) return emptyList()
 
         val boundaries = listOf(EOS_CHARS, PAUSE_CHARS)

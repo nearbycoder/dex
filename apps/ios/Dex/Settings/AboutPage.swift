@@ -60,12 +60,16 @@ struct AboutPage: View {
         return "\(version) (\(build))"
     }
 
+    private static let buildDateFormatter: ISO8601DateFormatter = {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        return formatter
+    }()
+
     /// The agent's build: an ISO date stamped at deploy, shown readably when it parses.
     private var serverBuild: String {
         guard let build = client.state?.build else { return "—" }
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        if let date = formatter.date(from: build) { return date.formatted(date: .abbreviated, time: .shortened) }
+        if let date = Self.buildDateFormatter.date(from: build) { return date.formatted(date: .abbreviated, time: .shortened) }
         return build
     }
 

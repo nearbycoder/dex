@@ -40,7 +40,7 @@ import { ModelLogo } from "./model-logo"
 import { inboxState, SessionMenu, type SessionMenuHandle, snoozedLabel, useNaming } from "./session-menu"
 import { SelectionBar } from "./selection-bar"
 import { ChatListSkeleton } from "./skeleton"
-import { SpaceGlyph } from "./space-panel"
+import { SpaceGlyph } from "./space-glyph"
 import { type SpaceProfile, threadStatus } from "~/shared/spaces"
 import { UsageGlanceLink, UsageSettingsIcon } from "./usage-glance"
 import { useNow } from "./vm-status"
@@ -114,14 +114,20 @@ export function Sidebar() {
   const params = useParams({ strict: false })
   const activeId = "sessionId" in params ? params.sessionId : undefined
   const settingsMode = inSettingsArea(pathname)
-  const now = useNow(30_000)
 
   const agentsById = useMemo(() => new Map(agents?.map((agent) => [agent.id, agent])), [agents])
   const projectsById = useMemo(() => new Map(projects?.map((project) => [project.id, project])), [projects])
-  const inboxSessions = useMemo(
-    () => sessions?.filter((session) => !session.characterId && !session.spaceId) ?? [],
-    [sessions]
-  )
+  const { inboxSessions, characterSessions, spaceSessions } = useMemo(() => {
+    const inboxSessions: SessionMeta[] = []
+    const characterSessions: SessionMeta[] = []
+    const spaceSessions: SessionMeta[] = []
+    for (const session of sessions ?? []) {
+      if (session.characterId) characterSessions.push(session)
+      else if (session.spaceId) spaceSessions.push(session)
+      else inboxSessions.push(session)
+    }
+    return { inboxSessions, characterSessions, spaceSessions }
+  }, [sessions])
 
   // Where "Chats" goes back to: the chat you were last in.
   const lastChat = useRef<string | null>(null)
@@ -270,8 +276,8 @@ export function Sidebar() {
               </button>
             </div>
             <nav ref={chatList} className="scrollbar-thin mt-4 flex-1 space-y-0.5 overflow-y-auto px-3">
-              {hasState && sessions && characters && <Characters characters={characters} sessions={sessions} activeId={activeId} onPick={onClose} />}
-              {hasState && sessions && pending && <Spaces spaces={spaces ?? []} sessions={sessions} pending={pending} activeId={activeId} onPick={onClose} />}
+              {hasState && sessions && characters && <Characters characters={characters} sessions={characterSessions} activeId={activeId} onPick={onClose} />}
+              {hasState && sessions && pending && <Spaces spaces={spaces ?? []} sessions={spaceSessions} pending={pending} activeId={activeId} onPick={onClose} />}
               <div className="px-2 pb-1 text-[11px] font-medium tracking-wide text-zinc-600 uppercase" title="Shift-click chats to select several">
                 Chats
               </div>
@@ -280,7 +286,6 @@ export function Sidebar() {
                 <ChatGroups
                   // A character's conversations live under them, and a space's chats under the space, not in the inbox.
                   sessions={inboxSessions}
-                  now={now}
                   activeId={activeId}
                   agentsById={agentsById}
                   projectsById={projectsById}
@@ -787,7 +792,6 @@ function GroupHeader({ label, count, open, onToggle, icon }: { label: string; co
  */
 const ChatGroups = memo(function ChatGroups({
   sessions,
-  now,
   activeId,
   agentsById,
   projectsById,
@@ -796,7 +800,6 @@ const ChatGroups = memo(function ChatGroups({
   onPick
 }: {
   sessions: ReadonlyArray<SessionMeta>
-  now: number
   activeId: string | undefined
   agentsById: ReadonlyMap<string, DexState["agents"][number]>
   projectsById: ReadonlyMap<string, DexState["projects"][number]>
@@ -804,6 +807,8 @@ const ChatGroups = memo(function ChatGroups({
   onSelect: (event: MouseEvent, sessionId: string) => boolean
   onPick: () => void
 }) {
+  const hasSnoozed = useMemo(() => sessions.some((session) => Boolean(session.snoozedUntil)), [sessions])
+  const now = useNow(hasSnoozed ? 30_000 : 0)
   const [snoozedOpen, setSnoozedOpen] = useGroupOpen("snoozed")
   const [settledOpen, setSettledOpen] = useGroupOpen("settled")
   const { inbox, snoozed, settled } = useMemo(() => {

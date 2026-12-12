@@ -142,17 +142,29 @@ object SidekickArt {
         return dyed
     }
 
+    private fun layerRaw(shape: String, part: String): Bitmap? {
+        val key = "layer-raw:$shape:$part"
+        cache.get(key)?.let { return it }
+        val bytes = SidekickLooks.layer(shape, part) ?: return null
+        val opts = BitmapFactory.Options().apply { inPremultiplied = false }
+        val bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) ?: return null
+        cache.put(key, bitmap)
+        return bitmap
+    }
+
     /** A shape's glass body tinted into [skin], cached per `(shape, skin)`. */
     private fun glassBody(shape: String, skin: String): Bitmap? {
         val key = "glass-body:$shape:$skin"
         cache.get(key)?.let { return it }
-        val bytes = SidekickLooks.layer(shape, "glass-body") ?: return null
-        val opts = BitmapFactory.Options().apply { inPremultiplied = false }
-        val source = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) ?: return null
+        val source = layerRaw(shape, "glass-body") ?: return null
         val weights = glassWeights(skin)
         val wr = weights[0]
         val wg = weights[1]
         val wb = weights[2]
+        // Hoist per-channel piecewise-linear factors outside the 65,536-pixel loop.
+        val rLow = wr <= 0.5; val rF = (if (rLow) 2.0 * wr else 2.0 * wr - 1.0).toFloat()
+        val gLow = wg <= 0.5; val gF = (if (gLow) 2.0 * wg else 2.0 * wg - 1.0).toFloat()
+        val bLow = wb <= 0.5; val bF = (if (bLow) 2.0 * wb else 2.0 * wb - 1.0).toFloat()
         val width = source.width
         val height = source.height
         val pixels = IntArray(width * height)
@@ -167,7 +179,10 @@ object SidekickArt {
             val r = (pixel ushr 16) and 0xFF
             val g = (pixel ushr 8) and 0xFF
             val b = pixel and 0xFF
-            pixels[i] = alpha or (pwl(b, g, r, wr) shl 16) or (pwl(b, g, r, wg) shl 8) or pwl(b, g, r, wb)
+            val nr = (if (rLow) b + (g - b) * rF else g + (r - g) * rF).roundToInt().coerceIn(0, 255)
+            val ng = (if (gLow) b + (g - b) * gF else g + (r - g) * gF).roundToInt().coerceIn(0, 255)
+            val nb = (if (bLow) b + (g - b) * bF else g + (r - g) * bF).roundToInt().coerceIn(0, 255)
+            pixels[i] = alpha or (nr shl 16) or (ng shl 8) or nb
         }
         val tinted = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         tinted.setPixels(pixels, 0, width, 0, 0, width, height)

@@ -167,10 +167,11 @@ struct ChatSwitcher: View {
                             .accessibilityIdentifier("switcher.new")
                         }
                     }
+                    let indexById = Dictionary(order.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { first, _ in first })
                     ForEach(groups) { group in
                         Section(group.title) {
                             ForEach(group.chats) { session in
-                                let index = order.firstIndex { $0.id == session.id } ?? 0
+                                let index = indexById[session.id] ?? 0
                                 Button { open(order, at: index) } label: {
                                     SwitcherRow(session: session, current: router.chat == session.id)
                                 }

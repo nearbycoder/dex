@@ -37,24 +37,45 @@ object Highlighter {
         val hash = lang in hashComments || lang == null && code.lineSequence().any { it.trimStart().startsWith("#!") }
         val sqlComments = lang == "sql"
         return buildAnnotatedString {
+            // Append the entire source string once, then attach SpanStyles by index (zero char-by-char copying).
+            append(code)
             var i = 0
             val n = code.length
             while (i < n) {
                 val c = code[i]
                 when {
-                    c == '/' && i + 1 < n && code[i + 1] == '/' && !hash -> i = span(code, i, code.indexOf('\n', i).let { if (it < 0) n else it }, comment)
-                    c == '/' && i + 1 < n && code[i + 1] == '*' -> i = span(code, i, code.indexOf("*/", i + 2).let { if (it < 0) n else it + 2 }, comment)
-                    c == '#' && hash -> i = span(code, i, code.indexOf('\n', i).let { if (it < 0) n else it }, comment)
-                    c == '-' && sqlComments && i + 1 < n && code[i + 1] == '-' -> i = span(code, i, code.indexOf('\n', i).let { if (it < 0) n else it }, comment)
+                    c == '/' && i + 1 < n && code[i + 1] == '/' && !hash -> {
+                        val end = code.indexOf('\n', i).let { if (it < 0) n else it }
+                        addStyle(comment, i, end)
+                        i = end
+                    }
+                    c == '/' && i + 1 < n && code[i + 1] == '*' -> {
+                        val end = code.indexOf("*/", i + 2).let { if (it < 0) n else it + 2 }
+                        addStyle(comment, i, end)
+                        i = end
+                    }
+                    c == '#' && hash -> {
+                        val end = code.indexOf('\n', i).let { if (it < 0) n else it }
+                        addStyle(comment, i, end)
+                        i = end
+                    }
+                    c == '-' && sqlComments && i + 1 < n && code[i + 1] == '-' -> {
+                        val end = code.indexOf('\n', i).let { if (it < 0) n else it }
+                        addStyle(comment, i, end)
+                        i = end
+                    }
                     c == '"' || c == '\'' || c == '`' -> {
                         var j = i + 1
                         while (j < n && code[j] != c && !(code[j] == '\n' && c != '`')) j += if (code[j] == '\\') 2 else 1
-                        i = span(code, i, minOf(j + 1, n), string)
+                        val end = minOf(j + 1, n)
+                        addStyle(string, i, end)
+                        i = end
                     }
                     c.isDigit() && (i == 0 || !code[i - 1].isLetterOrDigit()) -> {
                         var j = i
                         while (j < n && (code[j].isLetterOrDigit() || code[j] == '.' || code[j] == '_')) j++
-                        i = span(code, i, j, number)
+                        addStyle(number, i, j)
+                        i = j
                     }
                     c.isLetter() || c == '_' || c == '$' -> {
                         var j = i
@@ -64,23 +85,15 @@ object Highlighter {
                         val style = when {
                             word in common || (lang == "sql" && word.lowercase() in common) -> keyword
                             next == '(' -> call
-                            word.first().isUpperCase() && word.length > 1 -> type
+                            c.isUpperCase() && j - i > 1 -> type
                             else -> null
                         }
-                        if (style != null) withStyle(style) { append(word) } else append(word)
+                        if (style != null) addStyle(style, i, j)
                         i = j
                     }
-                    else -> {
-                        append(c)
-                        i++
-                    }
+                    else -> i++
                 }
             }
         }
-    }
-
-    private fun AnnotatedString.Builder.span(code: String, start: Int, end: Int, style: SpanStyle): Int {
-        withStyle(style) { append(code, start, end) }
-        return end
     }
 }

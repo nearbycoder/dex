@@ -6,7 +6,7 @@ import { CommandPalette, openCommandPalette } from "~/client/components/command-
 import { ConfirmHost } from "~/client/components/confirm-dialog"
 import { Sidebar } from "~/client/components/sidebar"
 import { ShellSkeleton } from "~/client/components/skeleton"
-import { DexProvider, forgetSavedState } from "~/client/lib/dex"
+import { DexProvider } from "~/client/lib/dex"
 import { MenuButton, NavContext, useNavState, useVisualViewportHeight } from "~/client/lib/mobile-nav"
 import { useHaptics } from "~/client/lib/haptics"
 import { useUpdateChecker } from "~/client/lib/updates"
@@ -64,7 +64,9 @@ export const Route = createFileRoute("/_app")({
               return
             }
             signedIn = undefined
-            void forgetSavedState().finally(() => window.location.assign("/login"))
+            void import("~/client/lib/dex")
+              .then((m) => m.forgetSavedState())
+              .finally(() => window.location.assign("/login"))
           },
           // Offline or unreachable: clear the rejected check so a later navigation retries; the socket checks when online.
           () => {
@@ -86,7 +88,7 @@ export const Route = createFileRoute("/_app")({
     if (!viewer) {
       signedIn = undefined
       // Signed out, expired, or revoked: don't leave this account's chats on the device.
-      await forgetSavedState()
+      await import("~/client/lib/dex").then((m) => m.forgetSavedState())
       throw redirect({ to: "/login" })
     }
     keepViewer(viewer)

@@ -43,6 +43,7 @@ interface Fetched extends SkillPreview {
 
 export interface SkillHost {
   readonly sql: SqlStorage
+  readonly skipInit?: boolean
   readonly publish: (skills: SkillInfo[]) => void
   /** The user's GitHub token, if connected: private repos, and GitHub's higher API limit. */
   readonly githubToken: () => Promise<string | null>
@@ -60,6 +61,7 @@ export class SkillCenter {
   private cachedAutoSection: string | undefined | null = null
 
   constructor(private readonly host: SkillHost) {
+    if (host.skipInit) return
     host.sql.exec(`CREATE TABLE IF NOT EXISTS dex_skills (id TEXT PRIMARY KEY, data TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)`)
     host.sql.exec(`CREATE TABLE IF NOT EXISTS dex_session_skills (session_id TEXT NOT NULL, skill_id TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (session_id, skill_id))`)
   }

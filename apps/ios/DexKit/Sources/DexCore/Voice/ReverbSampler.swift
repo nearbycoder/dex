@@ -172,16 +172,20 @@ public enum ReverbSampler {
         let rms = sqrt(totalEnergy / Double(count * window))
         let gain = 0.1 / max(rms, 1e-8)
 
+        // Precompute linear squared energy threshold outside the 10 ms window loop (eliminates sqrt/log10 per window).
+        let rmsFloor = max(0.0, pow(10.0, defaultSilenceThreshold / 20.0) - 1e-10)
+        let energyThreshold = rmsFloor * rmsFloor * Double(window)
+        let gainSq = gain * gain
         var loud: [Int] = []
         loud.reserveCapacity(count)
         for w in 0..<count {
             var sq = 0.0
             let base = w * window
             for i in base..<(base + window) {
-                let s = Double(audio[i]) * gain
+                let s = Double(audio[i])
                 sq += s * s
             }
-            if 20.0 * log10(sqrt(sq / Double(window)) + 1e-10) >= defaultSilenceThreshold {
+            if sq * gainSq >= energyThreshold {
                 loud.append(w)
             }
         }
@@ -214,8 +218,8 @@ public enum ReverbSampler {
         let cutSamples = Int(floor(endCut * Double(sampleRate)))
         let clipEnd = max(0, audio.count - cutSamples)
         guard clipEnd > 0 else { return [] }
-        let clip = Array(audio[0..<clipEnd])
-        var trimmed = trimSilence(clip, sampleRate: sampleRate, threshold: silenceThreshold, keep: keep)
+        // Slice once via trimSilenceRange instead of copying the full ~1.9 MB buffer twice.
+        var trimmed = trimSilenceSlice(audio[0..<clipEnd], sampleRate: sampleRate, threshold: silenceThreshold, keep: keep)
         limitPeak(&trimmed)
         applySoftEdges(&trimmed, sampleRate: sampleRate)
         return trimmed
@@ -240,27 +244,39 @@ public enum ReverbSampler {
         threshold: Double = defaultSilenceThreshold,
         keep: Double = defaultKeep
     ) -> [Float] {
-        let window = sampleRate / 100
-        guard window > 0 else { return audio }
-        let windows = audio.count / window
-        guard windows > 0 else { return audio }
+        trimSilenceSlice(audio[...], sampleRate: sampleRate, threshold: threshold, keep: keep)
+    }
 
+    private static func trimSilenceSlice(
+        _ audio: ArraySlice<Float>,
+        sampleRate: Int,
+        threshold: Double,
+        keep: Double
+    ) -> [Float] {
+        let window = sampleRate / 100
+        guard window > 0 else { return Array(audio) }
+        let windows = audio.count / window
+        guard windows > 0 else { return Array(audio) }
+
+        let rmsFloor = max(0.0, pow(10.0, threshold / 20.0) - 1e-10)
+        let energyThreshold = rmsFloor * rmsFloor * Double(window)
+        let origin = audio.startIndex
         var sounds: [(first: Int, last: Int, loud: Int)] = []
         for w in 0..<windows {
             var energy = 0.0
-            let base = w * window
+            let base = origin + w * window
             for i in base..<(base + window) {
                 let s = Double(audio[i])
                 energy += s * s
             }
-            if 20.0 * log10(sqrt(energy / Double(window)) + 1e-10) < threshold { continue }
+            if energy < energyThreshold { continue }
             if let last = sounds.last, w - last.last <= soundGapWindows {
                 sounds[sounds.count - 1] = (last.first, w, last.loud + 1)
             } else {
                 sounds.append((w, w, 1))
             }
         }
-        guard !sounds.isEmpty else { return audio }
+        guard !sounds.isEmpty else { return Array(audio) }
 
         if sounds.count > 1, sounds[0].loud <= blipWindows { sounds.removeFirst() }
         if sounds.count > 1, sounds[sounds.count - 1].loud <= blipWindows { sounds.removeLast() }
@@ -268,8 +284,8 @@ public enum ReverbSampler {
         let margin = roundHalfEven(keep * 100.0)
         let start = max(sounds[0].first - margin, 0) * window
         let end = min((sounds[sounds.count - 1].last + 1 + margin) * window, audio.count)
-        guard start < end else { return audio }
-        return Array(audio[start..<end])
+        guard start < end else { return Array(audio) }
+        return Array(audio[(origin + start)..<(origin + end)])
     }
 
     /// Scales down audio exceeding `peakLimit` (0.99) so it never clips.

@@ -14,6 +14,10 @@ data class Token(val t: T, val v: Any? = null)
 
 /** Tokenizes OpenUI Lang source (parser/lexer.ts): newlines are significant, everything else unknown is skipped. */
 object Lexer {
+    private val AFTER_VALUE_TOKENS = java.util.EnumSet.of(
+        T.Num, T.Str, T.Ident, T.Type, T.RParen, T.RBrack, T.True, T.False, T.Null, T.StateVar, T.BuiltinCall,
+    )
+
     private fun isLower(c: Char) = c in 'a'..'z'
     private fun isUpper(c: Char) = c in 'A'..'Z'
     private fun isDigit(c: Char) = c in '0'..'9'
@@ -82,16 +86,30 @@ object Lexer {
                     val start = i
                     i++
                     var closed = false
+                    var hasEscape = false
+                    var hasControl = false
                     while (i < n) {
-                        if (src[i] == '\\') i += 2
-                        else if (src[i] == '"') {
+                        val ch = src[i]
+                        if (ch == '\\') {
+                            hasEscape = true
+                            i += 2
+                        } else if (ch == '"') {
                             i++
                             closed = true
                             break
-                        } else i++
+                        } else {
+                            if (ch < ' ') hasControl = true
+                            i++
+                        }
                     }
-                    val raw = src.substring(start, minOf(i, n))
-                    tokens += Token(T.Str, jsonString(if (closed) raw else "$raw\"") ?: raw.removePrefix("\"").removeSuffix("\""))
+                    val end = minOf(i, n)
+                    val value = if (!hasEscape && !hasControl) {
+                        src.substring(start + 1, if (closed) end - 1 else end)
+                    } else {
+                        val raw = src.substring(start, end)
+                        jsonString(if (closed) raw else "$raw\"") ?: raw.removePrefix("\"").removeSuffix("\"")
+                    }
+                    tokens += Token(T.Str, value)
                     continue
                 }
                 '\'' -> {
@@ -124,7 +142,7 @@ object Lexer {
             }
             if (c == '-') {
                 val prev = tokens.lastOrNull()?.t
-                val afterValue = prev in setOf(T.Num, T.Str, T.Ident, T.Type, T.RParen, T.RBrack, T.True, T.False, T.Null, T.StateVar, T.BuiltinCall)
+                val afterValue = prev != null && prev in AFTER_VALUE_TOKENS
                 if (afterValue || !(i + 1 < n && isDigit(src[i + 1]))) {
                     single(T.Minus)
                     continue

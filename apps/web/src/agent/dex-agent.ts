@@ -257,6 +257,43 @@ const DEFAULT_SETTINGS: DexSettings = {
   vmMinutes: 5
 }
 
+/** Current SQLite schema version for DexAgent + its sub-modules; bump whenever DDL or one-time table migrations change. */
+const DEX_SCHEMA_VERSION = "2"
+
+/** Fast zero-allocation estimator for JSON.stringify(value).length (used to bound chat history snapshots). */
+const estimateJsonLength = (value: unknown): number => {
+  if (value === null) return 4
+  switch (typeof value) {
+    case "string":
+      return value.length + 2
+    case "number":
+      return 12
+    case "boolean":
+      return value ? 4 : 5
+    case "object": {
+      if (Array.isArray(value)) {
+        let len = 2
+        for (let i = 0; i < value.length; i++) {
+          if (i > 0) len++
+          len += estimateJsonLength(value[i])
+        }
+        return len
+      }
+      let len = 2
+      let first = true
+      for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+        if (v === undefined) continue
+        if (!first) len++
+        first = false
+        len += k.length + 3 + estimateJsonLength(v)
+      }
+      return len
+    }
+    default:
+      return 0
+  }
+}
+
 interface SessionRow {
   id: string
   title: string
@@ -473,6 +510,16 @@ export class DexAgent extends Agent<Env, DexState> {
     vpns: []
   }
 
+  /** True when dex_meta already records DEX_SCHEMA_VERSION, letting sub-modules skip ~70 DDL/PRAGMA checks on DO wake. */
+  private readonly schemaReady: boolean = (() => {
+    try {
+      this.ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS dex_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`)
+      return this.ctx.storage.sql.exec<{ value: string }>(`SELECT value FROM dex_meta WHERE key = 'schema_version'`).toArray()[0]?.value === DEX_SCHEMA_VERSION
+    } catch {
+      return false
+    }
+  })()
+
   readonly runtime = ManagedRuntime.make(
     AgentLayer(
       this.env,
@@ -482,9 +529,9 @@ export class DexAgent extends Agent<Env, DexState> {
       })
     )
   )
-  readonly workspace = new Workspace(this.ctx.storage, { onChange: (change) => this.searchIndex.fileChanged(change) })
+  readonly workspace = new Workspace(this.ctx.storage, { onChange: (change) => this.searchIndex.fileChanged(change), skipInit: this.schemaReady })
   readonly registry = createRegistry()
-  readonly ledger = new UsageLedger(this.ctx.storage.sql)
+  readonly ledger = new UsageLedger(this.ctx.storage.sql, { skipInit: this.schemaReady })
   /** Cloudflare analytics by date range, cached briefly to stay under GraphQL rate limits. */
   private readonly cloudflareCache = new Map<string, { at: number; days: Map<string, CloudflareDay> | null; error: string | null }>()
   /** What each installed MCP extension was built from, so unchanged servers aren't reinstalled. */
@@ -508,6 +555,7 @@ export class DexAgent extends Agent<Env, DexState> {
 
   readonly push = new PushCenter({
     sql: this.ctx.storage.sql,
+    skipInit: this.schemaReady,
     publicKey: (this.env as unknown as Record<string, string | undefined>).VAPID_PUBLIC_KEY,
     privateKey: (this.env as unknown as Record<string, string | undefined>).VAPID_PRIVATE_KEY,
     subject: () => this.appOrigin() ?? "https://dex.invalid",
@@ -519,6 +567,7 @@ export class DexAgent extends Agent<Env, DexState> {
   /** Who may run app operations (chats and MCP tokens), confirmations, and the audit log. */
   readonly access: AccessCenter = new AccessCenter({
     sql: this.ctx.storage.sql,
+    skipInit: this.schemaReady,
     operations: this,
     state: () => this.state,
     publish: (access) => this.publish({ access }),
@@ -534,11 +583,12 @@ export class DexAgent extends Agent<Env, DexState> {
   })
 
   /** Full-text search index over chats, workspace files, agents, spaces, sidekicks, and MCP servers. */
-  readonly searchIndex = new SearchIndex(this.ctx.storage.sql)
+  readonly searchIndex = new SearchIndex(this.ctx.storage.sql, { skipInit: this.schemaReady })
 
   /** Signed inbound webhooks that trigger chats, spaces, or agents from external systems. */
   readonly webhooks: WebhookCenter = new WebhookCenter({
     sql: this.ctx.storage.sql,
+    skipInit: this.schemaReady,
     userId: () => this.name,
     encrypt: (plain) => this.runtime.runPromise(Keys.use((keys) => keys.encrypt(plain))),
     decrypt: (sealed) => this.runtime.runPromise(Keys.use((keys) => keys.decrypt(sealed))),
@@ -571,6 +621,7 @@ export class DexAgent extends Agent<Env, DexState> {
   /** Videos, audio, and images chats share from their VMs, stored in R2. */
   readonly media: MediaCenter = new MediaCenter({
     sql: this.ctx.storage.sql,
+    skipInit: this.schemaReady,
     bucket: (this.env as unknown as { MEDIA?: R2Bucket }).MEDIA,
     userId: () => this.name,
     sign: (payload) => this.runtime.runPromise(Keys.use((keys) => keys.sign(payload)))
@@ -579,6 +630,7 @@ export class DexAgent extends Agent<Env, DexState> {
   /** Skills chats can use: installed from skills.sh or written here. */
   readonly skills: SkillCenter = new SkillCenter({
     sql: this.ctx.storage.sql,
+    skipInit: this.schemaReady,
     publish: (skills) => this.publish({ skills }),
     githubToken: async () => (await this.githubCredentials())?.token ?? null
   })
@@ -596,6 +648,7 @@ export class DexAgent extends Agent<Env, DexState> {
   /** Secrets typed into chats' password fields: the chats only ever see placeholders. */
   readonly secrets: SecretVault = new SecretVault({
     sql: this.ctx.storage.sql,
+    skipInit: this.schemaReady,
     encrypt: (value) => this.runtime.runPromise(Keys.use((keys) => keys.encrypt(value))),
     decrypt: (sealed) => this.runtime.runPromise(Keys.use((keys) => keys.decrypt(sealed)).pipe(Effect.option)).then(Option.getOrNull)
   })
@@ -603,6 +656,7 @@ export class DexAgent extends Agent<Env, DexState> {
   /** Secrets saved in Settings that every chat's VM gets as environment variables. */
   readonly accountSecrets: AccountSecrets = new AccountSecrets({
     sql: this.ctx.storage.sql,
+    skipInit: this.schemaReady,
     encrypt: (value) => this.runtime.runPromise(Keys.use((keys) => keys.encrypt(value))),
     decrypt: (sealed) => this.runtime.runPromise(Keys.use((keys) => keys.decrypt(sealed)).pipe(Effect.option)).then(Option.getOrNull),
     publish: (secrets) => this.publish({ secrets })
@@ -610,6 +664,7 @@ export class DexAgent extends Agent<Env, DexState> {
   /** VPNs (Secrets page) a chat's VM browser can go through. */
   readonly vpns = new VpnStore({
     sql: this.ctx.storage.sql,
+    skipInit: this.schemaReady,
     encrypt: (value) => this.runtime.runPromise(Keys.use((keys) => keys.encrypt(value))),
     decrypt: (sealed) => this.runtime.runPromise(Keys.use((keys) => keys.decrypt(sealed)).pipe(Effect.option)).then(Option.getOrNull),
     publish: (vpns) => this.publish({ vpns })
@@ -618,9 +673,9 @@ export class DexAgent extends Agent<Env, DexState> {
   private readonly vmSecretsVersion = new Map<string, number>()
 
   /** Messages sent while their chat was busy, sent one per finished run. */
-  readonly messageQueue = new MessageQueue(this.ctx.storage.sql)
+  readonly messageQueue = new MessageQueue(this.ctx.storage.sql, { skipInit: this.schemaReady })
   /** Generated UIs' saved state, the board's pinned panels, and notes for chats about what you did in their UI. */
-  readonly uiCards = new UiCards(this.ctx.storage.sql)
+  readonly uiCards = new UiCards(this.ctx.storage.sql, { skipInit: this.schemaReady })
   /** Chats whose next queued message is being sent, so two finishing runs don't send two. */
   private readonly draining = new Set<string>()
 
@@ -713,87 +768,102 @@ export class DexAgent extends Agent<Env, DexState> {
   /** Per-agent immutable model catalog (avoids mutating isolate-global state shared across users). */
   private catalog: ModelCatalogView = createModelCatalog(BUILT_IN_MODELS)
 
-  /** Live event streams, by WebSocket connection id. They live in memory; clients re-subscribe after an eviction. */
-  private readonly subscriptions = new Map<string, { sessionId: string; stream: ConversationWatch }>()
+  /** Live event streams: one shared ConversationWatch per active sessionId, multiplexed across subscribed connections. */
+  private readonly subscriptions = new Map<string, string>()
+  private readonly sessionWatches = new Map<string, { stream: ConversationWatch; connections: Set<string>; latestView: ConversationWatch["value"] }>()
   private readonly subscribing = new Map<string, Promise<void>>()
+
+  /** In-memory caches to avoid repeated SQLite reads, JSON.parse, and 48 KB avatarHash scans on every LLM turn. */
+  private cachedAgentName: string | undefined
+  private agentNamePersisted = false
+  private agentsCache: Map<string, AgentProfile> | null = null
+  private charactersCache: Map<string, CharacterProfile> | null = null
+  private projectsCache: Map<string, ProjectProfile> | null = null
+  private spacesCache: Map<string, SpaceProfile> | null = null
+  private spacesBySessionCache: Map<string, SpaceProfile> | null = null
+  private readonly sessionLinksCache = new Map<string, { agentId: string | null; characterId: string | null; projectId: string | null; spaceId: string | null } | null>()
+  private readonly vmWorkerCache = new Map<string, { chatId: string; vm: number } | null>()
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env)
-    ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS dex_sessions (
-      id TEXT PRIMARY KEY, title TEXT NOT NULL, model TEXT NOT NULL, thinking TEXT NOT NULL,
-      created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)`)
-    ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS dex_secrets (name TEXT PRIMARY KEY, value TEXT NOT NULL)`)
-    ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS dex_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`)
-    ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS dex_agents (
-      id TEXT PRIMARY KEY, data TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)`)
-    // Chats remember the agent they were started with (added to databases created before agents existed).
-    const sessionColumns = ctx.storage.sql.exec<{ name: string }>(`PRAGMA table_info(dex_sessions)`).toArray().map((column) => column.name)
-    if (!sessionColumns.includes("agent_id")) ctx.storage.sql.exec(`ALTER TABLE dex_sessions ADD COLUMN agent_id TEXT`)
-    if (!sessionColumns.includes("mcp_servers")) ctx.storage.sql.exec(`ALTER TABLE dex_sessions ADD COLUMN mcp_servers TEXT`)
-    if (!sessionColumns.includes("project_id")) ctx.storage.sql.exec(`ALTER TABLE dex_sessions ADD COLUMN project_id TEXT`)
-    if (!sessionColumns.includes("muted")) ctx.storage.sql.exec(`ALTER TABLE dex_sessions ADD COLUMN muted INTEGER`)
-    // The chat that started this one through app_create_session, if any.
-    if (!sessionColumns.includes("parent_id")) ctx.storage.sql.exec(`ALTER TABLE dex_sessions ADD COLUMN parent_id TEXT`)
-    // Inbox triage: settled (done for now) and snoozed (hidden until a time).
-    if (!sessionColumns.includes("settled_at")) ctx.storage.sql.exec(`ALTER TABLE dex_sessions ADD COLUMN settled_at INTEGER`)
-    if (!sessionColumns.includes("snoozed_until")) ctx.storage.sql.exec(`ALTER TABLE dex_sessions ADD COLUMN snoozed_until INTEGER`)
-    // The saved VPN its VMs' browser goes through (vpn.ts).
-    if (!sessionColumns.includes("vpn_id")) ctx.storage.sql.exec(`ALTER TABLE dex_sessions ADD COLUMN vpn_id TEXT`)
-    // A character's conversations (the current one and any from before Start over).
-    if (!sessionColumns.includes("character_id")) ctx.storage.sql.exec(`ALTER TABLE dex_sessions ADD COLUMN character_id TEXT`)
-    // Unread: when a reply last finished (and how it began), and when you last looked.
-    if (!sessionColumns.includes("reply_at")) {
-      ctx.storage.sql.exec(`ALTER TABLE dex_sessions ADD COLUMN reply_at INTEGER`)
-      ctx.storage.sql.exec(`ALTER TABLE dex_sessions ADD COLUMN read_at INTEGER`)
-      ctx.storage.sql.exec(`ALTER TABLE dex_sessions ADD COLUMN last_reply TEXT`)
+    if (!this.schemaReady) {
+      ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS dex_sessions (
+        id TEXT PRIMARY KEY, title TEXT NOT NULL, model TEXT NOT NULL, thinking TEXT NOT NULL,
+        created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)`)
+      ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS dex_secrets (name TEXT PRIMARY KEY, value TEXT NOT NULL)`)
+      ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS dex_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`)
+      ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS dex_agents (
+        id TEXT PRIMARY KEY, data TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)`)
+      // Chats remember the agent they were started with (added to databases created before agents existed).
+      const sessionColumns = ctx.storage.sql.exec<{ name: string }>(`PRAGMA table_info(dex_sessions)`).toArray().map((column) => column.name)
+      if (!sessionColumns.includes("agent_id")) ctx.storage.sql.exec(`ALTER TABLE dex_sessions ADD COLUMN agent_id TEXT`)
+      if (!sessionColumns.includes("mcp_servers")) ctx.storage.sql.exec(`ALTER TABLE dex_sessions ADD COLUMN mcp_servers TEXT`)
+      if (!sessionColumns.includes("project_id")) ctx.storage.sql.exec(`ALTER TABLE dex_sessions ADD COLUMN project_id TEXT`)
+      if (!sessionColumns.includes("muted")) ctx.storage.sql.exec(`ALTER TABLE dex_sessions ADD COLUMN muted INTEGER`)
+      // The chat that started this one through app_create_session, if any.
+      if (!sessionColumns.includes("parent_id")) ctx.storage.sql.exec(`ALTER TABLE dex_sessions ADD COLUMN parent_id TEXT`)
+      // Inbox triage: settled (done for now) and snoozed (hidden until a time).
+      if (!sessionColumns.includes("settled_at")) ctx.storage.sql.exec(`ALTER TABLE dex_sessions ADD COLUMN settled_at INTEGER`)
+      if (!sessionColumns.includes("snoozed_until")) ctx.storage.sql.exec(`ALTER TABLE dex_sessions ADD COLUMN snoozed_until INTEGER`)
+      // The saved VPN its VMs' browser goes through (vpn.ts).
+      if (!sessionColumns.includes("vpn_id")) ctx.storage.sql.exec(`ALTER TABLE dex_sessions ADD COLUMN vpn_id TEXT`)
+      // A character's conversations (the current one and any from before Start over).
+      if (!sessionColumns.includes("character_id")) ctx.storage.sql.exec(`ALTER TABLE dex_sessions ADD COLUMN character_id TEXT`)
+      // Unread: when a reply last finished (and how it began), and when you last looked.
+      if (!sessionColumns.includes("reply_at")) {
+        ctx.storage.sql.exec(`ALTER TABLE dex_sessions ADD COLUMN reply_at INTEGER`)
+        ctx.storage.sql.exec(`ALTER TABLE dex_sessions ADD COLUMN read_at INTEGER`)
+        ctx.storage.sql.exec(`ALTER TABLE dex_sessions ADD COLUMN last_reply TEXT`)
+      }
+      // Spaces: a coordinator chat and its threads (chats that point back at the space).
+      if (!sessionColumns.includes("space_id")) ctx.storage.sql.exec(`ALTER TABLE dex_sessions ADD COLUMN space_id TEXT`)
+      if (!sessionColumns.includes("last_failed")) ctx.storage.sql.exec(`ALTER TABLE dex_sessions ADD COLUMN last_failed INTEGER`)
+      ctx.storage.sql.exec(`CREATE INDEX IF NOT EXISTS dex_sessions_updated ON dex_sessions (updated_at DESC)`)
+      ctx.storage.sql.exec(`CREATE INDEX IF NOT EXISTS dex_sessions_space ON dex_sessions (space_id)`)
+      ctx.storage.sql.exec(`CREATE INDEX IF NOT EXISTS dex_sessions_character ON dex_sessions (character_id)`)
+      ctx.storage.sql.exec(`CREATE INDEX IF NOT EXISTS dex_sessions_agent ON dex_sessions (agent_id)`)
+      ctx.storage.sql.exec(`CREATE INDEX IF NOT EXISTS dex_sessions_project ON dex_sessions (project_id)`)
+      ctx.storage.sql.exec(`CREATE INDEX IF NOT EXISTS dex_sessions_vpn ON dex_sessions (vpn_id)`)
+      ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS dex_spaces (
+        id TEXT PRIMARY KEY, data TEXT NOT NULL, session_id TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)`)
+      ctx.storage.sql.exec(`CREATE INDEX IF NOT EXISTS dex_spaces_session ON dex_spaces (session_id)`)
+      ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS dex_characters (
+        id TEXT PRIMARY KEY, data TEXT NOT NULL, session_id TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)`)
+      ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS dex_voices (
+        id TEXT PRIMARY KEY, name TEXT NOT NULL, language TEXT NOT NULL, transcript TEXT NOT NULL,
+        frames INTEGER NOT NULL, speech_frames INTEGER NOT NULL, duration REAL NOT NULL,
+        codes_b64 TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)`)
+      ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS dex_sidekick_relays (
+        id TEXT PRIMARY KEY, from_session_id TEXT NOT NULL, from_label TEXT NOT NULL,
+        to_session_id TEXT NOT NULL, to_label TEXT NOT NULL, depth INTEGER NOT NULL DEFAULT 1,
+        created_at INTEGER NOT NULL)`)
+      ctx.storage.sql.exec(`CREATE INDEX IF NOT EXISTS dex_sidekick_relays_to ON dex_sidekick_relays (to_session_id, created_at)`)
+      const relayColumns = ctx.storage.sql.exec<{ name: string }>(`PRAGMA table_info(dex_sidekick_relays)`).toArray().map((column) => column.name)
+      if (!relayColumns.includes("operation_id")) ctx.storage.sql.exec(`ALTER TABLE dex_sidekick_relays ADD COLUMN operation_id TEXT`)
+      ctx.storage.sql.exec(`CREATE INDEX IF NOT EXISTS dex_sidekick_relays_from ON dex_sidekick_relays (from_session_id, created_at)`)
+      ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS dex_projects (
+        id TEXT PRIMARY KEY, data TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)`)
+      migrateVmTables(ctx.storage.sql)
+      // vm_agents' helpers (hidden conversations, each working on one VM of a chat) and vm_start's saved copies.
+      ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS dex_vm_agents (
+        conversation_id TEXT PRIMARY KEY, chat_id TEXT NOT NULL, vm INTEGER NOT NULL, created_at INTEGER NOT NULL)`)
+      ctx.storage.sql.exec(`CREATE INDEX IF NOT EXISTS dex_vm_agents_chat ON dex_vm_agents (chat_id, vm, created_at DESC)`)
+      ctx.storage.sql.exec(`CREATE INDEX IF NOT EXISTS dex_vm_agents_created ON dex_vm_agents (created_at DESC)`)
+      ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS dex_vm_copies (snapshot TEXT PRIMARY KEY, made_at INTEGER NOT NULL)`)
+      const helperColumns = ctx.storage.sql.exec<{ name: string }>(`PRAGMA table_info(dex_vm_agents)`).toArray().map((column) => column.name)
+      if (!helperColumns.includes("status")) {
+        ctx.storage.sql.exec(`ALTER TABLE dex_vm_agents ADD COLUMN status TEXT NOT NULL DEFAULT 'finished'`)
+        ctx.storage.sql.exec(`ALTER TABLE dex_vm_agents ADD COLUMN task TEXT NOT NULL DEFAULT ''`)
+        ctx.storage.sql.exec(`ALTER TABLE dex_vm_agents ADD COLUMN started_at INTEGER`)
+        ctx.storage.sql.exec(`ALTER TABLE dex_vm_agents ADD COLUMN ended_at INTEGER`)
+      }
+      adoptSharedVm(ctx.storage.sql)
+      ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS dex_mcp (
+        id TEXT PRIMARY KEY, data TEXT NOT NULL, headers TEXT, tools TEXT NOT NULL DEFAULT '[]',
+        created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)`)
+      ctx.storage.sql.exec(`INSERT OR REPLACE INTO dex_meta (key, value) VALUES ('schema_version', ?)`, DEX_SCHEMA_VERSION)
     }
-    // Spaces: a coordinator chat and its threads (chats that point back at the space).
-    if (!sessionColumns.includes("space_id")) ctx.storage.sql.exec(`ALTER TABLE dex_sessions ADD COLUMN space_id TEXT`)
-    if (!sessionColumns.includes("last_failed")) ctx.storage.sql.exec(`ALTER TABLE dex_sessions ADD COLUMN last_failed INTEGER`)
-    ctx.storage.sql.exec(`CREATE INDEX IF NOT EXISTS dex_sessions_updated ON dex_sessions (updated_at DESC)`)
-    ctx.storage.sql.exec(`CREATE INDEX IF NOT EXISTS dex_sessions_space ON dex_sessions (space_id)`)
-    ctx.storage.sql.exec(`CREATE INDEX IF NOT EXISTS dex_sessions_character ON dex_sessions (character_id)`)
-    ctx.storage.sql.exec(`CREATE INDEX IF NOT EXISTS dex_sessions_agent ON dex_sessions (agent_id)`)
-    ctx.storage.sql.exec(`CREATE INDEX IF NOT EXISTS dex_sessions_project ON dex_sessions (project_id)`)
-    ctx.storage.sql.exec(`CREATE INDEX IF NOT EXISTS dex_sessions_vpn ON dex_sessions (vpn_id)`)
-    ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS dex_spaces (
-      id TEXT PRIMARY KEY, data TEXT NOT NULL, session_id TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)`)
-    ctx.storage.sql.exec(`CREATE INDEX IF NOT EXISTS dex_spaces_session ON dex_spaces (session_id)`)
-    ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS dex_characters (
-      id TEXT PRIMARY KEY, data TEXT NOT NULL, session_id TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)`)
-    ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS dex_voices (
-      id TEXT PRIMARY KEY, name TEXT NOT NULL, language TEXT NOT NULL, transcript TEXT NOT NULL,
-      frames INTEGER NOT NULL, speech_frames INTEGER NOT NULL, duration REAL NOT NULL,
-      codes_b64 TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)`)
-    ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS dex_sidekick_relays (
-      id TEXT PRIMARY KEY, from_session_id TEXT NOT NULL, from_label TEXT NOT NULL,
-      to_session_id TEXT NOT NULL, to_label TEXT NOT NULL, depth INTEGER NOT NULL DEFAULT 1,
-      created_at INTEGER NOT NULL)`)
-    ctx.storage.sql.exec(`CREATE INDEX IF NOT EXISTS dex_sidekick_relays_to ON dex_sidekick_relays (to_session_id, created_at)`)
-    const relayColumns = ctx.storage.sql.exec<{ name: string }>(`PRAGMA table_info(dex_sidekick_relays)`).toArray().map((column) => column.name)
-    if (!relayColumns.includes("operation_id")) ctx.storage.sql.exec(`ALTER TABLE dex_sidekick_relays ADD COLUMN operation_id TEXT`)
-    ctx.storage.sql.exec(`CREATE INDEX IF NOT EXISTS dex_sidekick_relays_from ON dex_sidekick_relays (from_session_id, created_at)`)
-    ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS dex_projects (
-      id TEXT PRIMARY KEY, data TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)`)
-    migrateVmTables(ctx.storage.sql)
-    // vm_agents' helpers (hidden conversations, each working on one VM of a chat) and vm_start's saved copies.
-    ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS dex_vm_agents (
-      conversation_id TEXT PRIMARY KEY, chat_id TEXT NOT NULL, vm INTEGER NOT NULL, created_at INTEGER NOT NULL)`)
-    ctx.storage.sql.exec(`CREATE INDEX IF NOT EXISTS dex_vm_agents_chat ON dex_vm_agents (chat_id, vm, created_at DESC)`)
-    ctx.storage.sql.exec(`CREATE INDEX IF NOT EXISTS dex_vm_agents_created ON dex_vm_agents (created_at DESC)`)
-    ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS dex_vm_copies (snapshot TEXT PRIMARY KEY, made_at INTEGER NOT NULL)`)
-    const helperColumns = ctx.storage.sql.exec<{ name: string }>(`PRAGMA table_info(dex_vm_agents)`).toArray().map((column) => column.name)
-    if (!helperColumns.includes("status")) {
-      ctx.storage.sql.exec(`ALTER TABLE dex_vm_agents ADD COLUMN status TEXT NOT NULL DEFAULT 'finished'`)
-      ctx.storage.sql.exec(`ALTER TABLE dex_vm_agents ADD COLUMN task TEXT NOT NULL DEFAULT ''`)
-      ctx.storage.sql.exec(`ALTER TABLE dex_vm_agents ADD COLUMN started_at INTEGER`)
-      ctx.storage.sql.exec(`ALTER TABLE dex_vm_agents ADD COLUMN ended_at INTEGER`)
-    }
-    adoptSharedVm(ctx.storage.sql)
     for (const key of storedVmKeys(ctx.storage.sql)) this.vmFor(key)
-    ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS dex_mcp (
-      id TEXT PRIMARY KEY, data TEXT NOT NULL, headers TEXT, tools TEXT NOT NULL DEFAULT '[]',
-      created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)`)
     // The model list this agent last looked up, if it was made by this build (a new build's built-in list wins
     // until the next lookup, which onStart starts at once). Kept per agent instance to prevent cross-tenant bleed.
     const catalog = this.storedCatalog()
@@ -815,8 +885,8 @@ export class DexAgent extends Agent<Env, DexState> {
       if (settings.vmMinutes === 30) settings.vmMinutes = 5
       this.ctx.storage.sql.exec(`INSERT INTO dex_meta (key, value) VALUES ('vm_idle_default_5', '1')`)
     }
-    this.publish({ settings })
     this.batchPublish(() => {
+      this.publish({ settings })
       this.refreshBoatStatus()
       this.publishVms()
       this.refreshProjects()
@@ -845,8 +915,7 @@ export class DexAgent extends Agent<Env, DexState> {
       this.refreshCommandCodeStatus()
       this.refreshOpenRouterStatus()
     })
-    await this.refreshClineStatus()
-    await this.refreshSessions()
+    await Promise.all([this.refreshClineStatus(), this.refreshSessions()])
     this.ctx.waitUntil(this.refreshModels().catch(() => undefined))
     void this.backfillUsage()
     this.ctx.waitUntil(this.redrawSidekickFaces().catch((error) => console.warn("Couldn't redraw sidekicks' faces:", error)))
@@ -1331,6 +1400,10 @@ export class DexAgent extends Agent<Env, DexState> {
             snoozedUntil: row.snoozed_until ?? null,
             vpnId: row.vpn_id ?? null
           }))
+        this.sessionLinksCache.clear()
+        for (const s of sessions) {
+          this.sessionLinksCache.set(s.id, { agentId: s.agentId, characterId: s.characterId, projectId: s.projectId, spaceId: s.spaceId ?? null })
+        }
         this.publish({ sessions })
       } while (this.sessionsRefreshQueued)
     })().finally(() => {
@@ -1424,14 +1497,27 @@ export class DexAgent extends Agent<Env, DexState> {
   private isOwner() {
     const env = this.env as unknown as Record<string, string | undefined>
     const owner = (env.ALLOWED_GITHUB_USERS ?? "").split(",")[0]?.trim().toLowerCase()
-    let name: string | undefined
-    try {
-      name = this.name
-      if (name) {
-        this.ctx.storage.sql.exec(`INSERT OR REPLACE INTO dex_meta (key, value) VALUES ('agent_name', ?)`, name)
+    let name = this.cachedAgentName
+    if (!name) {
+      try {
+        name = this.name
+        if (name) {
+          this.cachedAgentName = name
+          if (!this.agentNamePersisted) {
+            const stored = this.ctx.storage.sql.exec<{ value: string }>(`SELECT value FROM dex_meta WHERE key = 'agent_name'`).toArray()[0]?.value
+            if (stored !== name) {
+              this.ctx.storage.sql.exec(`INSERT OR REPLACE INTO dex_meta (key, value) VALUES ('agent_name', ?)`, name)
+            }
+            this.agentNamePersisted = true
+          }
+        }
+      } catch {
+        name = this.ctx.storage.sql.exec<{ value: string }>(`SELECT value FROM dex_meta WHERE key = 'agent_name'`).toArray()[0]?.value
+        if (name) {
+          this.cachedAgentName = name
+          this.agentNamePersisted = true
+        }
       }
-    } catch {
-      name = this.ctx.storage.sql.exec<{ value: string }>(`SELECT value FROM dex_meta WHERE key = 'agent_name'`).toArray()[0]?.value
     }
     if (!name) return false
     return (owner ? name === `user-${owner}` : false) || (/^(true|1|yes|on)$/i.test(env.DEV_LOGIN ?? "") && name === "dev")
@@ -1898,6 +1984,7 @@ export class DexAgent extends Agent<Env, DexState> {
       `INSERT INTO dex_sessions (id, title, model, thinking, created_at, updated_at, agent_id, mcp_servers, project_id, character_id, space_id, muted, vpn_id) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       session.id, title, model, thinking, now, now, agent?.id ?? null, JSON.stringify(mcpServers), project?.id ?? null, characterId, spaceId, muted, vpnId
     )
+    this.sessionLinksCache.set(session.id, { agentId: agent?.id ?? null, characterId, projectId: project?.id ?? null, spaceId })
     await this.refreshSessions()
     // A project chat will need its VM, so it starts now and is set up (repos, setup script) by the time the
     // model wants it. Other chats get a VM only when the model first uses one.
@@ -1978,14 +2065,18 @@ export class DexAgent extends Agent<Env, DexState> {
     // Sending something picks a stopped chat back up: this message goes now, and the queue after it.
     const held = this.messageQueue.held(sessionId)
     this.messageQueue.release(sessionId)
+    const hasQueued = this.messageQueue.has(sessionId)
+    const busy = isVoiceCall || !held ? (hasQueued ? false : await this.isBusy(sessionId)) : false
     // On a live voice call, speaking again while an older reply is still generating means the user barged in /
     // interrupted: cancel the stale in-flight run & queue immediately so the new spoken turn answers with zero stall.
-    if (isVoiceCall && ((await this.isBusy(sessionId)) || this.messageQueue.list(sessionId).length > 0)) {
-      for (const queued of this.messageQueue.list(sessionId)) this.messageQueue.remove(sessionId, queued.id)
+    if (isVoiceCall && (hasQueued || busy)) {
+      if (hasQueued) {
+        for (const queued of this.messageQueue.list(sessionId)) this.messageQueue.remove(sessionId, queued.id)
+      }
       this.publishQueue(sessionId)
       await this.stopHelpers(sessionId)
       await this.harness.session(sessionId).abort().catch(() => false)
-    } else if (!held && ((await this.isBusy(sessionId)) || this.messageQueue.list(sessionId).length > 0)) {
+    } else if (!held && (hasQueued || busy)) {
       // A busy typed chat (or one with messages already waiting) queues it, where it can still be edited or reordered.
       this.messageQueue.add(sessionId, content, files, operationId)
       this.publishQueue(sessionId)
@@ -1993,7 +2084,7 @@ export class DexAgent extends Agent<Env, DexState> {
       await this.drainQueue(sessionId)
       return
     }
-    await this.deliver(sessionId, content, { attachments: files, operationId })
+    await this.deliver(sessionId, content, { attachments: files, operationId, row })
     if (held) this.publishQueue(sessionId)
   }
 
@@ -2005,11 +2096,24 @@ export class DexAgent extends Agent<Env, DexState> {
   }
 
   /** Hands a message to the chat: a new run, or with `steer`, into the run that's going (after its current tool). */
-  private async deliver(sessionId: string, content: string, { steer = false, attachments = [] as readonly ChatAttachment[], operationId = undefined as string | undefined } = {}) {
-    const row = this.ctx.storage.sql.exec<SessionRow>(`SELECT * FROM dex_sessions WHERE id = ?`, sessionId).toArray()[0]
+  private async deliver(
+    sessionId: string,
+    content: string,
+    {
+      steer = false,
+      attachments = [] as readonly ChatAttachment[],
+      operationId = undefined as string | undefined,
+      row: existingRow = undefined as SessionRow | undefined
+    } = {}
+  ) {
+    const row = existingRow ?? this.ctx.storage.sql.exec<SessionRow>(`SELECT * FROM dex_sessions WHERE id = ?`, sessionId).toArray()[0]
     if (!row) return
     // The provider retired this chat's model since its last message: it continues on the default one.
-    if (!this.catalog.findModel(row.model)) await this.configureSession(sessionId, {})
+    let model = row.model
+    if (!this.catalog.findModel(model)) {
+      await this.configureSession(sessionId, {})
+      model = this.ctx.storage.sql.exec<{ model: string }>(`SELECT model FROM dex_sessions WHERE id = ?`, sessionId).toArray()[0]?.model ?? model
+    }
     // `/<name> …` invokes a skill: its instructions join this chat's prompt from this message on.
     const skill = invokedSkill(content)
     if (skill) this.skills.activate(sessionId, skill)
@@ -2055,8 +2159,6 @@ export class DexAgent extends Agent<Env, DexState> {
     })
     // What you did with this chat's UI since your last message, so the chat isn't working from a stale picture.
     const text = withUiNotes(this.uiCards.takeNotes(sessionId), withContext)
-    // Read again: the chat may have just moved to the default model.
-    const model = this.ctx.storage.sql.exec<{ model: string }>(`SELECT model FROM dex_sessions WHERE id = ?`, sessionId).toArray()[0]?.model ?? row.model
     const vision = this.catalog.findModel(model)?.input.includes("image") ?? false
     const receipt = await session.submit(messageContent(text, attachments, vision), { ...(steer && { whenBusy: "steer" as const }), ...(operationId && { operationId }) })
     // It's sent: from here nothing throws, so a queued message is never put back (and sent again) once pi has it.
@@ -2156,11 +2258,16 @@ export class DexAgent extends Agent<Env, DexState> {
   }
 
   private publishQueue(sessionId: string) {
-    const message = this.queueMessage(sessionId)
-    for (const [connectionId, subscription] of this.subscriptions) {
-      if (subscription.sessionId !== sessionId) continue
+    const watchers = this.sessionWatches.get(sessionId)?.connections
+    if (!watchers?.size) return
+    const payload = JSON.stringify(this.queueMessage(sessionId))
+    for (const connectionId of watchers) {
       const connection = this.getConnection(connectionId)
-      if (connection) this.send(connection, message)
+      if (connection) {
+        try {
+          connection.send(payload)
+        } catch {}
+      }
     }
   }
 
@@ -2487,11 +2594,17 @@ export class DexAgent extends Agent<Env, DexState> {
   /** Hides a chat. Pi Durable cannot delete a conversation yet, so its transcript stays in storage. */
   @callable()
   async deleteSession(sessionId: string) {
+    await this.deleteSessionInternal(sessionId, { refresh: true })
+  }
+
+  private async deleteSessionInternal(sessionId: string, { refresh = true } = {}) {
     await this.harness.session(sessionId).abort().catch(() => false)
     this.ctx.storage.sql.exec(`DELETE FROM dex_sessions WHERE id = ?`, sessionId)
+    this.sessionLinksCache.delete(sessionId)
     await this.stopHelpers(sessionId).catch(() => [])
     for (const helper of this.ctx.storage.sql.exec<{ conversation_id: string }>(`SELECT conversation_id FROM dex_vm_agents WHERE chat_id = ?`, sessionId).toArray()) {
       this.silencedHelpers.delete(helper.conversation_id)
+      this.vmWorkerCache.delete(helper.conversation_id)
     }
     this.ctx.storage.sql.exec(`DELETE FROM dex_vm_agents WHERE chat_id = ?`, sessionId)
     this.ctx.storage.sql.exec(`DELETE FROM dex_sidekick_relays WHERE from_session_id = ? OR to_session_id = ?`, sessionId, sessionId)
@@ -2509,13 +2622,14 @@ export class DexAgent extends Agent<Env, DexState> {
     const character = this.loadCharacters().find((candidate) => candidate.sessionId === sessionId)
     if (character) await this.restartCharacter(character.id)
     // A space is its coordinator: deleting that chat ends the space, and its threads stay as ordinary chats.
-    const space = this.loadSpaces().find((candidate) => candidate.sessionId === sessionId)
+    const space = this.coordinatedSpace(sessionId)
     if (space) {
       this.ctx.storage.sql.exec(`DELETE FROM dex_spaces WHERE id = ?`, space.id)
       this.ctx.storage.sql.exec(`UPDATE dex_sessions SET space_id = NULL, muted = NULL WHERE space_id = ?`, space.id)
+      this.sessionLinksCache.clear()
       this.refreshSpaces()
     }
-    await this.refreshSessions()
+    if (refresh) await this.refreshSessions()
     // Its VM goes with it, disk and all (stopped first if it was running; deleting does both), and its media.
     if (this.chatVms(sessionId).length) this.ctx.waitUntil(this.reapOrphanVms())
     this.ctx.waitUntil(this.reapOrphanMedia())
@@ -2594,47 +2708,71 @@ export class DexAgent extends Agent<Env, DexState> {
     }
   }
 
-  /** Streams one chat's Pi events to one connection: a snapshot, then a batch per commit. */
+  /** Streams one chat's Pi events to one connection via a shared per-session ConversationWatch. */
   private subscribe(connection: Connection, sessionId: string, { force = false } = {}): Promise<void> {
     const previous = this.subscribing.get(connection.id) ?? Promise.resolve()
     const next = previous.then(async () => {
-      if (!force && this.subscriptions.get(connection.id)?.sessionId === sessionId) return
+      if (!force && this.subscriptions.get(connection.id) === sessionId) return
       await this.unsubscribe(connection.id)
       if (!this.hasSession(sessionId)) {
         this.send(connection, { type: "dex.error", sessionId, message: "Chat not found" })
         return
       }
-      const stream = await this.harness.session(sessionId).watch()
-      this.subscriptions.set(connection.id, { sessionId, stream })
+      let watch = this.sessionWatches.get(sessionId)
+      if (!watch) {
+        const stream = await this.harness.session(sessionId).watch()
+        const raced = this.sessionWatches.get(sessionId)
+        if (raced) {
+          void stream.stop().catch(() => undefined)
+          watch = raced
+        } else {
+          const created = { stream, connections: new Set<string>(), latestView: stream.value }
+          this.sessionWatches.set(sessionId, created)
+          watch = created
+          stream.start(async (call) => {
+            if (call.kind !== "value") return
+            const events = diffConversationView(created.latestView, call.value)
+            created.latestView = call.value
+            if (events.length === 0) return
+            // Compute slimEvents, history enrichment, and JSON serialization once for all watchers of this chat.
+            const batch = await Promise.all(
+              slimEvents(events).map(async (event) =>
+                event.type === "snapshot" ? (await this.withHistory(sessionId, withoutImages(event), call.value.before)).snapshot : event
+              )
+            )
+            const payload = JSON.stringify({ type: "dex.events", sessionId, events: batch })
+            for (const connId of [...created.connections]) {
+              const target = this.getConnection(connId)
+              let ok = false
+              if (target) {
+                try {
+                  target.send(payload)
+                  ok = true
+                } catch {}
+              }
+              if (!ok) void this.unsubscribe(connId)
+            }
+            if (events.some((event) => event.type === "run_start" || event.type === "run_end")) await this.refreshSessions()
+          })
+          void stream.closed.then(() => {
+            if (this.sessionWatches.get(sessionId) === created) {
+              this.sessionWatches.delete(sessionId)
+              for (const connId of created.connections) {
+                if (this.subscriptions.get(connId) === sessionId) this.subscriptions.delete(connId)
+              }
+            }
+          })
+        }
+      }
+      watch.connections.add(connection.id)
+      this.subscriptions.set(connection.id, sessionId)
       watching(connection, sessionId)
-      let previousView = stream.value
+      const view = watch.latestView
       // Screenshots load when shown (transcriptImage), so opening a long VM chat doesn't send megabytes.
-      const { snapshot, earlier } = await this.withHistory(sessionId, withoutImages(viewToSnapshot(previousView)), previousView.before)
+      const { snapshot, earlier } = await this.withHistory(sessionId, withoutImages(viewToSnapshot(view)), view.before)
       this.send(connection, { type: "dex.snapshot", sessionId, snapshot, ...(earlier && { earlier }) })
       this.send(connection, this.artifactsMessage(sessionId))
       this.send(connection, this.queueMessage(sessionId))
-      stream.start(async (call) => {
-        if (call.kind !== "value") return
-        const events = diffConversationView(previousView, call.value)
-        previousView = call.value
-        if (events.length === 0) return
-        // Screenshots and long outputs stay on the agent here too (see slimEntry); a computer-use run sends a
-        // screenshot per step.
-        // A stream that fell behind sends a fresh snapshot in its batch: it gets the older messages too.
-        const batch = await Promise.all(
-          slimEvents(events).map(async (event) =>
-            event.type === "snapshot" ? (await this.withHistory(sessionId, withoutImages(event), call.value.before)).snapshot : event
-          )
-        )
-        if (!this.send(connection, { type: "dex.events", sessionId, events: batch })) {
-          await this.unsubscribe(connection.id)
-          return
-        }
-        if (events.some((event) => event.type === "run_start" || event.type === "run_end")) await this.refreshSessions()
-      })
-      void stream.closed.then(() => {
-        if (this.subscriptions.get(connection.id)?.stream === stream) this.subscriptions.delete(connection.id)
-      })
     })
     const settled = next
       .catch((error: unknown) => {
@@ -2672,7 +2810,7 @@ export class DexAgent extends Agent<Env, DexState> {
       const page = await conversation.entries({ maxEntryId: (before - 1) as never }, 100, cursor, BACKGROUND_CONTEXT)
       for (const entry of page.items) {
         const slim = slimEntry(entry)
-        size += JSON.stringify(slim).length
+        size += estimateJsonLength(slim)
         if (size > HISTORY_BUDGET && entries.length > 0) return { entries: entries.reverse(), more: true }
         entries.push(slim)
       }
@@ -2689,10 +2827,16 @@ export class DexAgent extends Agent<Env, DexState> {
   }
 
   private async unsubscribe(connectionId: string) {
-    const current = this.subscriptions.get(connectionId)
-    if (!current) return
+    const sessionId = this.subscriptions.get(connectionId)
+    if (!sessionId) return
     this.subscriptions.delete(connectionId)
-    await current.stream.stop().catch(() => undefined)
+    const watch = this.sessionWatches.get(sessionId)
+    if (!watch) return
+    watch.connections.delete(connectionId)
+    if (watch.connections.size === 0) {
+      this.sessionWatches.delete(sessionId)
+      await watch.stream.stop().catch(() => undefined)
+    }
   }
 
   // ── Workspace ─────────────────────────────────────────────────────────────
@@ -2743,18 +2887,39 @@ export class DexAgent extends Agent<Env, DexState> {
     return { ...draft, mcpServers: draft.mcpServers ?? [], id: row.id, createdAt: row.created_at, updatedAt: row.updated_at }
   }
 
+  private sessionLinks(sessionId: string) {
+    if (this.sessionLinksCache.has(sessionId)) return this.sessionLinksCache.get(sessionId) ?? null
+    const row = this.ctx.storage.sql
+      .exec<{ agent_id: string | null; character_id: string | null; project_id: string | null; space_id: string | null }>(
+        `SELECT agent_id, character_id, project_id, space_id FROM dex_sessions WHERE id = ?`,
+        sessionId
+      )
+      .toArray()[0]
+    const links = row ? { agentId: row.agent_id, characterId: row.character_id, projectId: row.project_id, spaceId: row.space_id } : null
+    this.sessionLinksCache.set(sessionId, links)
+    return links
+  }
+
+  private agentMap(): Map<string, AgentProfile> {
+    if (!this.agentsCache) {
+      this.agentsCache = new Map(this.loadAgents().map((agent) => [agent.id, agent]))
+    }
+    return this.agentsCache
+  }
+
   private agentById(id: string): AgentProfile | undefined {
-    const row = this.ctx.storage.sql.exec<AgentRow>(`SELECT * FROM dex_agents WHERE id = ?`, id).toArray()[0]
-    return row && this.toAgent(row)
+    return this.agentMap().get(id)
   }
 
   private agentForSession(sessionId: string): AgentProfile | undefined {
-    const agentId = this.ctx.storage.sql.exec<{ agent_id: string | null }>(`SELECT agent_id FROM dex_sessions WHERE id = ?`, sessionId).toArray()[0]?.agent_id
+    const agentId = this.sessionLinks(sessionId)?.agentId
     return agentId ? this.agentById(agentId) : undefined
   }
 
   private refreshAgents() {
-    this.publish({ agents: this.loadAgents() })
+    const agents = this.loadAgents()
+    this.agentsCache = new Map(agents.map((agent) => [agent.id, agent]))
+    this.publish({ agents })
   }
 
   /** Once per Dex: the starter agents (PR Author, PR Reviewer, …). */
@@ -2810,6 +2975,7 @@ export class DexAgent extends Agent<Env, DexState> {
   async deleteAgent(id: string) {
     this.ctx.storage.sql.exec(`DELETE FROM dex_agents WHERE id = ?`, id)
     this.ctx.storage.sql.exec(`UPDATE dex_sessions SET agent_id = NULL WHERE agent_id = ?`, id)
+    this.sessionLinksCache.clear()
     this.refreshAgents()
     await this.refreshSessions()
   }
@@ -2871,28 +3037,38 @@ export class DexAgent extends Agent<Env, DexState> {
     return { name: data.name, goal: data.goal ?? "", projectId: data.projectId ?? null, id: row.id, sessionId: row.session_id, createdAt: row.created_at, updatedAt: row.updated_at }
   }
 
+  private spaceMaps(): { byId: Map<string, SpaceProfile>; bySession: Map<string, SpaceProfile> } {
+    if (!this.spacesCache || !this.spacesBySessionCache) {
+      const spaces = this.loadSpaces()
+      this.spacesCache = new Map(spaces.map((s) => [s.id, s]))
+      this.spacesBySessionCache = new Map(spaces.filter((s) => s.sessionId).map((s) => [s.sessionId, s]))
+    }
+    return { byId: this.spacesCache, bySession: this.spacesBySessionCache }
+  }
+
   private spaceById(id: string): SpaceProfile | undefined {
-    const row = this.ctx.storage.sql.exec<SpaceRow>(`SELECT * FROM dex_spaces WHERE id = ?`, id).toArray()[0]
-    return row && this.toSpace(row)
+    return this.spaceMaps().byId.get(id)
   }
 
   /** The space a chat belongs to: as its coordinator or one of its threads. */
   private spaceForSession(sessionId: string): SpaceProfile | undefined {
-    const id = this.ctx.storage.sql.exec<{ space_id: string | null }>(`SELECT space_id FROM dex_sessions WHERE id = ?`, sessionId).toArray()[0]?.space_id
+    const id = this.sessionLinks(sessionId)?.spaceId
     return id ? this.spaceById(id) : undefined
   }
 
   private coordinatedSpace(sessionId: string): SpaceProfile | undefined {
-    const row = this.ctx.storage.sql.exec<SpaceRow>(`SELECT * FROM dex_spaces WHERE session_id = ?`, sessionId).toArray()[0]
-    return row && this.toSpace(row)
+    return this.spaceMaps().bySession.get(sessionId)
   }
 
   private isCoordinator(sessionId: string) {
-    return this.ctx.storage.sql.exec(`SELECT 1 FROM dex_spaces WHERE session_id = ?`, sessionId).toArray().length > 0
+    return this.spaceMaps().bySession.has(sessionId)
   }
 
   private refreshSpaces() {
-    this.publish({ spaces: this.loadSpaces() })
+    const spaces = this.loadSpaces()
+    this.spacesCache = new Map(spaces.map((s) => [s.id, s]))
+    this.spacesBySessionCache = new Map(spaces.filter((s) => s.sessionId).map((s) => [s.sessionId, s]))
+    this.publish({ spaces })
   }
 
   /** What the coordinator's tools call. */
@@ -2972,6 +3148,8 @@ export class DexAgent extends Agent<Env, DexState> {
     if (!sessionId) {
       // Saved first, so the coordinator's chat is configured with the space tools from its first message.
       this.ctx.storage.sql.exec(`INSERT OR REPLACE INTO dex_spaces (id, data, session_id, created_at, updated_at) VALUES (?, ?, '', ?, ?)`, id, JSON.stringify(data), existing?.createdAt ?? now, now)
+      this.spacesCache = null
+      this.spacesBySessionCache = null
       try {
         sessionId = (await this.openSession({ title: name, spaceId: id, coordinator: true }, null)).id
       } catch (error) {
@@ -2981,6 +3159,8 @@ export class DexAgent extends Agent<Env, DexState> {
           const previous = { name: existing.name, goal: existing.goal, projectId: existing.projectId ?? null }
           this.ctx.storage.sql.exec(`UPDATE dex_spaces SET data = ?, session_id = ?, updated_at = ? WHERE id = ?`, JSON.stringify(previous), existing.sessionId, existing.updatedAt, id)
         }
+        this.spacesCache = null
+        this.spacesBySessionCache = null
         throw error
       }
     } else this.ctx.storage.sql.exec(`UPDATE dex_sessions SET title = ? WHERE id = ?`, name, sessionId)
@@ -3006,9 +3186,12 @@ export class DexAgent extends Agent<Env, DexState> {
     if (!space) return
     const threads = this.ctx.storage.sql.exec<{ id: string }>(`SELECT id FROM dex_sessions WHERE space_id = ? AND id != ?`, id, space.sessionId).toArray()
     this.ctx.storage.sql.exec(`DELETE FROM dex_spaces WHERE id = ?`, id)
-    for (const thread of threads) await this.deleteSession(thread.id)
-    if (this.hasSession(space.sessionId)) await this.deleteSession(space.sessionId)
+    this.spacesCache = null
+    this.spacesBySessionCache = null
+    for (const thread of threads) await this.deleteSessionInternal(thread.id, { refresh: false })
+    if (this.hasSession(space.sessionId)) await this.deleteSessionInternal(space.sessionId, { refresh: false })
     this.refreshSpaces()
+    await this.refreshSessions()
   }
 
   /** The coordinator's notes (Markdown), for the space's Notes tab. */
@@ -3039,14 +3222,22 @@ export class DexAgent extends Agent<Env, DexState> {
     return row ? (JSON.parse(row.data) as { faceStyle?: number }).faceStyle : undefined
   }
 
+  private characterMap(): Map<string, CharacterProfile> {
+    if (!this.charactersCache) {
+      this.charactersCache = new Map(this.loadCharacters().map((c) => [c.id, c]))
+    }
+    return this.charactersCache
+  }
+
   private characterById(id: string, inlineImage = false): CharacterProfile | undefined {
+    if (!inlineImage) return this.characterMap().get(id)
     const row = this.ctx.storage.sql.exec<CharacterRow>(`SELECT * FROM dex_characters WHERE id = ?`, id).toArray()[0]
-    return row && this.toCharacter(row, inlineImage)
+    return row && this.toCharacter(row, true)
   }
 
   /** The character a chat is a conversation with, current or from before Start over. */
   private characterForSession(sessionId: string): CharacterProfile | undefined {
-    const id = this.ctx.storage.sql.exec<{ character_id: string | null }>(`SELECT character_id FROM dex_sessions WHERE id = ?`, sessionId).toArray()[0]?.character_id
+    const id = this.sessionLinks(sessionId)?.characterId
     return id ? this.characterById(id) : undefined
   }
 
@@ -3104,7 +3295,9 @@ export class DexAgent extends Agent<Env, DexState> {
   }
 
   private refreshCharacters() {
-    this.publish({ characters: this.loadCharacters() })
+    const characters = this.loadCharacters()
+    this.charactersCache = new Map(characters.map((c) => [c.id, c]))
+    this.publish({ characters })
   }
 
   /** A new conversation for a character, on their model and MCP servers. */
@@ -3193,7 +3386,9 @@ export class DexAgent extends Agent<Env, DexState> {
       .map((row) => row.id)
     this.ctx.storage.sql.exec(`DELETE FROM dex_characters WHERE id = ?`, id)
     this.ctx.storage.sql.exec(`UPDATE dex_sessions SET character_id = NULL WHERE character_id = ?`, id)
-    for (const sessionId of untouched) await this.deleteSession(sessionId)
+    this.sessionLinksCache.clear()
+    this.charactersCache = null
+    for (const sessionId of untouched) await this.deleteSessionInternal(sessionId, { refresh: false })
     this.refreshCharacters()
     await this.refreshSessions()
   }
@@ -3351,9 +3546,11 @@ export class DexAgent extends Agent<Env, DexState> {
 
   private loadVoices(): CustomVoiceSummary[] {
     return this.ctx.storage.sql
-      .exec<VoiceRow>(`SELECT * FROM dex_voices ORDER BY created_at DESC, id`)
+      .exec<Omit<VoiceRow, "codes_b64">>(
+        `SELECT id, name, language, transcript, frames, speech_frames, duration, created_at, updated_at FROM dex_voices ORDER BY created_at DESC, id`
+      )
       .toArray()
-      .map((row) => this.toVoiceSummary(row))
+      .map((row) => this.toVoiceSummary(row as VoiceRow))
   }
 
   private refreshVoices() {
@@ -3645,7 +3842,7 @@ export class DexAgent extends Agent<Env, DexState> {
             ...(annotations && Object.keys(annotations).length > 0 && { annotations })
           }
         })
-        if (JSON.stringify(live) !== JSON.stringify(tools)) {
+        if (!jsonEqual(live, tools)) {
           tools = live
           this.ctx.storage.sql.exec(`UPDATE dex_mcp SET tools = ? WHERE id = ?`, JSON.stringify(live), row.id)
         }
@@ -4266,7 +4463,7 @@ export class DexAgent extends Agent<Env, DexState> {
     meters.sort((a, b) => Number(b.limited) - Number(a.limited) || b.percent - a.percent)
     const startOfDay = new Date(until)
     startOfDay.setUTCHours(0, 0, 0, 0)
-    const today = this.ledger.tokensDaily(startOfDay.getTime(), until).get(utcDate(until)) ?? { tokens: 0, responses: 0 }
+    const today = this.ledger.tokensTotal(startOfDay.getTime(), until)
     const glance = { meters, today }
     this.glanceCache = { at: until, glance }
     return glance
@@ -4276,10 +4473,13 @@ export class DexAgent extends Agent<Env, DexState> {
 
   /** A vm_agents helper's chat and VM, or undefined for any other conversation. */
   private vmWorker(conversationId: string): { chatId: string; vm: number } | undefined {
+    if (this.vmWorkerCache.has(conversationId)) return this.vmWorkerCache.get(conversationId) ?? undefined
     const row = this.ctx.storage.sql
       .exec<{ chat_id: string; vm: number }>(`SELECT chat_id, vm FROM dex_vm_agents WHERE conversation_id = ?`, conversationId)
       .toArray()[0]
-    return row && { chatId: row.chat_id, vm: row.vm }
+    const worker = row ? { chatId: row.chat_id, vm: row.vm } : null
+    this.vmWorkerCache.set(conversationId, worker)
+    return worker ?? undefined
   }
 
   /** The chat a conversation belongs to: itself, or for a vm_agents helper, the chat that started it. */
@@ -4331,6 +4531,7 @@ export class DexAgent extends Agent<Env, DexState> {
               `INSERT OR REPLACE INTO dex_vm_agents (conversation_id, chat_id, vm, created_at) VALUES (?, ?, ?, ?)`,
               helper.id, chatId, vm, Date.now()
             )
+            this.vmWorkerCache.set(helper.id, { chatId, vm })
             await this.runHelper(helper.id, task)
             return `VM ${vm}: helper started.`
           })
@@ -4960,18 +5161,28 @@ export class DexAgent extends Agent<Env, DexState> {
     return { ...data, image, id: row.id, createdAt: row.created_at, updatedAt: row.updated_at }
   }
 
+  private projectMap(): Map<string, ProjectProfile> {
+    if (!this.projectsCache) {
+      this.projectsCache = new Map(this.loadProjects().map((p) => [p.id, p]))
+    }
+    return this.projectsCache
+  }
+
   private projectById(id: string, inlineImage = false): ProjectProfile | undefined {
+    if (!inlineImage) return this.projectMap().get(id)
     const row = this.ctx.storage.sql.exec<AgentRow>(`SELECT * FROM dex_projects WHERE id = ?`, id).toArray()[0]
-    return row && this.toProject(row, inlineImage)
+    return row && this.toProject(row, true)
   }
 
   private projectForSession(sessionId: string): ProjectProfile | undefined {
-    const projectId = this.ctx.storage.sql.exec<{ project_id: string | null }>(`SELECT project_id FROM dex_sessions WHERE id = ?`, sessionId).toArray()[0]?.project_id
+    const projectId = this.sessionLinks(sessionId)?.projectId
     return projectId ? this.projectById(projectId) : undefined
   }
 
   private refreshProjects() {
-    this.publish({ projects: this.loadProjects() })
+    const projects = this.loadProjects()
+    this.projectsCache = new Map(projects.map((p) => [p.id, p]))
+    this.publish({ projects })
   }
 
   /** The project section of a chat's system prompt. */
@@ -5050,6 +5261,7 @@ export class DexAgent extends Agent<Env, DexState> {
   async deleteProject(id: string) {
     this.ctx.storage.sql.exec(`DELETE FROM dex_projects WHERE id = ?`, id)
     this.ctx.storage.sql.exec(`UPDATE dex_sessions SET project_id = NULL WHERE project_id = ?`, id)
+    this.sessionLinksCache.clear()
     this.refreshProjects()
     await this.refreshSessions()
   }
@@ -5298,25 +5510,37 @@ export class DexAgent extends Agent<Env, DexState> {
     return findImage({ entries }, ref)
   }
 
-  /** A chat's latest messages as text, for operations that read chats. */
+  /** A chat's latest messages as text, paginated backward so long chats never load their full transcript. */
   async readTranscript(sessionId: string, limit: number) {
-    const entries = await this.harness.session(sessionId).messages()
-    const messages = entries.flatMap((entry) => entry.model ?? [])
-    return messages
-      .filter((message) => message.role === "user" || message.role === "assistant")
-      .slice(-limit)
-      .map((message) => {
-        if (message.role === "user") {
-          const raw = typeof message.content === "string" ? message.content : message.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n")
-          // Attached files by name, not their contents.
-          const { text, files } = splitAttachments(raw)
-          const attached = files.length ? `${text ? "\n" : ""}[Attached: ${files.map((file) => file.name).join(", ")}]` : ""
-          return { role: "user", at: new Date(message.timestamp).toISOString(), text: `${text.slice(0, 4_000)}${attached}` }
+    if (limit <= 0) return []
+    const conversation = await this.harness.conversation(sessionId)
+    const collected: Array<{ role: string; at: string; text: string; tools?: string[] }> = []
+    let cursor: Cursor | undefined
+    const pageSize = Math.min(100, Math.max(24, limit * 3))
+    while (collected.length < limit) {
+      const page = await conversation.entries({ order: "descending" }, pageSize, cursor, BACKGROUND_CONTEXT)
+      for (const entry of page.items) {
+        const model = entry.model ?? []
+        for (let i = model.length - 1; i >= 0 && collected.length < limit; i--) {
+          const message = model[i]!
+          if (message.role === "user") {
+            const raw = typeof message.content === "string" ? message.content : message.content.flatMap((part) => (part.type === "text" ? [part.text] : [])).join("\n")
+            // Attached files by name, not their contents.
+            const { text, files } = splitAttachments(raw)
+            const attached = files.length ? `${text ? "\n" : ""}[Attached: ${files.map((file) => file.name).join(", ")}]` : ""
+            collected.push({ role: "user", at: new Date(message.timestamp).toISOString(), text: `${text.slice(0, 4_000)}${attached}` })
+          } else if (message.role === "assistant") {
+            const text = message.content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n")
+            const tools = message.content.flatMap((block) => (block.type === "toolCall" ? [block.name] : []))
+            collected.push({ role: "assistant", at: new Date(message.timestamp).toISOString(), text: text.slice(0, 8_000), ...(tools.length ? { tools } : {}) })
+          }
         }
-        const text = message.content.flatMap((block) => (block.type === "text" ? [block.text] : [])).join("\n")
-        const tools = message.content.flatMap((block) => (block.type === "toolCall" ? [block.name] : []))
-        return { role: "assistant", at: new Date(message.timestamp).toISOString(), text: text.slice(0, 8_000), ...(tools.length ? { tools } : {}) }
-      })
+        if (collected.length >= limit) break
+      }
+      if (!page.next) break
+      cursor = page.next
+    }
+    return collected.reverse()
   }
 
   noteSessionParent(sessionId: string, parentId: string) {
@@ -5607,11 +5831,16 @@ export class DexAgent extends Agent<Env, DexState> {
 
   /** Tells everyone watching a chat about its files. */
   private publishArtifacts(sessionId: string) {
-    const message = this.artifactsMessage(sessionId)
-    for (const [connectionId, subscription] of this.subscriptions) {
-      if (subscription.sessionId !== sessionId) continue
+    const watchers = this.sessionWatches.get(sessionId)?.connections
+    if (!watchers?.size) return
+    const payload = JSON.stringify(this.artifactsMessage(sessionId))
+    for (const connectionId of watchers) {
       const connection = this.getConnection(connectionId)
-      if (connection) this.send(connection, message)
+      if (connection) {
+        try {
+          connection.send(payload)
+        } catch {}
+      }
     }
   }
 

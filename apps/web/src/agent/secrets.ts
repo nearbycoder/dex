@@ -70,7 +70,8 @@ export class SecretVault {
   /** Counts changes, so a load that was decrypting while one landed reads again instead of caching old values. */
   private changes = 0
 
-  constructor(private readonly host: SecretHost) {
+  constructor(private readonly host: SecretHost & { readonly skipInit?: boolean }) {
+    if (host.skipInit) return
     host.sql.exec(`CREATE TABLE IF NOT EXISTS dex_chat_secrets (
       session_id TEXT NOT NULL, name TEXT NOT NULL, sealed TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY (session_id, name))`)
   }
@@ -195,7 +196,8 @@ export class AccountSecrets {
   private changes = 0
   private listCache: Array<{ name: string; note: string; updatedAt: number }> | null = null
 
-  constructor(private readonly host: SecretHost & { publish: (secrets: Array<{ name: string; note: string; updatedAt: number }>) => void }) {
+  constructor(private readonly host: SecretHost & { readonly skipInit?: boolean; publish: (secrets: Array<{ name: string; note: string; updatedAt: number }>) => void }) {
+    if (host.skipInit) return
     host.sql.exec(`CREATE TABLE IF NOT EXISTS dex_account_secrets (
       name TEXT PRIMARY KEY, sealed TEXT NOT NULL, note TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)`)
   }

@@ -184,8 +184,9 @@ final class ChatNotifier {
         guard let state = client.state else { return }
         let current = state.sessions
         let finished = ChatAlerts.finished(previous: sessions, current: current)
-        // Read now (here, or on another device): its notification has done its job.
-        let read = current.filter { session in !session.unread && sessions.contains { $0.id == session.id && $0.unread } }
+        // Read now (here, or on another device): its notification has done its job (O(S) via Set instead of O(S^2)).
+        let previouslyUnread = Set(sessions.lazy.filter(\.unread).map(\.id))
+        let read = previouslyUnread.isEmpty ? [] : current.filter { !$0.unread && previouslyUnread.contains($0.id) }
         sessions = current
         for session in read { Notifications.shared.clear(sessionId: session.id) }
         if client.isConnected { Notifications.shared.setBadge(state.unreadCount) }

@@ -57,7 +57,9 @@ object SidekickLooks {
         catalog.ramps.mapValues { (_, encoded) -> decoder.decode(encoded) }.filterValues { it.size == 96 * 3 }
     }
 
-    fun shape(key: String): SidekickShape? = SHAPES.firstOrNull { it.key == key }
+    private val SHAPES_BY_KEY: Map<String, SidekickShape> by lazy { SHAPES.associateBy { it.key } }
+
+    fun shape(key: String): SidekickShape? = SHAPES_BY_KEY[key]
 
     /** The 96-entry RGB dye ramp (288 bytes) for [skin] (falls back to the first skin). */
     fun ramp(skin: String): ByteArray? = RAMPS[skin] ?: RAMPS[SKINS.keys.first()]

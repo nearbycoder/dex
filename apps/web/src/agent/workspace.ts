@@ -25,7 +25,25 @@ export const resolveWorkspacePath = (input: string): string => {
   return path
 }
 
-const sameBytes = (a: Uint8Array, b: Uint8Array) => a.length === b.length && a.every((byte, index) => byte === b[index])
+const sameBytes = (a: Uint8Array, b: Uint8Array): boolean => {
+  if (a === b) return true
+  const len = a.length
+  if (len !== b.length) return false
+  let i = 0
+  if (len >= 16 && (a.byteOffset & 3) === 0 && (b.byteOffset & 3) === 0) {
+    const words = len >>> 2
+    const wa = new Uint32Array(a.buffer, a.byteOffset, words)
+    const wb = new Uint32Array(b.buffer, b.byteOffset, words)
+    for (let w = 0; w < words; w++) {
+      if (wa[w] !== wb[w]) return false
+    }
+    i = words << 2
+  }
+  for (; i < len; i++) {
+    if (a[i] !== b[i]) return false
+  }
+  return true
+}
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error))
 const sizeText = (bytes: number) => (bytes >= 1024 * 1024 ? `${bytes / 1024 / 1024} MB` : `${bytes} bytes`)
 
@@ -51,6 +69,7 @@ export interface WorkspaceOptions {
   onChange?: (change: WorkspaceChange) => void
   maxFileBytes?: number
   maxWorkspaceBytes?: number
+  skipInit?: boolean
 }
 
 /** The parts of a Durable Object's storage the workspace uses. */
@@ -79,11 +98,13 @@ export class Workspace {
     const sql = (this.sql = storage.sql)
     this.maxFileBytes = options.maxFileBytes ?? MAX_FILE_BYTES
     this.maxWorkspaceBytes = options.maxWorkspaceBytes ?? MAX_WORKSPACE_BYTES
-    sql.exec(`CREATE TABLE IF NOT EXISTS dex_files (path TEXT PRIMARY KEY, content BLOB NOT NULL, mtime INTEGER NOT NULL, size INTEGER NOT NULL DEFAULT 0)`)
-    const columns = sql.exec<{ name: string }>(`PRAGMA table_info(dex_files)`).toArray().map((c) => c.name)
-    if (!columns.includes("size")) {
-      sql.exec(`ALTER TABLE dex_files ADD COLUMN size INTEGER NOT NULL DEFAULT 0`)
-      sql.exec(`UPDATE dex_files SET size = length(content)`)
+    if (!options.skipInit) {
+      sql.exec(`CREATE TABLE IF NOT EXISTS dex_files (path TEXT PRIMARY KEY, content BLOB NOT NULL, mtime INTEGER NOT NULL, size INTEGER NOT NULL DEFAULT 0)`)
+      const columns = sql.exec<{ name: string }>(`PRAGMA table_info(dex_files)`).toArray().map((c) => c.name)
+      if (!columns.includes("size")) {
+        sql.exec(`ALTER TABLE dex_files ADD COLUMN size INTEGER NOT NULL DEFAULT 0`)
+        sql.exec(`UPDATE dex_files SET size = length(content)`)
+      }
     }
   }
 
@@ -171,10 +192,15 @@ export class Workspace {
     const rows = this.sql.exec<{ path: string; content: ArrayBuffer }>(`SELECT path, content FROM dex_files`).toArray()
     const before = new Map(rows.map((row) => [row.path, new Uint8Array(row.content)]))
     const fs = new InMemoryFs()
+    const createdDirs = new Set<string>(["/", WORKSPACE_ROOT])
     fs.mkdirSync(WORKSPACE_ROOT, { recursive: true })
     for (const [path, bytes] of before) {
-      fs.mkdirSync(path.slice(0, path.lastIndexOf("/")) || "/", { recursive: true })
-      await fs.writeFile(path, bytes)
+      const dir = path.slice(0, path.lastIndexOf("/")) || "/"
+      if (!createdDirs.has(dir)) {
+        fs.mkdirSync(dir, { recursive: true })
+        createdDirs.add(dir)
+      }
+      fs.writeFileSync(path, bytes)
     }
 
     const shell = new Bash({
@@ -190,10 +216,18 @@ export class Workspace {
     // Save what changed under the workspace (anything elsewhere, like /tmp, is scratch): all of it, or none.
     const written = new Map<string, Uint8Array>()
     const after = new Set<string>()
-    for (const path of fs.getAllPaths()) {
-      if (!path.startsWith(`${WORKSPACE_ROOT}/`) || !(await fs.lstat(path)).isFile) continue
+    const workspacePaths = fs.getAllPaths().filter((path) => path.startsWith(`${WORKSPACE_ROOT}/`))
+    const inspected = await Promise.all(
+      workspacePaths.map(async (path) => {
+        const stat = await fs.lstat(path)
+        if (!stat.isFile) return null
+        return [path, await fs.readFileBuffer(path)] as const
+      })
+    )
+    for (const entry of inspected) {
+      if (!entry) continue
+      const [path, bytes] = entry
       after.add(path)
-      const bytes = await fs.readFileBuffer(path)
       const previous = before.get(path)
       if (!previous || !sameBytes(previous, bytes)) written.set(path, bytes)
     }

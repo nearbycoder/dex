@@ -57,6 +57,8 @@ object Js {
     /** `Array.isArray(value) ? "array" : typeof value`, for validation messages. */
     fun jsType(value: Any?): String = if (value is List<*>) "array" else typeOf(value)
 
+    private val DECIMAL_NUMBER = Regex("^[+-]?(\\d+\\.?\\d*|\\.\\d+)([eE][+-]?\\d+)?$")
+
     /** JavaScript's `Number(string)`: trims whitespace; "" is 0; hex, binary, and octal literals; NaN otherwise. */
     fun numberOf(text: String): Double {
         val s = text.trim()
@@ -72,7 +74,7 @@ object Js {
             else -> 10
         }
         if (radix != 10) return s.substring(2).toBigIntegerOrNull(radix)?.toDouble() ?: Double.NaN
-        if (!Regex("^[+-]?(\\d+\\.?\\d*|\\.\\d+)([eE][+-]?\\d+)?$").matches(s)) return Double.NaN
+        if (!DECIMAL_NUMBER.matches(s)) return Double.NaN
         return s.toDoubleOrNull() ?: Double.NaN
     }
 

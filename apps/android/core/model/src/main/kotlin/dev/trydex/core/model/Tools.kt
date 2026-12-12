@@ -138,6 +138,9 @@ object Tools {
 
     private val memoryFile = Regex("(^|/)MEMORY\\.md$", RegexOption.IGNORE_CASE)
     private val memoryWrite = Regex("(>|\\btee\\b|sed\\s+-i)")
+    private val memoryMention = Regex("MEMORY\\.md", RegexOption.IGNORE_CASE)
+    private val markdownNoise = Regex("[*_`#>]+")
+    private val whitespaceRun = Regex("\\s+")
 
     /** Memory feeds every future chat, so a change to it is always shown in the reply. */
     fun touchesMemory(block: ContentBlock): Boolean {
@@ -147,18 +150,31 @@ object Tools {
             "write_file", "edit_file" -> memoryFile.containsMatchIn(args["path"].text ?: "")
             "bash" -> {
                 val command = args["command"].text ?: ""
-                Regex("MEMORY\\.md", RegexOption.IGNORE_CASE).containsMatchIn(command) && memoryWrite.containsMatchIn(command)
+                memoryMention.containsMatchIn(command) && memoryWrite.containsMatchIn(command)
             }
             else -> false
         }
     }
 
-    /** The latest line of some thinking or notes, as plain text, for the activity row. */
-    fun latestLine(text: String): String =
-        text.lines()
-            .map { it.replace(Regex("[*_`#>]+"), "").replace(Regex("\\s+"), " ").trim() }
-            .lastOrNull { it.isNotEmpty() }
-            ?.takeLast(200) ?: ""
+    /** The latest line of some thinking or notes, as plain text, for the activity row (scans backward in O(last line)). */
+    fun latestLine(text: String): String {
+        var end = text.length
+        while (end > 0) {
+            val nl = text.lastIndexOf('\n', end - 1)
+            val start = nl + 1
+            val lineEnd = if (end > start && text[end - 1] == '\r') end - 1 else end
+            if (lineEnd > start) {
+                val cleaned = text.substring(start, lineEnd)
+                    .replace(markdownNoise, "")
+                    .replace(whitespaceRun, " ")
+                    .trim()
+                if (cleaned.isNotEmpty()) return cleaned.takeLast(200)
+            }
+            if (nl < 0) break
+            end = nl
+        }
+        return ""
+    }
 }
 
 /** The note Dex puts in front of a message about what you did in the chat's generated UI (shared/ui-notes.ts). */

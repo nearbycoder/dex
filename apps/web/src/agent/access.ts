@@ -156,7 +156,8 @@ export class AccessCenter {
   private readonly uiCalls = new Map<string, number[]>()
   private auditInserts = 0
 
-  constructor(private readonly host: AccessHost) {
+  constructor(private readonly host: AccessHost & { readonly skipInit?: boolean }) {
+    if (host.skipInit) return
     host.sql.exec(`CREATE TABLE IF NOT EXISTS dex_access_tokens (
       id TEXT PRIMARY KEY, label TEXT NOT NULL, hash TEXT NOT NULL UNIQUE, scope TEXT NOT NULL,
       created_at INTEGER NOT NULL, last_used_at INTEGER, expires_at INTEGER)`)

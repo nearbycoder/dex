@@ -1,6 +1,6 @@
 import handler from "@tanstack/react-start/server-entry"
 import { routeAgentRequest } from "agents"
-import { SESSION_ISSUED_AT_HEADER, sessionIssuedAt, sessionUnavailable, viewerOrUnavailable } from "./server/active-session"
+import { SESSION_ISSUED_AT_HEADER, sessionUnavailable, viewerSessionOrUnavailable } from "./server/active-session"
 import { serveTour, TOUR_PATH } from "./server/tour"
 import { handleWorkspacePreview, WORKSPACE_PREVIEW_PATH } from "./server/workspace-preview"
 import { handleVmDesktop, VM_DESKTOP_PREFIX } from "./server/vm-desktop"
@@ -23,16 +23,15 @@ const authorizeAgent = (env: Env, url: URL) => async (request: Request, route: {
     return new Response("Cross-origin agent requests are not allowed", { status: 403 })
   }
   // A 401 tells the apps the session is gone (they sign out); a check that couldn't run is a 503 to retry.
-  const viewer = await viewerOrUnavailable(request, env)
-  if (viewer === "unavailable") return sessionUnavailable()
-  if (!viewer) return new Response("Unauthorized", { status: 401 })
-  if (viewer.id !== route.name) return new Response("Forbidden", { status: 403 })
+  const checked = await viewerSessionOrUnavailable(request, env)
+  if (checked === "unavailable") return sessionUnavailable()
+  if (!checked) return new Response("Unauthorized", { status: 401 })
+  if (checked.user.id !== route.name) return new Response("Forbidden", { status: 403 })
   if (request.headers.get("upgrade")?.toLowerCase() !== "websocket") return
   // The socket opens a moment after this check: tell the agent which session it was, so it can check again then.
   const headers = new Headers(request.headers)
   headers.delete(SESSION_ISSUED_AT_HEADER)
-  const issuedAt = await sessionIssuedAt(request, env)
-  if (issuedAt) headers.set(SESSION_ISSUED_AT_HEADER, String(issuedAt))
+  if (checked.issuedAt) headers.set(SESSION_ISSUED_AT_HEADER, String(checked.issuedAt))
   return new Request(request, { headers })
 }
 

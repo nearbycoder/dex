@@ -48,8 +48,13 @@ object TranscriptReducer {
         queueHeld = previous.queueHeld,
     )
 
-    private fun append(entries: List<EntryRecord>, entry: EntryRecord) =
-        if (entries.any { it.id == entry.id }) entries else entries + entry
+    private fun append(entries: List<EntryRecord>, entry: EntryRecord): List<EntryRecord> {
+        // Scan backward since duplicate deliveries almost always hit the tail (O(1) common case).
+        for (i in entries.lastIndex downTo 0) {
+            if (entries[i].id == entry.id) return entries
+        }
+        return entries + entry
+    }
 
     private fun updateTool(state: TranscriptState, callId: String, name: String, update: (LiveTool) -> LiveTool): TranscriptState {
         val current = state.tools[callId] ?: LiveTool(callId = callId, name = name, status = "running")
@@ -94,23 +99,85 @@ object TranscriptReducer {
     fun applyAll(state: TranscriptState, events: List<AgentEvent>): TranscriptState = events.fold(state, ::apply)
 
     fun applyChanges(message: AssistantMessage, changes: List<MessageChange>): AssistantMessage {
-        var content = message.content.toMutableList()
+        if (changes.isEmpty()) return message
+        val content = message.content.toMutableList()
         fun set(index: Int, block: ContentBlock) {
             while (content.size <= index) content.add(OtherBlock())
             content[index] = block
         }
-        for (change in changes) {
-            when (change) {
+        // Coalesce consecutive TextDelta / ThinkingDelta entries with StringBuilder to avoid O(K^2) string copying per batch.
+        var i = 0
+        val size = changes.size
+        while (i < size) {
+            when (val change = changes[i]) {
                 is MessageChange.Replace -> return change.message
-                is MessageChange.SetBlock -> set(change.contentIndex, change.block)
-                is MessageChange.TextDelta -> (content.getOrNull(change.contentIndex) as? TextBlock)?.let {
-                    content[change.contentIndex] = it.copy(text = it.text + change.delta)
+                is MessageChange.SetBlock -> {
+                    set(change.contentIndex, change.block)
+                    i++
                 }
-                is MessageChange.ThinkingDelta -> (content.getOrNull(change.contentIndex) as? ThinkingBlock)?.let {
-                    content[change.contentIndex] = it.copy(thinking = it.thinking + change.delta)
+                is MessageChange.TextDelta -> {
+                    val idx = change.contentIndex
+                    val block = content.getOrNull(idx) as? TextBlock
+                    if (block != null) {
+                        var j = i + 1
+                        while (j < size) {
+                            val next = changes[j]
+                            if (next is MessageChange.TextDelta && next.contentIndex == idx) j++ else break
+                        }
+                        if (j == i + 1) {
+                            content[idx] = block.copy(text = block.text + change.delta)
+                        } else {
+                            val sb = StringBuilder(block.text.length + 64).append(block.text)
+                            for (k in i until j) sb.append((changes[k] as MessageChange.TextDelta).delta)
+                            content[idx] = block.copy(text = sb.toString())
+                        }
+                        i = j
+                    } else {
+                        i++
+                    }
                 }
-                is MessageChange.ToolCallDelta -> (content.getOrNull(change.contentIndex) as? ToolCallBlock)?.let {
-                    content[change.contentIndex] = it.copy(arguments = appendAtPath(it.arguments, change.path, change.delta))
+                is MessageChange.ThinkingDelta -> {
+                    val idx = change.contentIndex
+                    val block = content.getOrNull(idx) as? ThinkingBlock
+                    if (block != null) {
+                        var j = i + 1
+                        while (j < size) {
+                            val next = changes[j]
+                            if (next is MessageChange.ThinkingDelta && next.contentIndex == idx) j++ else break
+                        }
+                        if (j == i + 1) {
+                            content[idx] = block.copy(thinking = block.thinking + change.delta)
+                        } else {
+                            val sb = StringBuilder(block.thinking.length + 64).append(block.thinking)
+                            for (k in i until j) sb.append((changes[k] as MessageChange.ThinkingDelta).delta)
+                            content[idx] = block.copy(thinking = sb.toString())
+                        }
+                        i = j
+                    } else {
+                        i++
+                    }
+                }
+                is MessageChange.ToolCallDelta -> {
+                    val idx = change.contentIndex
+                    val block = content.getOrNull(idx) as? ToolCallBlock
+                    if (block != null) {
+                        var j = i + 1
+                        while (j < size) {
+                            val next = changes[j]
+                            if (next is MessageChange.ToolCallDelta && next.contentIndex == idx && next.path == change.path) j++ else break
+                        }
+                        val delta = if (j == i + 1) {
+                            change.delta
+                        } else {
+                            val sb = StringBuilder(64)
+                            for (k in i until j) sb.append((changes[k] as MessageChange.ToolCallDelta).delta)
+                            sb.toString()
+                        }
+                        content[idx] = block.copy(arguments = appendAtPath(block.arguments, change.path, delta))
+                        i = j
+                    } else {
+                        i++
+                    }
                 }
             }
         }

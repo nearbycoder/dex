@@ -136,20 +136,36 @@ export class SearchIndex {
   private lastCharacters: DexState["characters"] | undefined
   private lastMcp: DexState["mcp"] | undefined
 
-  constructor(sql: SqlStorage) {
+  constructor(sql: SqlStorage, { skipInit = false } = {}) {
     this.sql = sql
     let ok = false
     try {
-      sql.exec(`CREATE VIRTUAL TABLE IF NOT EXISTS dex_search_fts USING fts5(
-        kind UNINDEXED,
-        item_id UNINDEXED,
-        title,
-        subtitle,
-        body,
-        route UNINDEXED,
-        updated_at UNINDEXED,
-        tokenize = 'unicode61'
-      )`)
+      if (!skipInit) {
+        sql.exec(`CREATE VIRTUAL TABLE IF NOT EXISTS dex_search_fts USING fts5(
+          kind UNINDEXED,
+          item_id UNINDEXED,
+          title,
+          subtitle,
+          body,
+          route UNINDEXED,
+          updated_at UNINDEXED,
+          tokenize = 'unicode61'
+        )`)
+        sql.exec(`CREATE TABLE IF NOT EXISTS dex_search_map (
+          kind TEXT NOT NULL,
+          item_id TEXT NOT NULL,
+          fts_rowid INTEGER NOT NULL,
+          PRIMARY KEY (kind, item_id)
+        )`)
+        sql.exec(`CREATE INDEX IF NOT EXISTS dex_search_map_kind ON dex_search_map (kind)`)
+        // One-time backfill for existing FTS rows created before dex_search_map existed.
+        if (
+          sql.exec(`SELECT 1 FROM dex_search_map LIMIT 1`).toArray().length === 0 &&
+          sql.exec(`SELECT 1 FROM dex_search_fts LIMIT 1`).toArray().length > 0
+        ) {
+          sql.exec(`INSERT OR REPLACE INTO dex_search_map (kind, item_id, fts_rowid) SELECT kind, item_id, rowid FROM dex_search_fts`)
+        }
+      }
       ok = true
     } catch {
       ok = false
@@ -168,13 +184,40 @@ export class SearchIndex {
       doc.route,
       doc.updatedAt
     )
+    const rowid = this.sql.exec<{ id: number }>(`SELECT last_insert_rowid() AS id`).one().id
+    this.sql.exec(
+      `INSERT OR REPLACE INTO dex_search_map (kind, item_id, fts_rowid) VALUES (?, ?, ?)`,
+      doc.kind,
+      doc.id,
+      rowid
+    )
+  }
+
+  /** Deletes one document from FTS5 by its indexed rowid (O(log N) instead of a full FTS content scan). */
+  private deleteRow(kind: SearchHit["kind"], id: string) {
+    const mapped = this.sql
+      .exec<{ fts_rowid: number }>(`SELECT fts_rowid FROM dex_search_map WHERE kind = ? AND item_id = ?`, kind, id)
+      .toArray()[0]
+    if (mapped) {
+      this.sql.exec(`DELETE FROM dex_search_fts WHERE rowid = ?`, mapped.fts_rowid)
+      this.sql.exec(`DELETE FROM dex_search_map WHERE kind = ? AND item_id = ?`, kind, id)
+    }
+  }
+
+  /** Deletes all documents of the given kinds using the indexed map table. */
+  private deleteKinds(kinds: readonly SearchHit["kind"][]) {
+    for (const kind of kinds) {
+      const rows = this.sql.exec<{ fts_rowid: number }>(`SELECT fts_rowid FROM dex_search_map WHERE kind = ?`, kind).toArray()
+      for (const row of rows) this.sql.exec(`DELETE FROM dex_search_fts WHERE rowid = ?`, row.fts_rowid)
+      this.sql.exec(`DELETE FROM dex_search_map WHERE kind = ?`, kind)
+    }
   }
 
   /** Upserts a single document in the FTS5 index (e.g. when a chat receives a message or a workspace file is written). */
   upsert(doc: { kind: SearchHit["kind"]; id: string; title: string; subtitle: string; body: string; route: string; updatedAt: number }) {
     if (!this.ftsEnabled) return
     try {
-      this.sql.exec(`DELETE FROM dex_search_fts WHERE kind = ? AND item_id = ?`, doc.kind, doc.id)
+      this.deleteRow(doc.kind, doc.id)
       this.insertRow(doc)
     } catch {
       // Never fail a primary write because of an index hiccup.
@@ -214,7 +257,7 @@ export class SearchIndex {
   remove(kind: SearchHit["kind"], id: string) {
     if (!this.ftsEnabled) return
     try {
-      this.sql.exec(`DELETE FROM dex_search_fts WHERE kind = ? AND item_id = ?`, kind, id)
+      this.deleteRow(kind, id)
     } catch {}
   }
 
@@ -228,7 +271,7 @@ export class SearchIndex {
       // Preserve full chat transcripts already indexed incrementally; only seed chats that don't have a row yet.
       const indexedChats = new Set(
         this.sql
-          .exec<{ item_id: string }>(`SELECT item_id FROM dex_search_fts WHERE kind = 'chat'`)
+          .exec<{ item_id: string }>(`SELECT item_id FROM dex_search_map WHERE kind = 'chat'`)
           .toArray()
           .map((row) => row.item_id)
       )
@@ -253,7 +296,7 @@ export class SearchIndex {
         this.lastCharacters !== state.characters ||
         this.lastMcp !== state.mcp
       ) {
-        this.sql.exec(`DELETE FROM dex_search_fts WHERE kind IN ('agent', 'space', 'sidekick', 'mcp')`)
+        this.deleteKinds(["agent", "space", "sidekick", "mcp"])
         for (const agent of state.agents) {
           this.insertRow({ kind: "agent", id: agent.id, title: agent.name, subtitle: agent.description || agent.model, body: agent.instructions, route: `/agents/${agent.id}`, updatedAt: agent.updatedAt })
         }
@@ -274,7 +317,7 @@ export class SearchIndex {
         this.lastMcp = state.mcp
       }
       if (!this.initialized) {
-        this.sql.exec(`DELETE FROM dex_search_fts WHERE kind = 'file'`)
+        this.deleteKinds(["file"])
         for (const file of workspace.list().slice(0, 200)) {
           const rel = file.path.replace(/^\/workspace\//, "")
           const text = file.size <= 32_000 ? searchableText(workspace.read(file.path)) : ""
@@ -302,7 +345,7 @@ export class SearchIndex {
             `SELECT kind, item_id, title, subtitle, body, route, updated_at
              FROM dex_search_fts
              WHERE dex_search_fts MATCH ?
-             ORDER BY bm25(dex_search_fts, 4.0, 2.0, 1.0), updated_at DESC
+             ORDER BY bm25(dex_search_fts, 0.0, 0.0, 4.0, 2.0, 1.0, 0.0, 0.0), updated_at DESC
              LIMIT ?`,
             ftsQuery,
             cap

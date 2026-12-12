@@ -1,7 +1,16 @@
 import { createFileRoute, redirect } from "@tanstack/react-router"
-import { Landing, landingThemeScript } from "~/client/components/landing"
+import { Landing } from "~/client/components/landing"
 import landingCss from "~/client/components/landing.css?url"
 import { getSiteOrigin, getViewer } from "~/server/viewer"
+
+// Kept inline here so TanStack Router code-splits Landing out of the root entry bundle.
+const LANDING_THEME_SCRIPT = `(() => {
+  let saved;
+  try { saved = localStorage.getItem("dex-landing-theme") } catch {}
+  const dark = saved === "dark" || (saved !== "light" && matchMedia("(prefers-color-scheme: dark)").matches);
+  document.documentElement.dataset.landing = "1";
+  document.documentElement.dataset.landingTheme = dark ? "dark" : "light";
+})()`
 
 const TITLE = "Dex — An AI agent with its own computer"
 const DESCRIPTION =
@@ -16,10 +25,12 @@ export const Route = createFileRoute("/")({
   // Link previews need absolute URLs, and this deployment's origin is the one being shared.
   loader: () => getSiteOrigin(),
   head: ({ loaderData: origin = "" }) => ({
-    scripts: [{ children: landingThemeScript }],
+    scripts: [{ children: LANDING_THEME_SCRIPT }],
     links: [
       { rel: "stylesheet", href: landingCss },
-      { rel: "preload", href: "/landing/Geist-Variable.woff2", as: "font", type: "font/woff2", crossOrigin: "anonymous" }
+      { rel: "preload", href: "/landing/Geist-Variable.woff2", as: "font", type: "font/woff2", crossOrigin: "anonymous" },
+      { rel: "preload", href: "/landing/valley-day.webp", as: "image", type: "image/webp", media: "(min-width: 721px) and (prefers-color-scheme: light)" },
+      { rel: "preload", href: "/landing/valley-night.webp", as: "image", type: "image/webp", media: "(min-width: 721px) and (prefers-color-scheme: dark)" }
     ],
     meta: [
       { name: "theme-color", content: "#98d2ff" },

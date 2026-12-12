@@ -41,7 +41,8 @@ export const datesBetween = (since: number, until: number) => {
  * API instead, since Cloudflare measures it.
  */
 export class UsageLedger {
-  constructor(private readonly sql: SqlStorage) {
+  constructor(private readonly sql: SqlStorage, { skipInit = false } = {}) {
+    if (skipInit) return
     sql.exec(`CREATE TABLE IF NOT EXISTS dex_usage_llm (
       id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, session_id TEXT NOT NULL, model TEXT NOT NULL,
       input INTEGER NOT NULL, output INTEGER NOT NULL, cache_read INTEGER NOT NULL, cache_write INTEGER NOT NULL,
@@ -192,20 +193,32 @@ export class UsageLedger {
     }
   }
 
-  /** One subscription's spend over several `[cutoff, until]` windows in one scan. */
+  /** One subscription's spend over several `[cutoff, until]` windows in one indexed aggregate scan. */
   modelSpends(provider: ModelProvider, cutoffs: readonly number[], until: number): number[] {
     if (!cutoffs.length) return []
-    const totals = new Array<number>(cutoffs.length).fill(0)
     const earliest = Math.min(...cutoffs)
-    for (const row of this.sql.exec<{ at: number; cost: number }>(
-      `SELECT at, cost FROM dex_usage_llm WHERE at >= ? AND at <= ? AND coalesce(provider, 'clinepass') = ?`,
-      earliest, until, provider
-    )) {
-      for (let index = 0; index < cutoffs.length; index++) {
-        if (row.at >= cutoffs[index]!) totals[index]! += row.cost
-      }
-    }
-    return totals
+    // Avoid coalesce(provider, ...) so SQLite uses dex_usage_llm_provider_at (provider, at).
+    const providerClause = provider === "clinepass" ? `(provider = 'clinepass' OR provider IS NULL)` : `provider = ?`
+    const selectCols = cutoffs.map((_, i) => `COALESCE(SUM(CASE WHEN at >= ? THEN cost ELSE 0 END), 0) AS c${i}`).join(", ")
+    const params: SqlStorageValue[] = [...cutoffs, earliest, until, ...(provider === "clinepass" ? [] : [provider])]
+    const row = this.sql
+      .exec<Record<string, number>>(
+        `SELECT ${selectCols} FROM dex_usage_llm WHERE at >= ? AND at <= ? AND ${providerClause}`,
+        ...params
+      )
+      .one()
+    return cutoffs.map((_, i) => row[`c${i}`] ?? 0)
+  }
+
+  /** Total tokens and response count across a time window in SQLite (used by usageGlance). */
+  tokensTotal(since: number, until: number): { tokens: number; responses: number } {
+    const row = this.sql
+      .exec<{ tokens: number; responses: number }>(
+        `SELECT COALESCE(SUM(total_tokens), 0) AS tokens, COUNT(*) AS responses FROM dex_usage_llm WHERE at >= ? AND at <= ?`,
+        since, until
+      )
+      .one()
+    return { tokens: row.tokens ?? 0, responses: row.responses ?? 0 }
   }
 
   /** Tokens and responses per UTC day, across every subscription. */

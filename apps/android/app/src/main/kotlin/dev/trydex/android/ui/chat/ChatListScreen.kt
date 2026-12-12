@@ -224,7 +224,8 @@ fun ChatListScreen() {
             } else {
                 val needle = query.text.toString().trim().lowercase()
                 // A character's conversations live under them, not in the inbox.
-                val chats = remember(current) { current.chats }
+                val chats = remember(current.sessions) { current.chats }
+                val sessionsById = remember(current.sessions) { current.sessions.associateBy { it.id } }
                 val agentsById = remember(current.agents) { current.agents.associateBy { it.id } }
                 val projectsById = remember(current.projects) { current.projects.associateBy { it.id } }
                 val sessions = remember(chats, needle) { if (needle.isEmpty()) chats else chats.filter { needle in it.title.lowercase() } }
@@ -244,20 +245,20 @@ fun ChatListScreen() {
                         item(key = "filters", contentType = "filters") { FilterRow(filter, working, unread, Modifier.animateItem()) { filter = it } }
                     }
                     if (filter != ChatFilter.All) {
-                        if (picked.isEmpty()) item(key = "filter-empty") {
+                        if (picked.isEmpty()) item(key = "filter-empty", contentType = "empty") {
                             EmptyState(if (filter == ChatFilter.Working) "Nothing is working right now." else "Nothing new. You've seen it all.", Icons.Rounded.DoneAll, Modifier.animateItem())
                         }
                         rows(picked, agentsById, projectsById, now, selected, actions, drafts) { menu = it }
-                        item(key = "end") { Spacer(Modifier.size(96.dp)) }
+                        item(key = "end", contentType = "spacer") { Spacer(Modifier.size(96.dp)) }
                         return@LazyColumn
                     }
-                    characterSection(current, characters, selected, now, searching = needle.isNotEmpty())
-                    spaceSection(current, spaces, selected, now, searching = needle.isNotEmpty())
-                    item(key = "chats-header") { SectionLabel("Chats", Modifier.animateItem()) }
+                    characterSection(current, sessionsById, characters, selected, now, searching = needle.isNotEmpty())
+                    spaceSection(current, sessionsById, spaces, selected, now, searching = needle.isNotEmpty())
+                    item(key = "chats-header", contentType = "section-header") { SectionLabel("Chats", Modifier.animateItem()) }
                     when {
-                        chats.isEmpty() -> item(key = "empty") { EmptyState("No chats yet. Start one, and Dex will do the work.") }
-                        groups.inbox.isEmpty() && needle.isEmpty() -> item(key = "empty") { EmptyState("All caught up", Icons.Rounded.DoneAll) }
-                        groups.isEmpty -> item(key = "empty") { EmptyState("No chats match “$needle”.") }
+                        chats.isEmpty() -> item(key = "empty", contentType = "empty") { EmptyState("No chats yet. Start one, and Dex will do the work.") }
+                        groups.inbox.isEmpty() && needle.isEmpty() -> item(key = "empty", contentType = "empty") { EmptyState("All caught up", Icons.Rounded.DoneAll) }
+                        groups.isEmpty -> item(key = "empty", contentType = "empty") { EmptyState("No chats match “$needle”.") }
                     }
                     rows(groups.inbox, agentsById, projectsById, now, selected, actions, drafts) { menu = it }
                     group(
@@ -268,7 +269,7 @@ fun ChatListScreen() {
                         "Settled", Icons.Rounded.DoneAll, groups.settled, open = prefs.settledOpen || groups.settled.any { it.id == selected } || needle.isNotEmpty(),
                         onToggle = { app.graph.preferences.setSettledOpen(!prefs.settledOpen) },
                     ) { rows(groups.settled, agentsById, projectsById, now, selected, actions, drafts, settled = true) { menu = it } }
-                    item(key = "end") { Spacer(Modifier.size(96.dp)) }
+                    item(key = "end", contentType = "spacer") { Spacer(Modifier.size(96.dp)) }
                 }
             }
         }

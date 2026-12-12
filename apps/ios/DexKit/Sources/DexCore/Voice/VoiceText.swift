@@ -593,11 +593,15 @@ public enum VoiceText {
     /// start of `speakable` of the whole reply, however the reply goes on (inline Markdown never spans one); after that,
     /// the words may still change. A table row still coming in isn't in it, nor the stop `speakable` gives a heading or
     /// list item when its line is over.
-    public static func speakableSoFar(_ markdown: String) -> String {
-        let clean = Array(speakable(settledPart(markdown) + String(decoding: [endOfSoFar], as: UTF16.self)).utf16)
+    static func speakableSettled(_ settled: String) -> String {
+        let clean = Array(speakable(settled + String(decoding: [endOfSoFar], as: UTF16.self)).utf16)
         // An address takes the mark (and a line's stop) with it; it reads "a link" however it goes on.
         let end = clean.lastIndex(of: endOfSoFar) ?? clean.count
         return trim(UTF16Text.string(clean[..<end]))
+    }
+
+    public static func speakableSoFar(_ markdown: String) -> String {
+        speakableSettled(settledPart(markdown))
     }
 
     /// The start of the last paragraph of `tail` outside a code fence (-1 if none). Inline Markdown never spans a line
@@ -730,16 +734,18 @@ public enum VoiceText {
 
     private static let normalizationAbbreviation = regex(#"(?:^|\s)(?:mr|mrs|ms|dr|prof|sr|jr|st|vs|etc|no|inc|ltd|co|e\.g|i\.e|a\.m|p\.m)\."#, .caseInsensitive)
 
+    private static let normalizationSymbols = Set("$€£¥¢%°+&@#/=×÷±".unicodeScalars)
+
     /// Whether `text` contains digits, currency/unit symbols, acronyms, or abbreviations that Verbalis should normalize.
     /// Plain conversational prose skips the `/api/voice/prepare` network round-trip for instant on-device TTS startup.
     public static func needsNormalization(_ text: String) -> Bool {
-        if text.unicodeScalars.contains(where: { (48...57).contains($0.value) || "$€£¥¢%°+&@#/=×÷±".unicodeScalars.contains($0) }) {
-            return true
-        }
-        // Check for >= 2 consecutive ASCII uppercase letters (e.g. API, USD, CEO).
         var upperRun = 0
         for scalar in text.unicodeScalars {
-            if (65...90).contains(scalar.value) {
+            let v = scalar.value
+            if (48...57).contains(v) || normalizationSymbols.contains(scalar) {
+                return true
+            }
+            if (65...90).contains(v) {
                 upperRun += 1
                 if upperRun >= 2 { return true }
             } else {
@@ -941,37 +947,74 @@ public struct SentenceStream: Sendable {
 /// - Reads only what more of the reply can't change (`speakableSoFar`), so together the phrases are
 ///   `speakable(reply)`, each word once, however the reply arrives.
 public struct VoicePhraseStream: Sendable {
-    private var lastRaw = ""
-    /// The cleaned text read so far, without the space after it: the start of every cleaned text after it.
+    private var lastRaw: [UInt16] = []
+    /// Paragraph-level commit cursor so long streaming replies stay O(L) instead of rescanning from index 0 per token.
+    private var rawOffset = 0
+    private var headAnchor: [UInt16] = []
+    private var cutAnchor: [UInt16] = []
+    private var lastTail: [UInt16] = []
+    /// The cleaned text read so far in the current uncommitted tail, without the space after it.
     private var readText: [UInt16] = []
+    private var committedCleanCount = 0
     private var emittedCount = 0
 
     public init() {}
 
     public mutating func take(_ raw: String) -> [String] { run(raw, isFinal: false) }
 
-    public mutating func rest(_ raw: String? = nil) -> [String] { run(raw ?? lastRaw, isFinal: true) }
+    public mutating func rest(_ raw: String? = nil) -> [String] {
+        run(raw ?? UTF16Text.string(lastRaw[...]), isFinal: true)
+    }
 
-    private mutating func run(_ raw: String, isFinal: Bool) -> [String] {
-        if !isFinal && raw.utf16.elementsEqual(lastRaw.utf16) { return [] }
+    private mutating func run(_ rawString: String, isFinal: Bool) -> [String] {
+        let raw = Array(rawString.utf16)
+        if !isFinal && raw == lastRaw { return [] }
+        let appended: Bool
+        if raw == lastRaw {
+            appended = true
+        } else if raw.count >= lastRaw.count {
+            if rawOffset == 0 {
+                appended = raw.starts(with: lastRaw)
+            } else {
+                appended = raw.starts(with: headAnchor)
+                    && UTF16Text.starts(raw, with: cutAnchor, at: rawOffset - cutAnchor.count)
+                    && UTF16Text.starts(raw, with: lastTail, at: rawOffset)
+            }
+        } else {
+            appended = false
+        }
         lastRaw = raw
-        let settled = isFinal ? raw : VoiceText.settledPart(raw)
+        if !appended && rawOffset > 0 {
+            rawOffset = 0
+            headAnchor = []
+            cutAnchor = []
+            lastTail = raw
+            let totalRead = committedCleanCount + readText.count
+            committedCleanCount = 0
+            readText = Array(repeating: 0x20, count: totalRead)
+        }
+        let tailUnits = rawOffset > 0 ? Array(raw[rawOffset...]) : raw
+        lastTail = tailUnits
+        let tail = rawOffset > 0 ? UTF16Text.string(tailUnits[...]) : rawString
+        let settled = isFinal ? tail : VoiceText.settledPart(tail)
         // What's left off for now (an open code fence, a line that may yet be a table row or a list item) comes after a break.
-        let hasTrailingBreak = settled.utf16.count != raw.utf16.count || raw.utf16.last.map(UTF16Text.isSpace) == true
+        let hasTrailingBreak = settled.utf16.count != tailUnits.count || tailUnits.last.map(UTF16Text.isSpace) == true
         let clausesSettled = isFinal || !VoiceText.lastSentenceHasMarks(settled)
-        let clean = Array((isFinal ? VoiceText.speakable(raw) : VoiceText.speakableSoFar(settled)).utf16)
+        // Skip duplicate settledPart(settled) call by cleaning `settled` directly.
+        let clean = Array((isFinal ? VoiceText.speakable(tail) : VoiceText.speakableSettled(settled)).utf16)
         if clean.isEmpty { return [] }
         // What was read stays the start of the text as more streams in, so reading goes on where it stopped. A reply that
         // was rewritten rather than continued isn't read again from where they differ.
         if !clean.starts(with: readText) { readText = Array(clean.prefix(readText.count)) }
-        var remaining = Array(clean[readText.count...])
+        var cursor = readText.count
         var out: [String] = []
-        while !remaining.isEmpty {
-            let cut = Self.findNextFlush(remaining, isFirst: emittedCount == 0, hasTrailingBreak: hasTrailingBreak, clausesSettled: clausesSettled)
+        while cursor < clean.count {
+            let cut = Self.findNextFlush(clean[cursor...], isFirst: emittedCount == 0, hasTrailingBreak: hasTrailingBreak, clausesSettled: clausesSettled)
             if cut <= 0 { break }
-            let piece = UTF16Text.string(UTF16Text.trimmed(remaining[..<cut]))
-            readText += remaining[..<cut]
-            remaining.removeFirst(cut)
+            let slice = clean[cursor..<(cursor + cut)]
+            let piece = UTF16Text.string(UTF16Text.trimmed(slice))
+            readText.append(contentsOf: slice)
+            cursor += cut
             if VoiceText.hasLetterOrDigit(piece) {
                 out.append(piece)
                 emittedCount += 1
@@ -979,11 +1022,27 @@ public struct VoicePhraseStream: Sendable {
         }
         readText = UTF16Text.trimmedEnd(readText)
         if isFinal {
-            let tail = UTF16Text.string(UTF16Text.trimmed(remaining[...]))
+            let tailPiece = UTF16Text.string(UTF16Text.trimmed(clean[cursor...]))
             readText = clean
-            if VoiceText.hasLetterOrDigit(tail) {
-                out.append(tail)
+            if VoiceText.hasLetterOrDigit(tailPiece) {
+                out.append(tailPiece)
                 emittedCount += 1
+            }
+        } else if !out.isEmpty && tailUnits.count > 160 {
+            let cut = VoiceText.lastParagraphStart(tailUnits)
+            if cut > 0 {
+                let preClean = UTF16Text.trimmedEnd(Array(VoiceText.speakable(UTF16Text.string(tailUnits[..<cut])).utf16))
+                if !preClean.isEmpty && readText.starts(with: preClean)
+                    && (readText.count == preClean.count || UTF16Text.isSpace(readText[preClean.count])) {
+                    if rawOffset == 0 { headAnchor = Array(raw.prefix(min(32, cut))) }
+                    rawOffset += cut
+                    cutAnchor = Array(tailUnits[max(0, cut - 32)..<cut])
+                    lastTail = Array(tailUnits[cut...])
+                    committedCleanCount += preClean.count + 1
+                    var remStart = preClean.count
+                    while remStart < readText.count && UTF16Text.isSpace(readText[remStart]) { remStart += 1 }
+                    readText = Array(readText[remStart...])
+                }
             }
         }
         return out
@@ -1003,44 +1062,45 @@ public struct VoicePhraseStream: Sendable {
     }
 
     /// Where the next phrase of `remaining` ends, after the space that follows it (-1 while it may still go on).
-    private static func findNextFlush(_ remaining: [UInt16], isFirst: Bool, hasTrailingBreak: Bool, clausesSettled: Bool) -> Int {
+    private static func findNextFlush(_ remaining: ArraySlice<UInt16>, isFirst: Bool, hasTrailingBreak: Bool, clausesSettled: Bool) -> Int {
         let minClauseWords = isFirst ? firstClauseMinWords : clauseMinWords
         let minClauseChars = isFirst ? firstClauseMinChars : clauseMinChars
-        let count = remaining.count
-        for at in 0..<count {
-            let unit = remaining[at]
+        let base = remaining.startIndex
+        let endBound = remaining.endIndex
+        for idx in base..<endBound {
+            let unit = remaining[idx]
             // A line break with something before and after it.
             if unit == UTF16Text.newline {
-                let hasBefore = remaining[..<at].contains { !UTF16Text.isSpace($0) }
-                if hasBefore && remaining[(at + 1)...].contains(where: { !UTF16Text.isSpace($0) }) { return at + 1 }
+                let hasBefore = remaining[base..<idx].contains { !UTF16Text.isSpace($0) }
+                if hasBefore && remaining[(idx + 1)..<endBound].contains(where: { !UTF16Text.isSpace($0) }) { return idx - base + 1 }
                 continue
             }
             // A sentence's end: `.!?…`, any closing quotes and brackets, and a space (or the break after what's left off).
             if UTF16Text.sentenceEnds.contains(unit) {
-                var end = at + 1
-                while end < count && closers.contains(remaining[end]) { end += 1 }
-                let followedBySpace = (end < count && UTF16Text.isSpace(remaining[end])) || (end == count && hasTrailingBreak)
+                var end = idx + 1
+                while end < endBound && closers.contains(remaining[end]) { end += 1 }
+                let followedBySpace = (end < endBound && UTF16Text.isSpace(remaining[end])) || (end == endBound && hasTrailingBreak)
                 if followedBySpace {
-                    let candidate = UTF16Text.trimmed(remaining[..<end])
+                    let candidate = UTF16Text.trimmed(remaining[base..<end])
                     var next = end
-                    while next < count && UTF16Text.isSpace(remaining[next]) { next += 1 }
+                    while next < endBound && UTF16Text.isSpace(remaining[next]) { next += 1 }
                     let text = UTF16Text.string(candidate)
-                    if unit == UTF16Text.fullStop && (VoiceText.abbreviated(text, remaining[next...]) || isItemNumber(candidate)) { continue }
-                    if VoiceText.hasLetterOrDigit(text) { return next }
+                    if unit == UTF16Text.fullStop && (VoiceText.abbreviated(text, remaining[next..<endBound]) || isItemNumber(candidate)) { continue }
+                    if VoiceText.hasLetterOrDigit(text) { return next - base }
                 }
                 continue
             }
             // A clause pause with more after it, in a long run-on sentence.
             if clauseEnds.contains(unit) {
-                let end = at + 1
-                if end < count && UTF16Text.isSpace(remaining[end]) {
+                let end = idx + 1
+                if end < endBound && UTF16Text.isSpace(remaining[end]) {
                     var next = end
-                    while next < count && UTF16Text.isSpace(remaining[next]) { next += 1 }
-                    if next < count {
-                        let candidate = UTF16Text.trimmed(remaining[..<end])
+                    while next < endBound && UTF16Text.isSpace(remaining[next]) { next += 1 }
+                    if next < endBound {
+                        let candidate = UTF16Text.trimmed(remaining[base..<end])
                         if clausesSettled && candidate.count >= minClauseChars
                             && VoiceText.wordCount(UTF16Text.string(candidate)) >= minClauseWords {
-                            return next
+                            return next - base
                         }
                     }
                 }

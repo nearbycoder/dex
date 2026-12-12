@@ -106,11 +106,17 @@ object Vms {
     /** A chat's further VMs are keyed `<chat id>~2` to `~10` (vmKeyFor in apps/web/src/shared/protocol.ts). */
     private val numbered = Regex("^(.+)~([2-9]|10)$")
 
-    /** The chat a VM key belongs to. */
-    fun chatOf(key: String): String = numbered.find(key)?.groupValues?.get(1) ?: key
+    /** The chat a VM key belongs to (fast-path skips regex for the 99% of keys without '~'). */
+    fun chatOf(key: String): String {
+        if ('~' !in key) return key
+        return numbered.find(key)?.groupValues?.get(1) ?: key
+    }
 
     /** Which of its chat's VMs a key is: 1 for the chat's first. */
-    fun number(key: String): Int = numbered.find(key)?.groupValues?.get(2)?.toInt() ?: 1
+    fun number(key: String): Int {
+        if ('~' !in key) return 1
+        return numbered.find(key)?.groupValues?.get(2)?.toInt() ?: 1
+    }
 
     val SIZES = listOf("small" to "Small · 2 vCPU · 4 GB", "default" to "Default · 4 vCPU · 8 GB", "large" to "Large · 8 vCPU · 16 GB")
     val IDLE_MINUTES = listOf(5, 10, 15, 30, 60)

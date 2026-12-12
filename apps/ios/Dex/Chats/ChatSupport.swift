@@ -160,12 +160,13 @@ final class MediaLoader {
 
     /// Writes an in-memory image (attached image or VM screenshot) into `tmp/DexExport` for saving to Files.
     func exportImage(_ image: UIImage, name: String = "image") throws -> URL {
-        guard let data = image.pngData() ?? image.jpegData(compressionQuality: 0.92) else {
+        let png = image.pngData()
+        guard let data = png ?? image.jpegData(compressionQuality: 0.92) else {
             throw URLError(.cannotDecodeContentData)
         }
         let dir = FileManager.default.temporaryDirectory.appending(path: "DexExport/\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let ext = image.pngData() != nil ? "png" : "jpg"
+        let ext = png != nil ? "png" : "jpg"
         let fileName = Self.sanitizedFileName(name, fallback: "image.\(ext)", ext: ext)
         let target = dir.appending(path: fileName)
         try data.write(to: target, options: .atomic)

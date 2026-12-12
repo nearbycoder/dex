@@ -2,8 +2,6 @@ import { createServerFn } from "@tanstack/react-start"
 import { getRequest } from "@tanstack/react-start/server"
 import { env } from "cloudflare:workers"
 import { viewerOrUnavailable } from "./active-session"
-import { authOptions } from "./auth"
-import { serverRuntime } from "./runtime"
 
 export interface Viewer {
   readonly id: string
@@ -19,10 +17,20 @@ export interface ViewerResult {
   readonly options: { readonly github: boolean; readonly devLogin: boolean; readonly password: boolean }
 }
 
+const readAuthOptions = (e: Env): ViewerResult["options"] => {
+  const raw = e as unknown as Record<string, unknown>
+  const devRaw = raw.DEV_LOGIN
+  return {
+    github: Boolean(raw.GITHUB_CLIENT_ID && raw.GITHUB_CLIENT_SECRET),
+    devLogin: devRaw === true || String(devRaw ?? "").trim().toLowerCase() === "true",
+    password: Boolean(raw.OWNER_PASSWORD)
+  }
+}
+
 /** The signed-in user (if any, with a session that hasn't been revoked) and which sign-in methods this deployment offers. */
 export const getViewer = createServerFn().handler(async (): Promise<ViewerResult> => {
   const checked = await viewerOrUnavailable(getRequest(), env)
-  const options = await serverRuntime(env).runPromise(authOptions)
+  const options = readAuthOptions(env)
   if (checked === "unavailable") return { viewer: null, unavailable: true, options }
   return { viewer: checked && { id: checked.id, login: checked.login, name: checked.name, avatarUrl: checked.avatarUrl }, options }
 })

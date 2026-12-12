@@ -106,6 +106,42 @@ public final class AgentConnection {
         if status != .signedOut { status = .idle }
     }
 
+    private enum DecodedEvent: Sendable {
+        case opened
+        case closed(code: Int, reason: String?, httpStatus: Int?)
+        case dex(ServerMessage)
+        case state(DexState?)
+        case frame(type: String, frame: JSONValue)
+        case ignored
+    }
+
+    private nonisolated static func decodeMessage(_ text: String) -> DecodedEvent {
+        // Dex's own messages put their type first; anything else is parsed to find its type.
+        if text.hasPrefix("{\"type\":\"dex.") {
+            if let message = try? JSONDecoder.dex.decode(ServerMessage.self, from: Data(text.utf8)) {
+                return .dex(message)
+            }
+            return .ignored
+        }
+        // The synced state, the largest and most frequent frame: decoded in one pass off @MainActor.
+        if text.contains(#""type":"cf_agent_state""#),
+           let frame = try? JSONDecoder.dex.decode(StateFrame.self, from: Data(text.utf8)),
+           frame.type == "cf_agent_state" {
+            return .state(frame.state)
+        }
+        guard let frame = try? JSONValue.parse(text), let type = frame["type"]?.string else { return .ignored }
+        if type.hasPrefix("dex.") {
+            if let message = try? JSONDecoder.dex.decode(ServerMessage.self, from: Data(text.utf8)) {
+                return .dex(message)
+            }
+            return .ignored
+        }
+        if type == "cf_agent_state" {
+            return .state(frame["state"].flatMap { try? $0.decode(DexState.self) })
+        }
+        return .frame(type: type, frame: frame)
+    }
+
     private func connect() {
         generation += 1
         let current = generation
@@ -115,11 +151,25 @@ public final class AgentConnection {
         eventTask?.cancel()
         let (stream, continuation) = AsyncStream.makeStream(of: TransportEvent.self)
         eventContinuation = continuation
-        // Deliver every frame through one ordered stream so `.opened`, messages, and `.closed` never overtake each other.
-        eventTask = Task { @MainActor [weak self] in
+        // Decode JSON frames off @MainActor in strict FIFO order so `.opened`, messages, and `.closed` never overtake each other.
+        eventTask = Task.detached(priority: .userInitiated) { [weak self] in
             for await event in stream {
-                guard let self, current == self.generation else { break }
-                self.handle(event, generation: current)
+                guard !Task.isCancelled else { break }
+                let decoded: DecodedEvent
+                switch event {
+                case .opened:
+                    decoded = .opened
+                case .message(let text):
+                    decoded = Self.decodeMessage(text)
+                case .closed(let code, let reason, let httpStatus):
+                    decoded = .closed(code: code, reason: reason, httpStatus: httpStatus)
+                }
+                let keepGoing = await MainActor.run { [weak self] () -> Bool in
+                    guard let self, current == self.generation else { return false }
+                    self.handleDecoded(decoded, generation: current)
+                    return true
+                }
+                if !keepGoing { break }
             }
         }
         let transport = factory.makeTransport()
@@ -130,7 +180,7 @@ public final class AgentConnection {
         }
     }
 
-    private func handle(_ event: TransportEvent, generation current: Int) {
+    private func handleDecoded(_ event: DecodedEvent, generation current: Int) {
         guard current == generation else { return }
         switch event {
         case .opened:
@@ -140,8 +190,34 @@ public final class AgentConnection {
             let frames = outbox
             outbox.removeAll()
             for entry in frames { transport?.send(entry.frame) }
-        case .message(let text):
-            receive(text)
+        case .dex(let message):
+            for listener in listeners.values { listener(message) }
+        case .state(let decoded):
+            receiveState(decoded)
+        case .frame(let type, let frame):
+            switch type {
+            case "cf_agent_identity":
+                identity = (frame["name"]?.string ?? "", frame["agent"]?.string ?? "")
+                stateFollows = frame["stateFollows"]?.bool == true
+                if !stateFollows { becameConnected() }
+            case "rpc":
+                guard let id = frame["id"]?.string, let call = pending[id] else { return }
+                if frame["success"]?.bool == false {
+                    pending[id] = nil
+                    call.timeout?.cancel()
+                    call.continuation.resume(throwing: AgentError.remote(frame["error"]?.string ?? "Something went wrong"))
+                    return
+                }
+                // Streaming calls send chunks with done: false; only the last one resolves.
+                if frame["done"]?.bool == false { return }
+                pending[id] = nil
+                call.timeout?.cancel()
+                call.continuation.resume(returning: frame["result"] ?? .null)
+            default:
+                break
+            }
+        case .ignored:
+            break
         case .closed(let code, _, let httpStatus):
             open = false
             transport = nil
@@ -169,52 +245,7 @@ public final class AgentConnection {
         }
     }
 
-    // MARK: Receiving
-
-    private func receive(_ text: String) {
-        // Dex's own messages put their type first; anything else is parsed to find its type.
-        if text.hasPrefix("{\"type\":\"dex.") {
-            deliver(text)
-            return
-        }
-        // The synced state, the largest and most frequent frame: decoded in one pass, not parsed into a JSONValue,
-        // written back out, and decoded again. (That pattern can't occur inside a JSON string, where quotes are escaped.)
-        if text.contains(#""type":"cf_agent_state""#), let frame = try? JSONDecoder.dex.decode(StateFrame.self, from: Data(text.utf8)),
-           frame.type == "cf_agent_state" {
-            receiveState(frame.state)
-            return
-        }
-        guard let frame = try? JSONValue.parse(text), let type = frame["type"]?.string else { return }
-        if type.hasPrefix("dex.") {
-            deliver(text)
-            return
-        }
-        switch type {
-        case "cf_agent_identity":
-            identity = (frame["name"]?.string ?? "", frame["agent"]?.string ?? "")
-            stateFollows = frame["stateFollows"]?.bool == true
-            if !stateFollows { becameConnected() }
-        case "cf_agent_state":
-            receiveState(frame["state"].flatMap { try? $0.decode(DexState.self) })
-        case "rpc":
-            guard let id = frame["id"]?.string, let call = pending[id] else { return }
-            if frame["success"]?.bool == false {
-                pending[id] = nil
-                call.timeout?.cancel()
-                call.continuation.resume(throwing: AgentError.remote(frame["error"]?.string ?? "Something went wrong"))
-                return
-            }
-            // Streaming calls send chunks with done: false; only the last one resolves.
-            if frame["done"]?.bool == false { return }
-            pending[id] = nil
-            call.timeout?.cancel()
-            call.continuation.resume(returning: frame["result"] ?? .null)
-        default:
-            break
-        }
-    }
-
-    private struct StateFrame: Decodable {
+    private struct StateFrame: Decodable, Sendable {
         let type: String
         let state: DexState?
 
@@ -236,15 +267,6 @@ public final class AgentConnection {
         if stateFollows || status != .connected {
             stateFollows = false
             if identity != nil { becameConnected() }
-        }
-    }
-
-    private func deliver(_ text: String) {
-        do {
-            let message = try JSONDecoder.dex.decode(ServerMessage.self, from: Data(text.utf8))
-            for listener in listeners.values { listener(message) }
-        } catch {
-            print("[Dex] Could not read a Dex message: \(error)")
         }
     }
 

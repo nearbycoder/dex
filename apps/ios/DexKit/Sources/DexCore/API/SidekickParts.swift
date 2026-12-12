@@ -156,7 +156,9 @@ public enum SidekickShapes {
         return out
     }()
 
-    public static func shape(_ key: String) -> SidekickShape? { all.first { $0.key == key } }
+    private static let byKey: [String: SidekickShape] = Dictionary(uniqueKeysWithValues: all.map { ($0.key, $0) })
+
+    public static func shape(_ key: String) -> SidekickShape? { byKey[key] }
 
     /// The 96-entry RGB dye ramp (288 bytes) for `skin` (falls back to the first skin).
     public static func ramp(_ skin: String) -> [UInt8]? { ramps[skin] ?? ramps[SidekickParts.skins[0].name] }

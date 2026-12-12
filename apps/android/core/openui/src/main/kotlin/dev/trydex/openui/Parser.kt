@@ -488,6 +488,7 @@ class OpenUIParser(private val catalog: Catalog) {
 
         /** Drops `//` and `#` line comments outside strings. */
         fun stripComments(input: String): String {
+            if ("//" !in input && '#' !in input) return input
             var inString: Char? = null
             return input.split("\n").joinToString("\n") { line ->
                 var i = 0

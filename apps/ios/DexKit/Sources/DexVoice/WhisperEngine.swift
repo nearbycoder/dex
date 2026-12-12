@@ -1,3 +1,4 @@
+import Accelerate
 import DexCore
 import ExecuTorch
 import Foundation
@@ -70,7 +71,7 @@ final class WhisperExecuTorchRunner: @unchecked Sendable {
             let langToken: Int32
             if let explicit = language, let explicitId = tokenizer.tokenToId("<|\(explicit.rawValue)|>") {
                 langToken = explicitId
-                _ = try decodeLogits(token: sotToken, position: 0, encodings: encodings)
+                try decodeStep(token: sotToken, position: 0, encodings: encodings)
             } else {
                 let firstLogits = try decodeLogits(token: sotToken, position: 0, encodings: encodings)
                 var bestLang: ReverbLanguage = .en
@@ -89,8 +90,8 @@ final class WhisperExecuTorchRunner: @unchecked Sendable {
             }
 
             let taskToken = task == .translate ? translateToken : transcribeToken
-            _ = try decodeLogits(token: langToken, position: 1, encodings: encodings)
-            _ = try decodeLogits(token: taskToken, position: 2, encodings: encodings)
+            try decodeStep(token: langToken, position: 1, encodings: encodings)
+            try decodeStep(token: taskToken, position: 2, encodings: encodings)
             let promptFinalLogits = try decodeLogits(token: noTimestampsToken, position: 3, encodings: encodings)
 
             var nextToken = Self.argmax(promptFinalLogits)
@@ -116,6 +117,13 @@ final class WhisperExecuTorchRunner: @unchecked Sendable {
         return WhisperResult(text: combined, language: outputLanguage)
     }
 
+    /// Runs one decoder step without copying the 51,865-float logits buffer when the caller discards them (prompt prefill).
+    private func decodeStep(token: Int32, position: Int, encodings: ExecuTorch.Value) throws {
+        let tokenTensor = Tensor<Int64>([Int64(token)], shape: [1, 1])
+        let posTensor = Tensor<Int64>([Int64(position)], shape: [1])
+        _ = try module.execute("decode", [tokenTensor, posTensor, encodings])
+    }
+
     private func decodeLogits(token: Int32, position: Int, encodings: ExecuTorch.Value) throws -> [Float] {
         let tokenTensor = Tensor<Int64>([Int64(token)], shape: [1, 1])
         let posTensor = Tensor<Int64>([Int64(position)], shape: [1])
@@ -127,15 +135,11 @@ final class WhisperExecuTorchRunner: @unchecked Sendable {
     }
 
     private static func argmax(_ values: [Float]) -> Int32 {
-        var bestIdx = 0
-        var bestVal: Float = -.greatestFiniteMagnitude
-        for i in values.indices {
-            if values[i] > bestVal {
-                bestVal = values[i]
-                bestIdx = i
-            }
-        }
-        return Int32(bestIdx)
+        guard !values.isEmpty else { return 0 }
+        var maxVal: Float = 0
+        var maxIdx: vDSP_Length = 0
+        vDSP_maxvi(values, 1, &maxVal, &maxIdx, vDSP_Length(values.count))
+        return Int32(maxIdx)
     }
 }
 

@@ -5,15 +5,19 @@ import SwiftUI
 /// too), quotes, code blocks with copy, tables (aligned, scrolling sideways in their own frame), thematic breaks,
 /// footnotes, inline styles, links, and bare URLs as links. Raw HTML is shown as text, as on the web.
 struct MarkdownView: View {
+    @Environment(LinkOpener.self) private var linkOpener: LinkOpener?
+    @Environment(Router.self) private var router: Router?
     let text: String
     var font: Font = .body
     /// Links are opened here (the chat routes Dex links in-app).
     var onLink: ((URL) -> Void)? = nil
-    /// Still being written (a streaming reply): parsed each time, not kept.
+    /// Routes links via the environment's LinkOpener + Router without passing a fresh non-Equatable closure.
+    var openInApp = false
+    /// Still being written (a streaming reply): splits settled prefix paragraphs into MarkdownCache so only the active tail re-parses.
     var live = false
 
     var body: some View {
-        let document = live ? MarkdownDocument(parsing: text) : MarkdownCache.document(text)
+        let document = live ? MarkdownDocument.liveDocument(text) : MarkdownCache.document(text)
         VStack(alignment: .leading, spacing: 10) {
             ForEach(Array(document.blocks.enumerated()), id: \.offset) { _, block in
                 MarkdownBlock(block: block, font: font)
@@ -22,10 +26,10 @@ struct MarkdownView: View {
                 FootnotesView(footnotes: document.footnotes, font: font)
             }
         }
-        .environment(\.markdownFootnotes, document.numbers)
         .frame(maxWidth: .infinity, alignment: .leading)
         .environment(\.openURL, OpenURLAction { url in
             if let onLink { onLink(url); return .handled }
+            if openInApp, let linkOpener, let router { linkOpener.open(url, router: router); return .handled }
             let scheme = url.scheme?.lowercased()
             return (scheme == "http" || scheme == "https" || scheme == "mailto") ? .systemAction : .discarded
         })
@@ -33,7 +37,27 @@ struct MarkdownView: View {
     }
 }
 
-/// A parsed reply: its blocks, and its footnotes (remark-gfm's `[^label]` references and `[^label]: …` definitions,
+/// Pre-rendered Markdown block stored in MarkdownCache so redraws skip AST walking, AttributedString building, and link regexes.
+enum RenderedBlock {
+    struct LinkItem {
+        let url: String
+        let title: String?
+    }
+    struct ListItemData {
+        let checkbox: Checkbox?
+        let blocks: [RenderedBlock]
+    }
+    case heading(level: Int, text: AttributedString)
+    case paragraph(text: AttributedString, plainText: String, links: [LinkItem])
+    case code(code: String, language: String?)
+    case list(ordered: Bool, start: Int, items: [ListItemData])
+    case quote([RenderedBlock])
+    case table(alignments: [Markdown.Table.ColumnAlignment?], header: [AttributedString], rows: [[AttributedString]])
+    case thematicBreak
+    case plain(String)
+}
+
+/// A parsed reply: its pre-rendered blocks, and its footnotes (remark-gfm's `[^label]` references and `[^label]: …` definitions,
 /// which CommonMark alone shows as text or, when the note is one word, hides as a link definition).
 struct MarkdownDocument {
     struct Footnote {
@@ -41,8 +65,8 @@ struct MarkdownDocument {
         let text: AttributedString
     }
 
-    /// The blocks to draw, without the footnote definitions.
-    let blocks: [any BlockMarkup]
+    /// The pre-rendered blocks to draw, without the footnote definitions.
+    let blocks: [RenderedBlock]
     /// The referenced footnotes, numbered in the order they're first referenced.
     let footnotes: [Footnote]
     /// Each referenced footnote's number by its label.
@@ -52,30 +76,133 @@ struct MarkdownDocument {
     /// extensions (`@Directive` blocks, ``symbol`` links).
     static func parse(_ text: String) -> Markdown.Document { Markdown.Document(parsing: text, options: [.disableSmartOpts]) }
 
+    /// For streaming replies, splits settled prefix paragraphs (outside open fences, without footnote syntax) into MarkdownCache
+    /// so only the actively-growing tail re-parses on each streamed chunk (O(L) instead of O(L^2)).
+    @MainActor static func liveDocument(_ text: String) -> MarkdownDocument {
+        guard text.count > 240, !text.contains("[^"), let split = settledParagraphCut(in: text) else {
+            return MarkdownDocument(parsing: text)
+        }
+        let prefix = MarkdownCache.document(String(text[..<split]))
+        let tail = MarkdownDocument(parsing: String(text[split...]))
+        return MarkdownDocument(blocks: prefix.blocks + tail.blocks, footnotes: prefix.footnotes + tail.footnotes, numbers: prefix.numbers)
+    }
+
+    /// Last `\n\n` boundary outside a fenced code block (```), or nil if none.
+    private static func settledParagraphCut(in text: String) -> String.Index? {
+        var inFence = false
+        var best: String.Index?
+        var i = text.startIndex
+        while i < text.endIndex {
+            let lineEnd = text[i...].firstIndex(of: "\n") ?? text.endIndex
+            let line = text[i..<lineEnd]
+            let trimmed = line.drop(while: { $0 == " " || $0 == "\t" })
+            if trimmed.hasPrefix("```") { inFence.toggle() }
+            if !inFence, lineEnd < text.endIndex {
+                let next = text.index(after: lineEnd)
+                if next < text.endIndex, text[next] == "\n" {
+                    let after = text.index(after: next)
+                    if after < text.endIndex { best = after }
+                }
+            }
+            i = lineEnd < text.endIndex ? text.index(after: lineEnd) : lineEnd
+        }
+        return best
+    }
+
+    private init(blocks: [RenderedBlock], footnotes: [Footnote], numbers: [String: Int]) {
+        self.blocks = blocks
+        self.footnotes = footnotes
+        self.numbers = numbers
+    }
+
     init(parsing text: String) {
         let document = Self.parse(text)
-        var blocks: [any BlockMarkup] = []
+        var rawBlocks: [any BlockMarkup] = []
         var definitions: [String: AttributedString] = [:]
         for block in document.blockChildren {
             if let paragraph = block as? Paragraph, let notes = Self.definitions(paragraph) {
                 for (label, note) in notes where definitions[label] == nil { definitions[label] = note }
             } else {
-                blocks.append(block)
+                rawBlocks.append(block)
             }
         }
         // Numbered by first reference, as remark does; definitions nothing refers to aren't shown.
         var numbers: [String: Int] = [:]
         var footnotes: [Footnote] = []
         if text.contains("[^") {
-            for block in blocks { Self.references(in: block) { label, oneWord in
+            for block in rawBlocks { Self.references(in: block) { label, oneWord in
                 guard numbers[label] == nil, let note = definitions[label] ?? oneWord else { return }
                 numbers[label] = footnotes.count + 1
                 footnotes.append(Footnote(number: footnotes.count + 1, text: Inline.decorate(note)))
             } }
         }
-        self.blocks = blocks
         self.footnotes = footnotes
         self.numbers = numbers
+        self.blocks = rawBlocks.map { Self.render($0, notes: numbers) }
+    }
+
+    private static let trailingLinkPunctuation = CharacterSet(charactersIn: ".,;:!?")
+
+    private static func render(_ block: any BlockMarkup, notes: [String: Int]) -> RenderedBlock {
+        switch block {
+        case let heading as Heading:
+            return .heading(level: heading.level, text: Inline.attributed(heading.inlineChildren, notes: notes))
+        case let paragraph as Paragraph:
+            return .paragraph(
+                text: Inline.attributed(paragraph.inlineChildren, notes: notes),
+                plainText: paragraph.plainText,
+                links: extractLinks(in: paragraph)
+            )
+        case let code as CodeBlock:
+            return .code(code: code.code.hasSuffix("\n") ? String(code.code.dropLast()) : code.code, language: code.language)
+        case let list as UnorderedList:
+            return .list(ordered: false, start: 1, items: list.listItems.map {
+                .init(checkbox: $0.checkbox, blocks: $0.blockChildren.map { render($0, notes: notes) })
+            })
+        case let list as OrderedList:
+            return .list(ordered: true, start: Int(list.startIndex), items: list.listItems.map {
+                .init(checkbox: $0.checkbox, blocks: $0.blockChildren.map { render($0, notes: notes) })
+            })
+        case let quote as BlockQuote:
+            return .quote(quote.blockChildren.map { render($0, notes: notes) })
+        case let table as Markdown.Table:
+            let header = Array(table.head.cells.map { $0.rowspan == 0 ? AttributedString("^") : Inline.attributed($0.inlineChildren, notes: notes) })
+            let rows = Array(table.body.rows.map { row in
+                Array(row.cells.map { $0.rowspan == 0 ? AttributedString("^") : Inline.attributed($0.inlineChildren, notes: notes) })
+            })
+            return .table(alignments: table.columnAlignments, header: header, rows: rows)
+        case is ThematicBreak:
+            return .thematicBreak
+        case let html as HTMLBlock:
+            return .plain(html.rawHTML.trimmingCharacters(in: .newlines))
+        default:
+            return .plain(block.format())
+        }
+    }
+
+    /// Links, images, and bare URLs in a paragraph, in order, once each (precomputed once per cached document).
+    private static func extractLinks(in paragraph: Paragraph) -> [RenderedBlock.LinkItem] {
+        var found: [RenderedBlock.LinkItem] = []
+        func add(_ url: String, _ title: String?) {
+            if !found.contains(where: { $0.url == url }) {
+                found.append(.init(url: url, title: title?.isEmpty == false && title != url ? title : nil))
+            }
+        }
+        func walk(_ markup: Markup) {
+            if let link = markup as? Markdown.Link, let destination = link.destination { add(destination, link.plainText); return }
+            if let image = markup as? Markdown.Image, let source = image.source { add(source, image.plainText); return }
+            if let text = markup as? Markdown.Text {
+                if text.string.contains("://") {
+                    for match in text.string.matches(of: /https?:\/\/[^\s)<>"'\]]+/) {
+                        add(String(match.0).trimmingCharacters(in: trailingLinkPunctuation), nil)
+                    }
+                }
+                return
+            }
+            for child in markup.children { walk(child) }
+        }
+        walk(paragraph)
+        return found
     }
 
     private static let definition = /^\[\^([^\]\s]+)\]:[ \t]*/
@@ -170,44 +297,38 @@ private struct FootnotesView: View {
 }
 
 private struct MarkdownBlock: View {
-    @Environment(\.markdownFootnotes) private var notes
-    let block: any BlockMarkup
+    let block: RenderedBlock
     let font: Font
 
     var body: some View {
         switch block {
-        case let heading as Heading:
-            SwiftUI.Text(Inline.attributed(heading.inlineChildren, notes: notes))
-                .font(headingFont(heading.level))
-                .padding(.top, heading.level <= 2 ? 6 : 2)
+        case .heading(let level, let text):
+            SwiftUI.Text(text)
+                .font(headingFont(level))
+                .padding(.top, level <= 2 ? 6 : 2)
                 .accessibilityAddTraits(.isHeader)
-        case let paragraph as Paragraph:
-            ParagraphView(paragraph: paragraph, font: font)
-        case let code as CodeBlock:
-            CodeBlockView(code: code.code.hasSuffix("\n") ? String(code.code.dropLast()) : code.code, language: code.language)
-        case let list as UnorderedList:
-            ListView(items: Array(list.listItems), ordered: false, start: 1, font: font)
-        case let list as OrderedList:
-            ListView(items: Array(list.listItems), ordered: true, start: Int(list.startIndex), font: font)
-        case let quote as BlockQuote:
+        case .paragraph(let text, let plainText, let links):
+            ParagraphView(text: text, plainText: plainText, allLinks: links, font: font)
+        case .code(let code, let language):
+            CodeBlockView(code: code, language: language)
+        case .list(let ordered, let start, let items):
+            ListView(items: items, ordered: ordered, start: start, font: font)
+        case .quote(let children):
             HStack(alignment: .top, spacing: 10) {
                 RoundedRectangle(cornerRadius: 2).fill(.tint.opacity(0.6)).frame(width: 3)
                 VStack(alignment: .leading, spacing: 8) {
-                    ForEach(Array(quote.blockChildren.enumerated()), id: \.offset) { _, child in
+                    ForEach(Array(children.enumerated()), id: \.offset) { _, child in
                         MarkdownBlock(block: child, font: font)
                     }
                 }
                 .foregroundStyle(.secondary)
             }
-        case let table as Markdown.Table:
-            TableView(table: table, font: font)
-        case is ThematicBreak:
+        case .table(let alignments, let header, let rows):
+            TableView(alignments: alignments, header: header, rows: rows, font: font)
+        case .thematicBreak:
             Divider().padding(.vertical, 4)
-        case let html as HTMLBlock:
-            // As text, as the web shows it (no HTML is rendered).
-            SwiftUI.Text(html.rawHTML.trimmingCharacters(in: .newlines)).font(font)
-        default:
-            SwiftUI.Text(block.format()).font(font)
+        case .plain(let text):
+            SwiftUI.Text(text).font(font)
         }
     }
 
@@ -226,11 +347,14 @@ private struct MarkdownBlock: View {
 
 /// Shows links to media (videos, audio, images) as players in a Markdown paragraph. Set by the chat; without it,
 /// links stay links.
-struct MarkdownMedia {
+struct MarkdownMedia: Equatable {
+    let server: URL?
     /// Whether a link is media this resolver can show.
     let accepts: (String) -> Bool
     /// The player for a link and its label (nil when the label is just the link).
     let view: (_ url: String, _ title: String?) -> AnyView
+
+    static func == (lhs: MarkdownMedia, rhs: MarkdownMedia) -> Bool { lhs.server == rhs.server }
 }
 
 extension EnvironmentValues {
@@ -240,15 +364,16 @@ extension EnvironmentValues {
 /// A paragraph, followed by players for the media it links (the paragraph's text is left out when it's only links).
 private struct ParagraphView: View {
     @Environment(\.markdownMedia) private var media
-    @Environment(\.markdownFootnotes) private var notes
-    let paragraph: Paragraph
+    let text: AttributedString
+    let plainText: String
+    let allLinks: [RenderedBlock.LinkItem]
     let font: Font
 
     var body: some View {
-        let links = media.map { media in Self.links(in: paragraph).filter { media.accepts($0.url) } } ?? []
+        let links = media.map { media in allLinks.filter { media.accepts($0.url) } } ?? []
         VStack(alignment: .leading, spacing: 8) {
-            if links.isEmpty || !Self.onlyLinks(paragraph, links: links) {
-                SwiftUI.Text(Inline.attributed(paragraph.inlineChildren, notes: notes))
+            if links.isEmpty || !Self.onlyLinks(plainText, links: links) {
+                SwiftUI.Text(text)
                     .font(font)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -260,38 +385,21 @@ private struct ParagraphView: View {
         }
     }
 
-    /// Links, images, and bare URLs in a paragraph, in order, once each.
-    static func links(in paragraph: Paragraph) -> [(url: String, title: String?)] {
-        var found: [(url: String, title: String?)] = []
-        func add(_ url: String, _ title: String?) {
-            if !found.contains(where: { $0.url == url }) { found.append((url, title?.isEmpty == false && title != url ? title : nil)) }
-        }
-        func walk(_ markup: Markup) {
-            if let link = markup as? Markdown.Link, let destination = link.destination { add(destination, link.plainText); return }
-            if let image = markup as? Markdown.Image, let source = image.source { add(source, image.plainText); return }
-            if let text = markup as? Markdown.Text {
-                for match in text.string.matches(of: /https?:\/\/[^\s)<>"'\]]+/) { add(String(match.0).trimmingCharacters(in: CharacterSet(charactersIn: ".,;:!?")), nil) }
-                return
-            }
-            for child in markup.children { walk(child) }
-        }
-        walk(paragraph)
-        return found
-    }
+    private static let linkTrimSet = CharacterSet.whitespacesAndNewlines.union(.punctuationCharacters)
 
     /// Whether the paragraph says nothing besides these links (then only their players show).
-    static func onlyLinks(_ paragraph: Paragraph, links: [(url: String, title: String?)]) -> Bool {
-        var rest = paragraph.plainText
+    static func onlyLinks(_ plainText: String, links: [RenderedBlock.LinkItem]) -> Bool {
+        var rest = plainText
         for link in links {
             rest = rest.replacingOccurrences(of: link.url, with: "")
             if let title = link.title { rest = rest.replacingOccurrences(of: title, with: "") }
         }
-        return rest.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters)).isEmpty
+        return rest.trimmingCharacters(in: linkTrimSet).isEmpty
     }
 }
 
 private struct ListView: View {
-    let items: [ListItem]
+    let items: [RenderedBlock.ListItemData]
     let ordered: Bool
     let start: Int
     let font: Font
@@ -317,7 +425,7 @@ private struct ListView: View {
                     .font(font)
                     .foregroundStyle(.secondary)
                     VStack(alignment: .leading, spacing: 6) {
-                        ForEach(Array(item.blockChildren.enumerated()), id: \.offset) { _, child in
+                        ForEach(Array(item.blocks.enumerated()), id: \.offset) { _, child in
                             MarkdownBlock(block: child, font: font)
                         }
                     }
@@ -329,14 +437,12 @@ private struct ListView: View {
 
 /// A table as the web draws it: a muted header row, a rule between rows, each column aligned as its delimiter row says.
 private struct TableView: View {
-    @Environment(\.markdownFootnotes) private var notes
-    let table: Markdown.Table
+    let alignments: [Markdown.Table.ColumnAlignment?]
+    let header: [AttributedString]
+    let rows: [[AttributedString]]
     let font: Font
 
     var body: some View {
-        let header = Array(table.head.cells)
-        let rows = table.body.rows.map { Array($0.cells) }
-        let alignments = table.columnAlignments
         ScrollView(.horizontal, showsIndicators: true) {
             Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
                 GridRow {
@@ -370,10 +476,8 @@ private struct TableView: View {
         }
     }
 
-    private func cellView(_ cell: Markdown.Table.Cell, _ alignment: TextAlignment) -> some View {
-        // swift-markdown reads a lone `^` as "the cell above spans this row too"; GFM shows it.
-        let text = cell.rowspan == 0 ? AttributedString("^") : Inline.attributed(cell.inlineChildren, notes: notes)
-        return CappedWidth(min: 60, max: 280, alignment: alignment) {
+    private func cellView(_ text: AttributedString, _ alignment: TextAlignment) -> some View {
+        CappedWidth(min: 60, max: 280, alignment: alignment) {
             SwiftUI.Text(text).multilineTextAlignment(alignment)
         }
         .padding(.horizontal, 10)
@@ -381,29 +485,43 @@ private struct TableView: View {
     }
 }
 
-/// A table cell's text at its own width, between `min` and `max`, and as tall as it wraps at that width. (A plain
-/// `.frame(maxWidth:)` reports the one-line height when the table asks for its ideal size, so a cell that wraps, as with
-/// large text, would spill over the row below.)
+/// A table cell's text at its own width, between `min` and `max`, and as tall as it wraps at that width.
 private struct CappedWidth: Layout {
     let min: CGFloat
     let max: CGFloat
     var alignment: TextAlignment = .leading
 
-    private func width(_ proposal: ProposedViewSize, _ subview: LayoutSubview) -> CGFloat {
-        let wanted = proposal.width ?? subview.sizeThatFits(.unspecified).width
+    struct Cache {
+        var intrinsicWidth: CGFloat?
+    }
+
+    func makeCache(subviews: Subviews) -> Cache { Cache() }
+
+    private func width(_ proposal: ProposedViewSize, _ subview: LayoutSubview, cache: inout Cache) -> CGFloat {
+        let wanted: CGFloat
+        if let proposed = proposal.width {
+            wanted = proposed
+        } else if let cached = cache.intrinsicWidth {
+            wanted = cached
+        } else {
+            let measured = subview.sizeThatFits(.unspecified).width
+            cache.intrinsicWidth = measured
+            wanted = measured
+        }
         return Swift.min(Swift.max(wanted, min), max)
     }
 
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
         guard let subview = subviews.first else { return .zero }
-        let width = width(proposal, subview)
+        let width = width(proposal, subview, cache: &cache)
         return CGSize(width: width, height: subview.sizeThatFits(ProposedViewSize(width: width, height: nil)).height)
     }
 
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
         guard let subview = subviews.first else { return }
         let size = ProposedViewSize(width: bounds.width, height: nil)
-        let spare = bounds.width - subview.sizeThatFits(size).width
+        let fitted = alignment == .leading ? bounds.width : subview.sizeThatFits(size).width
+        let spare = bounds.width - fitted
         let x = switch alignment {
         case .leading: bounds.minX
         case .center: bounds.minX + spare / 2

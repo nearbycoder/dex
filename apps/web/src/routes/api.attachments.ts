@@ -1,5 +1,4 @@
 import { createFileRoute } from "@tanstack/react-router"
-import { getAgentByName } from "agents"
 import { env } from "cloudflare:workers"
 import type { DexAgent } from "~/agent/dex-agent"
 import { attachmentKey } from "~/agent/media"
@@ -19,7 +18,8 @@ const storeFor =
     const key = attachmentKey(userId, name)
     await env.MEDIA.put(key, file, { httpMetadata: { contentType: mimeType }, customMetadata: { name } })
     try {
-      const agent = await getAgentByName(env.DexAgent as unknown as DurableObjectNamespace<DexAgent>, userId)
+      const ns = env.DexAgent as unknown as DurableObjectNamespace<DexAgent>
+      const agent = ns.get(ns.idFromName(userId))
       await agent.registerAttachment(key, name, mimeType, file.size)
     } catch (cause) {
       // An agent still on an older build has no registerAttachment yet: it restarts on the new code shortly.

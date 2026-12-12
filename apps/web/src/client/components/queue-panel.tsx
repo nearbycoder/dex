@@ -1,6 +1,6 @@
 import { attachmentSummary } from "~/shared/attachments"
 import { ArrowDown, ArrowUp, Check, ChevronUp, Hourglass, Pause, Pencil, Trash2, Zap } from "lucide-react"
-import { useEffect, useRef, useState } from "react"
+import { memo, useEffect, useRef, useState } from "react"
 import { useDexActions } from "~/client/lib/dex"
 import type { QueuedMessage } from "~/shared/protocol"
 import { withoutUiAction } from "~/shared/ui-action"
@@ -149,7 +149,7 @@ function QueueItem({
  * Messages waiting for the chat, above the message box: collapsed to a count and the next one, open to edit,
  * reorder, delete, or steer them in now.
  */
-export function QueuePanel({
+export const QueuePanel = memo(function QueuePanel({
   sessionId,
   items,
   held,
@@ -188,4 +188,4 @@ export function QueuePanel({
       )}
     </div>
   )
-}
+})

@@ -80,16 +80,25 @@ import dev.trydex.core.model.ThreadStatus
  * Spaces, between the sidekicks and the chats: each opens its coordinator's chat (long-press to edit it), and + makes
  * one. With none yet, a single quiet row offers to. While searching, only the ones whose name matches.
  */
-fun LazyListScope.spaceSection(state: DexState, spaces: List<SpaceProfile>, selectedChat: String?, now: Long, searching: Boolean) {
+fun LazyListScope.spaceSection(
+    state: DexState,
+    sessionsById: Map<String, SessionMeta>,
+    spaces: List<SpaceProfile>,
+    selectedChat: String?,
+    now: Long,
+    searching: Boolean,
+) {
     if (searching && spaces.isEmpty()) return
-    item(key = "spaces-header") { SectionLabel("Spaces", Modifier.animateItem()) { NewSpaceButton() } }
-    if (spaces.isEmpty()) item(key = "spaces-empty") { MakeSpaceRow(Modifier.animateItem()) }
+    item(key = "spaces-header", contentType = "section-header") { SectionLabel("Spaces", Modifier.animateItem()) { NewSpaceButton() } }
+    if (spaces.isEmpty()) item(key = "spaces-empty", contentType = "empty") { MakeSpaceRow(Modifier.animateItem()) }
     // Selected while its chat or one of its threads is open beside the list.
-    val selectedSpace = state.session(selectedChat ?: "")?.spaceId
-    items(spaces, key = { "space-${it.id}" }) { space ->
-        val threads = Spaces.threads(space, state.sessions)
-        val session = state.session(space.sessionId)
-        val pending = state.access.pending
+    val selectedSpace = selectedChat?.let { sessionsById[it]?.spaceId }
+    val sessionsBySpace = if (spaces.isEmpty()) emptyMap() else state.sessions.filter { it.spaceId != null }.groupBy { it.spaceId!! }
+    val pending = state.access.pending
+    items(spaces, key = { "space-${it.id}" }, contentType = { "space" }) { space ->
+        val spaceSessions = sessionsBySpace[space.id].orEmpty()
+        val threads = Spaces.threads(space, spaceSessions)
+        val session = sessionsById[space.sessionId]
         SpaceRow(
             space, session, Spaces.summary(space, threads, pending),
             live = session?.busy == true || threads.any { it.busy },

@@ -8,7 +8,8 @@ const MAX_NOTES = 20
  * notes for a chat about what you did in its UI (added to your next message, so the chat knows; see DexAgent.deliver).
  */
 export class UiCards {
-  constructor(private readonly sql: SqlStorage) {
+  constructor(private readonly sql: SqlStorage, { skipInit = false } = {}) {
+    if (skipInit) return
     sql.exec(`CREATE TABLE IF NOT EXISTS dex_ui_state (
       scope TEXT NOT NULL, card TEXT NOT NULL, state TEXT NOT NULL, updated_at INTEGER NOT NULL, PRIMARY KEY (scope, card))`)
     sql.exec(`CREATE INDEX IF NOT EXISTS dex_ui_state_updated ON dex_ui_state (scope, updated_at)`)

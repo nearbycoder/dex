@@ -76,6 +76,15 @@ public final class LocalCache: @unchecked Sendable {
         return state
     }
 
+    /// Loads a kept chat asynchronously off the main thread.
+    public func loadTranscriptAsync(userId: String, sessionId: String) async -> TranscriptState? {
+        await withCheckedContinuation { continuation in
+            queue.async {
+                continuation.resume(returning: self.loadTranscript(userId: userId, sessionId: sessionId))
+            }
+        }
+    }
+
     /// Keeps a chat (only what a finished chat shows), then the newest `maxChats` only.
     public func saveTranscript(_ transcript: TranscriptState, userId: String, sessionId: String) {
         guard transcript.loaded else { return }
@@ -88,12 +97,12 @@ public final class LocalCache: @unchecked Sendable {
             guard let data = try? JSONEncoder.dex.encode(saved), data.count <= Self.maxChatBytes else { return }
             try? data.write(to: url, options: .atomic)
             let files = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
-            let sorted = files.sorted {
-                let a = (try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
-                let b = (try? $1.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
-                return a > b
+            // Pre-fetch modification dates once instead of hitting the filesystem O(N log N) times inside .sorted.
+            let dated = files.map { file in
+                (file: file, date: (try? file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast)
             }
-            for old in sorted.dropFirst(Self.maxChats) { try? FileManager.default.removeItem(at: old) }
+            let sorted = dated.sorted { $0.date > $1.date }
+            for old in sorted.dropFirst(Self.maxChats) { try? FileManager.default.removeItem(at: old.file) }
         }
     }
 

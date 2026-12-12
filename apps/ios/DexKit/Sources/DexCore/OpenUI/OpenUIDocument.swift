@@ -32,6 +32,8 @@ public final class OpenUIDocument {
 
     @ObservationIgnored private let runtime: OpenUIRuntime
     @ObservationIgnored private var renderScheduled = false
+    @ObservationIgnored private var streamRenderTask: Task<Void, Never>?
+    @ObservationIgnored private var pendingStreamCode: String?
     @ObservationIgnored private var toolsInFlight = 0
     @ObservationIgnored private var lastState: JSONValue?
 
@@ -43,6 +45,7 @@ public final class OpenUIDocument {
     }
 
     isolated deinit {
+        streamRenderTask?.cancel()
         runtime.unregister(id)
     }
 
@@ -53,10 +56,31 @@ public final class OpenUIDocument {
     }
 
     /// The program so far; `streaming` while its arguments are still arriving.
+    /// Coalesces rapid streaming deltas (~60 ms) to keep main-thread JSC evaluation smooth; flushes immediately on finish.
     public func setCode(_ code: String, streaming: Bool) {
         guard code != self.code || streaming != self.streaming else { return }
+        let wasEmpty = self.code.isEmpty
         self.code = code
         self.streaming = streaming
+        if streaming && !wasEmpty {
+            pendingStreamCode = code
+            if streamRenderTask == nil {
+                streamRenderTask = Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: .milliseconds(60))
+                    guard let self, !Task.isCancelled else { return }
+                    self.streamRenderTask = nil
+                    if let latest = self.pendingStreamCode {
+                        self.pendingStreamCode = nil
+                        _ = self.runtime.call(self.id, "setCode", ["code": .string(latest), "streaming": .bool(self.streaming)])
+                        self.render()
+                    }
+                }
+            }
+            return
+        }
+        streamRenderTask?.cancel()
+        streamRenderTask = nil
+        pendingStreamCode = nil
         _ = runtime.call(id, "setCode", ["code": .string(code), "streaming": .bool(streaming)])
         render()
     }
@@ -106,7 +130,7 @@ public final class OpenUIDocument {
         while clock.now < deadline {
             await Task.yield()
             try? await Task.sleep(for: .milliseconds(5))
-            if renderScheduled || toolsInFlight > 0 { quiet = 0 } else { quiet += 1 }
+            if renderScheduled || streamRenderTask != nil || toolsInFlight > 0 { quiet = 0 } else { quiet += 1 }
             if quiet >= 3 { return }
         }
     }
@@ -165,7 +189,7 @@ public final class OpenUIDocument {
         engineError = nil
         let next = output["tree"].flatMap(OpenUINode.init(json:))
         if next != tree { tree = next }
-        let found = (output["errors"]?.array ?? []).compactMap { try? $0.decode(OpenUIError.self) }
+        let found = (output["errors"]?.array ?? []).compactMap(OpenUIError.init(json:))
         if found != errors { errors = found }
         let busy = output["loading"]?.bool ?? false
         if busy != loading { loading = busy }

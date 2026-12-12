@@ -105,9 +105,11 @@ public extension JSONValue {
         return (try? encoder.encode(self)).flatMap { String(data: $0, encoding: .utf8) } ?? "null"
     }
 
-    /// Parses JSON text.
+    /// Parses JSON text via JSONSerialization (avoids Codable try? DecodingError cascades).
     static func parse(_ text: String) throws -> JSONValue {
-        try JSONDecoder.dex.decode(JSONValue.self, from: Data(text.utf8))
+        let data = Data(text.utf8)
+        let object = try JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed])
+        return JSONValue(foundation: object)
     }
 
     /// The value as Foundation objects (for JavaScriptCore and JSONSerialization).
@@ -137,30 +139,51 @@ public extension JSONValue {
     }
 
     /// Appends `delta` to the string at `path`, creating objects on the way (streamed tool-call arguments).
+    /// Swaps out values before mutating so Swift mutates String/Dictionary/Array buffers in place (O(L) instead of O(L^2)).
     mutating func append(_ delta: String, at path: ArraySlice<PathKey>) {
         guard let first = path.first else {
-            self = .string((string ?? "") + delta)
+            if case .string(var existing) = self {
+                self = .null
+                existing.append(delta)
+                self = .string(existing)
+            } else {
+                self = .string(delta)
+            }
             return
         }
         let rest = path.dropFirst()
         switch first {
         case .key(let key):
-            var dictionary = object ?? [:]
-            var child = dictionary[key] ?? (rest.isEmpty ? .string("") : .object([:]))
+            var dictionary: [String: JSONValue]
+            if case .object(let existing) = self {
+                self = .null
+                dictionary = existing
+            } else {
+                dictionary = [:]
+            }
+            var child = dictionary.removeValue(forKey: key) ?? (rest.isEmpty ? .string("") : .object([:]))
             if !rest.isEmpty, child.object == nil, child.array == nil { child = .object([:]) }
             child.append(delta, at: rest)
             dictionary[key] = child
             self = .object(dictionary)
         case .index(let index):
-            if var array = self.array, array.indices.contains(index) {
+            if case .array(var array) = self, array.indices.contains(index) {
+                self = .null
                 array[index].append(delta, at: rest)
                 self = .array(array)
             } else {
                 // Like JavaScript, a numeric key on an object (or a missing slot) is just a key.
-                var dictionary = object ?? [:]
-                var child = dictionary[String(index)] ?? (rest.isEmpty ? .string("") : .object([:]))
+                var dictionary: [String: JSONValue]
+                if case .object(let existing) = self {
+                    self = .null
+                    dictionary = existing
+                } else {
+                    dictionary = [:]
+                }
+                let key = String(index)
+                var child = dictionary.removeValue(forKey: key) ?? (rest.isEmpty ? .string("") : .object([:]))
                 child.append(delta, at: rest)
-                dictionary[String(index)] = child
+                dictionary[key] = child
                 self = .object(dictionary)
             }
         }

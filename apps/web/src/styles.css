@@ -68,8 +68,8 @@ html {
   text-size-adjust: 100%;
 }
 
-/* Also available while the public route is loading its own stylesheet. */
-html:has(.dex-site) {
+/* Also available while the public route is loading its own stylesheet (uses attribute instead of root :has() observer). */
+html[data-landing] {
   color-scheme: light;
   --paper: #fbfcff;
   --ink: #0c1932;
@@ -77,14 +77,14 @@ html:has(.dex-site) {
   --line: #dbe3ee;
   background: var(--sky);
 }
-html[data-landing-theme="dark"]:has(.dex-site) {
+html[data-landing][data-landing-theme="dark"] {
   color-scheme: dark;
   --paper: #080e1c;
   --ink: #f4f8ff;
   --sky: #02083c;
   --line: #253149;
 }
-body:has(.dex-site), .dex-site {
+html[data-landing] body, .dex-site {
   background: var(--paper);
   color: var(--ink);
 }

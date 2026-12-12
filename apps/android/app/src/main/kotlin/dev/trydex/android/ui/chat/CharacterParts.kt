@@ -57,13 +57,20 @@ import dev.trydex.core.model.SessionMeta
  * Characters, pinned above the spaces and chats: each opens their conversation (long-press for their page), and + makes one. With
  * none yet, a single quiet row offers to. While searching, only the ones whose name matches.
  */
-fun LazyListScope.characterSection(state: DexState, characters: List<CharacterProfile>, selectedChat: String?, now: Long, searching: Boolean) {
+fun LazyListScope.characterSection(
+    state: DexState,
+    sessionsById: Map<String, SessionMeta>,
+    characters: List<CharacterProfile>,
+    selectedChat: String?,
+    now: Long,
+    searching: Boolean,
+) {
     if (searching && characters.isEmpty()) return
-    item(key = "characters-header") { SectionLabel("Sidekicks", Modifier.animateItem()) { NewCharacterButton() } }
-    if (characters.isEmpty()) item(key = "characters-empty") { MakeCharacterRow(Modifier.animateItem()) }
-    val selectedCharacter = state.session(selectedChat ?: "")?.characterId
-    items(characters, key = { "character-${it.id}" }) { character ->
-        CharacterRow(character, state.session(character.sessionId), character.id == selectedCharacter, now, Modifier.animateItem())
+    item(key = "characters-header", contentType = "section-header") { SectionLabel("Sidekicks", Modifier.animateItem()) { NewCharacterButton() } }
+    if (characters.isEmpty()) item(key = "characters-empty", contentType = "empty") { MakeCharacterRow(Modifier.animateItem()) }
+    val selectedCharacter = selectedChat?.let { sessionsById[it]?.characterId }
+    items(characters, key = { "character-${it.id}" }, contentType = { "character" }) { character ->
+        CharacterRow(character, sessionsById[character.sessionId], character.id == selectedCharacter, now, Modifier.animateItem())
     }
 }
 

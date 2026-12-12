@@ -173,16 +173,21 @@ final class WidgetSync {
     private var enabled: Bool { !LaunchOptions.current.mock }
 
     func update(_ state: DexState) {
-        guard enabled, !SidekickSnapshot(state: state).sameContent(as: last) else { return }
+        guard enabled else { return }
+        let snapshot = SidekickSnapshot(state: state)
+        guard !snapshot.sameContent(as: last) else { return }
         pending?.cancel()
         pending = Task { [weak self] in
             try? await Task.sleep(for: .seconds(2))
             guard let self, !Task.isCancelled else { return }
-            let snapshot = SidekickSnapshot(state: state)
             guard !snapshot.sameContent(as: self.last) else { return }
             self.last = snapshot
-            let digest = snapshot.picturesDigest
-            WidgetShare.update { $0.pictures = digest }
+            // Compute SHA256 digest and perform Keychain IPC off @MainActor.
+            await Task.detached(priority: .utility) {
+                let digest = snapshot.picturesDigest
+                WidgetShare.update { $0.pictures = digest }
+            }.value
+            guard !Task.isCancelled else { return }
             WidgetCenter.shared.reloadAllTimelines()
         }
     }

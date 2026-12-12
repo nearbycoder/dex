@@ -173,9 +173,12 @@ export class Phonemizer {
     return possessive && out.length ? plural(out) : out
   }
 
-  /** True for a spelling the tables or the dictionary know. */
+  /** True for a spelling the tables or the dictionary know (checks O(1) maps/cache before O(log N) lexicon search). */
   isWord(word: string): boolean {
-    return this.lexicon.has(word) || this.functions.has(word) || this.exceptions.has(word)
+    if (this.functions.has(word) || this.exceptions.has(word)) return true
+    const cached = this.cache.get(word) ?? this.prevCache.get(word)
+    if (cached !== undefined && cached[1] === "dictionary") return true
+    return this.lexicon.has(word)
   }
 
   /** Names in "-leigh" said like "-ley", words in "-virus" put together from their parts. */

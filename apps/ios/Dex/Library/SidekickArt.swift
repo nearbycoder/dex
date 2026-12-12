@@ -74,7 +74,12 @@ struct SidekickArt: View {
         skinColors[skin] ?? Color(hex: SidekickParts.skinHex(skin))
     }
 
-    @MainActor private static let cache = NSCache<NSString, UIImage>()
+    @MainActor private static let cache: NSCache<NSString, UIImage> = {
+        let cache = NSCache<NSString, UIImage>()
+        cache.countLimit = 120
+        cache.totalCostLimit = 32 * 1024 * 1024
+        return cache
+    }()
     @MainActor private static var luts: [String: [UInt8]] = [:]
 
     /// A shape's layer, decoded once.
@@ -82,7 +87,8 @@ struct SidekickArt: View {
         let name = "\(key)-\(part)" as NSString
         if let image = cache.object(forKey: name) { return image }
         guard let data = SidekickShapes.layer(key, part), let image = UIImage(data: data) else { return nil }
-        cache.setObject(image, forKey: name)
+        let cost = Int(image.size.width * image.size.height * image.scale * image.scale * 4)
+        cache.setObject(image, forKey: name, cost: max(1, cost))
         return image
     }
 
@@ -152,29 +158,37 @@ struct SidekickArt: View {
         guard let context = CGContext(data: &pixels, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
                                       space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
         context.draw(source, in: CGRect(x: 0, y: 0, width: width, height: height))
-        for offset in stride(from: 0, to: pixels.count, by: 4) {
-            let a = Int(pixels[offset + 3])
-            if a == 0 {
-                pixels[offset] = 0; pixels[offset + 1] = 0; pixels[offset + 2] = 0
-                continue
-            }
-            let u = a == 255 ? Int(pixels[offset]) : min(255, (Int(pixels[offset]) * 255 + a / 2) / a)
-            let r = Int(table[u * 3])
-            let g = Int(table[u * 3 + 1])
-            let b = Int(table[u * 3 + 2])
-            if a == 255 {
-                pixels[offset] = UInt8(r)
-                pixels[offset + 1] = UInt8(g)
-                pixels[offset + 2] = UInt8(b)
-            } else {
-                pixels[offset] = UInt8((r * a + 127) / 255)
-                pixels[offset + 1] = UInt8((g * a + 127) / 255)
-                pixels[offset + 2] = UInt8((b * a + 127) / 255)
+        pixels.withUnsafeMutableBufferPointer { buf in
+            guard let base = buf.baseAddress else { return }
+            let total = buf.count
+            var offset = 0
+            while offset < total {
+                let a = Int(base[offset + 3])
+                if a == 0 {
+                    base[offset] = 0; base[offset + 1] = 0; base[offset + 2] = 0
+                    offset += 4
+                    continue
+                }
+                let u = a == 255 ? Int(base[offset]) : min(255, (Int(base[offset]) * 255 + a / 2) / a)
+                let lutIdx = u * 3
+                let r = Int(table[lutIdx])
+                let g = Int(table[lutIdx + 1])
+                let b = Int(table[lutIdx + 2])
+                if a == 255 {
+                    base[offset] = UInt8(r)
+                    base[offset + 1] = UInt8(g)
+                    base[offset + 2] = UInt8(b)
+                } else {
+                    base[offset] = UInt8((r * a + 127) / 255)
+                    base[offset + 1] = UInt8((g * a + 127) / 255)
+                    base[offset + 2] = UInt8((b * a + 127) / 255)
+                }
+                offset += 4
             }
         }
         guard let dyed = context.makeImage() else { return nil }
         let image = UIImage(cgImage: dyed)
-        cache.setObject(image, forKey: cacheKey)
+        cache.setObject(image, forKey: cacheKey, cost: width * height * 4)
         return image
     }
 
@@ -185,6 +199,10 @@ struct SidekickArt: View {
         if let cached = cache.object(forKey: cacheKey) { return cached }
         guard let source = layer(key, "glass-body")?.cgImage else { return nil }
         let (wr, wg, wb) = glassWeights(for: skin)
+        // Hoist the piecewise-linear channel coefficients out of the 65,536-pixel loop.
+        let rLow = wr <= 0.5; let rF = rLow ? 2 * wr : 2 * wr - 1
+        let gLow = wg <= 0.5; let gF = gLow ? 2 * wg : 2 * wg - 1
+        let bLow = wb <= 0.5; let bF = bLow ? 2 * wb : 2 * wb - 1
         let width = source.width
         let height = source.height
         var pixels = [UInt8](repeating: 0, count: width * height * 4)
@@ -192,22 +210,32 @@ struct SidekickArt: View {
         guard let context = CGContext(data: &pixels, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
                                       space: space, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
         context.draw(source, in: CGRect(x: 0, y: 0, width: width, height: height))
-        for offset in stride(from: 0, to: pixels.count, by: 4) {
-            let a = Int(pixels[offset + 3])
-            if a == 0 {
-                pixels[offset] = 0; pixels[offset + 1] = 0; pixels[offset + 2] = 0
-                continue
+        pixels.withUnsafeMutableBufferPointer { buf in
+            guard let base = buf.baseAddress else { return }
+            let total = buf.count
+            var offset = 0
+            while offset < total {
+                let a = Int(base[offset + 3])
+                if a == 0 {
+                    base[offset] = 0; base[offset + 1] = 0; base[offset + 2] = 0
+                    offset += 4
+                    continue
+                }
+                let r = Double(base[offset])
+                let g = Double(base[offset + 1])
+                let b = Double(base[offset + 2])
+                let nr = rLow ? b + (g - b) * rF : g + (r - g) * rF
+                let ng = gLow ? b + (g - b) * gF : g + (r - g) * gF
+                let nb = bLow ? b + (g - b) * bF : g + (r - g) * bF
+                base[offset] = UInt8(max(0, min(a, Int(nr.rounded()))))
+                base[offset + 1] = UInt8(max(0, min(a, Int(ng.rounded()))))
+                base[offset + 2] = UInt8(max(0, min(a, Int(nb.rounded()))))
+                offset += 4
             }
-            let r = Double(pixels[offset])
-            let g = Double(pixels[offset + 1])
-            let b = Double(pixels[offset + 2])
-            pixels[offset] = pwl(b, g, r, wr, a)
-            pixels[offset + 1] = pwl(b, g, r, wg, a)
-            pixels[offset + 2] = pwl(b, g, r, wb, a)
         }
         guard let tinted = context.makeImage() else { return nil }
         let image = UIImage(cgImage: tinted)
-        cache.setObject(image, forKey: cacheKey)
+        cache.setObject(image, forKey: cacheKey, cost: width * height * 4)
         return image
     }
 
@@ -351,7 +379,7 @@ struct LookMixer: View {
         VStack(alignment: .leading, spacing: 6) {
             Text("Shape").font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
+                LazyHStack(spacing: 8) {
                     if current.shape == "custom", let picture = image.flatMap(AgentAvatar.decode) {
                         tile(selected: selected == "custom") { Image(uiImage: picture).resizable().scaledToFit() }
                             .accessibilityLabel("Shape \(current.shapeName)")
@@ -382,7 +410,7 @@ struct LookMixer: View {
         VStack(alignment: .leading, spacing: 6) {
             Text("Color").font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
+                LazyHStack(spacing: 8) {
                     ForEach(SidekickParts.skins.map(\.name), id: \.self) { skin in
                         Button { pick(skin) } label: {
                             tile(selected: selected == skin) {

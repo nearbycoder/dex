@@ -352,7 +352,8 @@ fun Composer(
                             content = toolbar,
                         )
                     }
-                    if (app.graph.voice.unavailable() == null) {
+                    val voiceAvailable = remember(app.graph.voice) { app.graph.voice.unavailable() == null }
+                    if (voiceAvailable) {
                         IconButton(
                             onClick = {
                                 haptics.tap()

@@ -334,13 +334,20 @@ object OpenUIIcons {
     /** The same words in any order find the icon (`check-circle` → `circle-check`). */
     private val BY_WORDS: Map<String, String> = ICONS.keys.groupBy { it.split('-').sorted().joinToString("-") }.mapValues { it.value.first() }
 
+    private val CAMEL_LOWER_UPPER = Regex("([a-z])([A-Z])")
+    private val CAMEL_ACRONYM = Regex("([A-Z])([A-Z][a-z])")
+    private val SEPARATORS = Regex("[\\s_]+")
+    private val LETTER_DIGIT = Regex("([a-zA-Z])(\\d)")
+    private val MULTI_DASH = Regex("-+")
+    private val DASH_DIGIT = Regex("-(\\d)")
+
     fun kebab(name: String): String = name.trim()
-        .replace(Regex("([a-z])([A-Z])"), "$1-$2")
-        .replace(Regex("([A-Z])([A-Z][a-z])"), "$1-$2")
-        .replace(Regex("[\\s_]+"), "-")
-        .replace(Regex("([a-zA-Z])(\\d)"), "$1-$2")
+        .replace(CAMEL_LOWER_UPPER, "$1-$2")
+        .replace(CAMEL_ACRONYM, "$1-$2")
+        .replace(SEPARATORS, "-")
+        .replace(LETTER_DIGIT, "$1-$2")
         .lowercase()
-        .replace(Regex("-+"), "-")
+        .replace(MULTI_DASH, "-")
         .trim('-')
 
     /** The icon for a lucide name; never null for a non-empty name (the category's icon or a dot stands in). */
@@ -351,7 +358,7 @@ object OpenUIIcons {
         val key = kebab(raw)
         ICONS[key]?.let { return it }
         // Lucide names drop the dash before a digit in some forms (`building2`).
-        ICONS[key.replace(Regex("-(\\d)"), "$1")]?.let { return it }
+        ICONS[key.replace(DASH_DIGIT, "$1")]?.let { return it }
         BY_WORDS[key.split('-').sorted().joinToString("-")]?.let { return ICONS[it] }
         val words = key.split('-')
         for (n in words.size - 1 downTo 1) {

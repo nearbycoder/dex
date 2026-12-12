@@ -29,12 +29,17 @@ struct ChatMediaView: View {
         }
     }
 
-    /// The resolver MarkdownView uses to show media links in replies.
-    static func resolver(server: URL?) -> MarkdownMedia {
-        MarkdownMedia(accepts: { ChatMedia.source($0, server: server) != nil }) { url, title in
+    @MainActor private static var cachedResolver: (server: URL?, media: MarkdownMedia)?
+
+    /// The resolver MarkdownView uses to show media links in replies, cached per server so ChatView doesn't allocate a fresh closure struct every render.
+    @MainActor static func resolver(server: URL?) -> MarkdownMedia {
+        if let cached = cachedResolver, cached.server == server { return cached.media }
+        let media = MarkdownMedia(server: server, accepts: { ChatMedia.source($0, server: server) != nil }) { url, title in
             guard let source = ChatMedia.source(url, server: server) else { return AnyView(EmptyView()) }
             return AnyView(ChatMediaView(source: source, title: title))
         }
+        cachedResolver = (server, media)
+        return media
     }
 }
 

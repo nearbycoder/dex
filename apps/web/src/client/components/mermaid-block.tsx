@@ -35,6 +35,11 @@ export default memo(function MermaidBlock({ code }: { code: string }) {
     const timer = setTimeout(() => {
       void getMermaid()
         .then(async (mermaid) => {
+          const ok = await mermaid.parse(code, { suppressErrors: true })
+          if (!ok || cancelled) {
+            if (!cancelled) setFailed(true)
+            return
+          }
           const result = await mermaid.render(`dex-mmd-${reactId}-${Date.now()}`, code)
           if (!cancelled) {
             setSvg(result.svg)
@@ -44,7 +49,7 @@ export default memo(function MermaidBlock({ code }: { code: string }) {
         .catch(() => {
           if (!cancelled) setFailed(true)
         })
-    }, 180)
+    }, 350)
     return () => {
       cancelled = true
       clearTimeout(timer)

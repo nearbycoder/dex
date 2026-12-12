@@ -227,6 +227,7 @@ private class CardHost {
     var code: String = ""
     /** Sticky across renders/tabs so hidden password inputs are never saved or sent unredacted. */
     val seenPasswordFields = HashSet<String>()
+    var lastPasswordRoot: ElementNode? = null
 
     suspend fun ask(summary: String): Boolean {
         confirm?.second?.complete(false)
@@ -353,7 +354,10 @@ fun OpenUICard(sessionId: String, code: String, streaming: Boolean, card: String
     val graphScope = app.graph.scope
     SideEffect {
         host.code = code
-        host.seenPasswordFields += passwordFields(state.root)
+        if (host.lastPasswordRoot !== state.root) {
+            host.lastPasswordRoot = state.root
+            host.seenPasswordFields += passwordFields(state.root)
+        }
         runtime.onStateUpdate = { snapshot ->
             if (!state.streaming) {
                 host.seenPasswordFields += passwordFields(runtime.state.value.root)

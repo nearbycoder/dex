@@ -17,18 +17,28 @@ const offlineResponse = () => caches.match("/offline").then((r) => r || Response
 
 /** Each deploy adds new fingerprinted files; keep the most recent ones so the cache doesn't grow forever. */
 const MAX_ENTRIES = 400
-const trim = async (cache) => {
-  const keys = await cache.keys()
-  let extra = keys.length - MAX_ENTRIES
-  if (extra <= 0) return
-  const removable = []
-  for (const key of keys) {
-    if (extra <= 0) break
-    if (SHELL_SET.has(new URL(key.url).pathname)) continue
-    removable.push(key)
-    extra--
-  }
-  if (removable.length) await Promise.all(removable.map((key) => cache.delete(key)))
+let assetInserts = 0
+let trimming = null
+const scheduleTrim = (cache) => {
+  assetInserts++
+  if (trimming || assetInserts < 20) return Promise.resolve()
+  assetInserts = 0
+  trimming = (async () => {
+    const keys = await cache.keys()
+    let extra = keys.length - MAX_ENTRIES
+    if (extra <= 0) return
+    const removable = []
+    for (const key of keys) {
+      if (extra <= 0) break
+      if (SHELL_SET.has(new URL(key.url).pathname)) continue
+      removable.push(key)
+      extra--
+    }
+    if (removable.length) await Promise.all(removable.map((key) => cache.delete(key)))
+  })().finally(() => {
+    trimming = null
+  })
+  return trimming
 }
 
 self.addEventListener("install", (event) => {
@@ -57,7 +67,7 @@ self.addEventListener("fetch", (event) => {
         const hit = await cache.match(request)
         if (hit) return hit
         const response = await fetch(request)
-        if (response.ok) event.waitUntil(cache.put(request, response.clone()).then(() => trim(cache)).catch(() => {}))
+        if (response.ok) event.waitUntil(cache.put(request, response.clone()).then(() => scheduleTrim(cache)).catch(() => {}))
         return response
       })
     )
@@ -88,17 +98,18 @@ self.addEventListener("fetch", (event) => {
     event.respondWith(fetch(request).catch(offlineResponse))
     return
   }
-  // App pages: the last copy now, a fresh one for next time.
-  const key = new Request(url.origin + url.pathname)
+  // App pages all share one identical client-only HTML shell: cache under one canonical key so any new chat URL
+  // or push notification tap is an instant 0ms hit without growing dex-pages-v1 unboundedly.
+  const shellKey = new Request(url.origin + "/_app-shell")
   const refresh = fetch(request).then(async (response) => {
     const type = response.headers.get("content-type") ?? ""
     const cacheable = response.status === 200 && !response.redirected && type.includes("text/html") && !/no-store/.test(response.headers.get("cache-control") ?? "")
-    if (cacheable) await (await caches.open(PAGES)).put(key, response.clone()).catch(() => {})
+    if (cacheable) await (await caches.open(PAGES)).put(shellKey, response.clone()).catch(() => {})
     return response
   })
   event.respondWith(
     caches.open(PAGES).then(async (pages) => {
-      const hit = await pages.match(key)
+      const hit = (await pages.match(shellKey)) || (await pages.match(new Request(url.origin + url.pathname)))
       if (hit) {
         event.waitUntil(refresh.catch(() => undefined))
         return hit

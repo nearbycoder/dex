@@ -29,6 +29,7 @@ export interface SharedMedia {
 
 export interface MediaHost {
   readonly sql: SqlStorage
+  readonly skipInit?: boolean
   readonly bucket: R2Bucket | undefined
   /** This agent's user id: media keys start with it, so the Worker can tell whose they are without asking. */
   userId(): string
@@ -81,6 +82,7 @@ export interface StoredFile {
  */
 export class MediaCenter {
   constructor(private readonly host: MediaHost) {
+    if (host.skipInit) return
     host.sql.exec(`CREATE TABLE IF NOT EXISTS dex_media (
       key TEXT PRIMARY KEY, session_id TEXT NOT NULL, name TEXT NOT NULL, content_type TEXT NOT NULL, size INTEGER NOT NULL,
       created_at INTEGER NOT NULL)`)

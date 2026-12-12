@@ -1,5 +1,5 @@
 import { ArrowUp, AudioLines, LoaderCircle, Mic, Paperclip, Square, X } from "lucide-react"
-import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react"
+import { memo, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react"
 import { type DraftAttachment, uploadAttachment } from "~/client/lib/attachments"
 import { ATTACHMENT_LIMITS, type ChatAttachment } from "~/shared/attachments"
 import { FileIcon } from "~/client/components/file-icon"
@@ -142,7 +142,9 @@ function AttachmentChip({ draft, onRemove }: { draft: DraftAttachment; onRemove:
   )
 }
 
-export function Composer(props: {
+const SUPPORTS_FIELD_SIZING = typeof CSS !== "undefined" && typeof CSS.supports === "function" && CSS.supports("field-sizing", "content")
+
+export const Composer = memo(function Composer(props: {
   /** The box is cleared at once; if the promise rejects, the message and its files go back in it with the reason. */
   onSend: (text: string, attachments: ChatAttachment[]) => void | Promise<void>
   onStop?: () => void
@@ -264,6 +266,8 @@ export function Composer(props: {
   }, [props.draft?.key])
 
   useLayoutEffect(() => {
+    // Modern Chromium/Safari auto-size via CSS field-sizing: content without per-keystroke JS reflow.
+    if (SUPPORTS_FIELD_SIZING) return
     const element = ref.current
     if (!element) return
     element.style.height = "0px"
@@ -375,7 +379,7 @@ export function Composer(props: {
         defaultValue=""
         autoFocus={props.autoFocus}
         placeholder={props.placeholder ?? "Ask Dex to do anything…"}
-        className="block w-full resize-none bg-transparent px-4 pt-3.5 pb-1 text-base text-zinc-100 md:text-sm placeholder:text-zinc-500 focus:outline-none"
+        className="block max-h-60 w-full resize-none bg-transparent px-4 pt-3.5 pb-1 text-base text-zinc-100 [field-sizing:content] md:text-sm placeholder:text-zinc-500 focus:outline-none"
         onChange={(event) => setText(event.target.value)}
         // Dictation can finish without a change event; catch up when it ends or the box is left.
         onCompositionEnd={(event) => setText(event.currentTarget.value)}
@@ -481,4 +485,4 @@ export function Composer(props: {
       </div>
     </div>
   )
-}
+})

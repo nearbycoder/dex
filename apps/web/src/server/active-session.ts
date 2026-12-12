@@ -14,12 +14,21 @@ export class SessionCheckUnavailable extends Error {
 
 /** Waits between tries: an agent restarting onto a new deploy (restartIfOutdated) is back within about a second. */
 const RETRY_DELAYS_MS = [300, 900]
+const UTF8_DECODER = new TextDecoder()
 
-const parseAllowedUsers = (env: Env): string[] =>
-  (env.ALLOWED_GITHUB_USERS ?? "")
+let cachedAllowedRaw: string | undefined
+let cachedAllowedList: string[] = []
+
+const parseAllowedUsers = (env: Env): string[] => {
+  const raw = env.ALLOWED_GITHUB_USERS ?? ""
+  if (raw === cachedAllowedRaw) return cachedAllowedList
+  cachedAllowedRaw = raw
+  cachedAllowedList = raw
     .split(",")
     .map((login) => login.trim().toLowerCase())
     .filter(Boolean)
+  return cachedAllowedList
+}
 
 const isDevLoginEnabled = (env: Env): boolean => {
   const raw = (env as unknown as Record<string, unknown>).DEV_LOGIN
@@ -88,7 +97,7 @@ export async function readBoundedText(message: Request | Response, maxBytes: num
     merged.set(chunk, offset)
     offset += chunk.byteLength
   }
-  return new TextDecoder().decode(merged)
+  return UTF8_DECODER.decode(merged)
 }
 
 /** Check directly against the user's DexAgent whether a token issued at `issuedAt` (seconds) is still current. */
@@ -112,18 +121,26 @@ export async function isTokenCurrent(env: Env, userId: string, issuedAt: number)
 }
 
 /**
- * The signed-in user if their session cookie is valid, allowed by current config, and hasn't been revoked; null if
- * not. "Sign out everywhere" (Settings) records a time in the user's agent; sessions issued before it stop working
- * on every device. When the agent can't answer even after a couple of tries, throws SessionCheckUnavailable.
+ * The signed-in user and token issuance time if their session cookie is valid, allowed by current config, and hasn't
+ * been revoked; null if not. Throws SessionCheckUnavailable when the agent can't answer.
  */
-export async function checkViewer(request: Request, env: Env): Promise<SessionUser | null> {
+export async function checkViewerSession(request: Request, env: Env): Promise<{ user: SessionUser; issuedAt: number } | null> {
   const secret = String((env as unknown as Record<string, unknown>).AUTH_SECRET ?? "")
   const token = readCookie(request.headers.get("cookie"), SESSION_COOKIE)
   const session = await verifySessionTokenFast(secret, token)
   if (!session) return null
   const { user, issuedAt } = session
   if (!isSessionUserAllowed(env, user)) return null
-  return (await isTokenCurrent(env, user.id, issuedAt)) ? user : null
+  return (await isTokenCurrent(env, user.id, issuedAt)) ? { user, issuedAt } : null
+}
+
+/**
+ * The signed-in user if their session cookie is valid, allowed by current config, and hasn't been revoked; null if
+ * not. "Sign out everywhere" (Settings) records a time in the user's agent; sessions issued before it stop working
+ * on every device. When the agent can't answer even after a couple of tries, throws SessionCheckUnavailable.
+ */
+export async function checkViewer(request: Request, env: Env): Promise<SessionUser | null> {
+  return (await checkViewerSession(request, env))?.user ?? null
 }
 
 /**
@@ -139,6 +156,16 @@ export async function sessionIssuedAt(request: Request, env: Env): Promise<numbe
   const session = await verifySessionTokenFast(secret, readCookie(request.headers.get("cookie"), SESSION_COOKIE))
   return session?.issuedAt ?? null
 }
+
+/** checkViewerSession with a check that couldn't run as `"unavailable"`, avoiding a second HMAC verify on WS upgrade. */
+export const viewerSessionOrUnavailable = (
+  request: Request,
+  env: Env
+): Promise<{ user: SessionUser; issuedAt: number } | null | "unavailable"> =>
+  checkViewerSession(request, env).catch((error: unknown) => {
+    if (error instanceof SessionCheckUnavailable) return "unavailable" as const
+    throw error
+  })
 
 /** checkViewer with a check that couldn't run as `"unavailable"`, for callers that answer it with a 503. */
 export const viewerOrUnavailable = (request: Request, env: Env): Promise<SessionUser | null | "unavailable"> =>

@@ -158,6 +158,8 @@ public struct TranscriptState: Sendable, Hashable, Codable {
                 }
             case .toolCallDelta(let index, let path, let delta):
                 if next.content.indices.contains(index), case .toolCall(var call) = next.content[index] {
+                    // Clear the slot before mutating call.arguments so nested CoW buffers stay uniquely referenced.
+                    next.content[index] = .text("")
                     if call.arguments.object == nil { call.arguments = .object([:]) }
                     call.arguments.append(delta, at: path[...])
                     next.content[index] = .toolCall(call)

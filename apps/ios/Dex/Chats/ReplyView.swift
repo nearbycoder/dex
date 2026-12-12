@@ -4,8 +4,8 @@ import SwiftUI
 /// One reply: its work folded into an activity row, then what it shows you (media it shared, confirmations it asked
 /// for, threads it started, the answer, and UI cards), its errors, and (once done) copy and share.
 struct ReplyView: View {
+    @Environment(DexClient.self) private var client
     @Environment(Router.self) private var router
-    @Environment(LinkOpener.self) private var links
     let feed: ChatFeed
     let messages: [AssistantMessage]
     let streaming: Bool
@@ -14,8 +14,8 @@ struct ReplyView: View {
     let endedAt: Double?
     let results: [String: ToolResultMessage]
     let tools: [String: LiveTool]
-    /// Sends the last message again (shown under a reply that failed).
-    var onRetry: (() -> Void)? = nil
+    /// Whether this reply can show a Retry button if it failed (a value type so SwiftUI can diff ReplyView).
+    var canRetry = false
 
     var body: some View {
         let layout = ReplyLayout(messages: messages, streaming: streaming, running: running)
@@ -54,7 +54,7 @@ struct ReplyView: View {
             ForEach(layout.shown) { step in
                 switch step.block {
                 case .text(let text) where !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty:
-                    MarkdownView(text: text, onLink: { url in links.open(url, router: router) }, live: step.live)
+                    MarkdownView(text: text, openInApp: true, live: step.live)
                 case .thinking(let text, _):
                     ThinkingStep(text: text, live: step.live)
                 case .toolCall(let call) where ReplyLayout.isUI(step.block):
@@ -64,7 +64,7 @@ struct ReplyView: View {
                 }
             }
             if let failure = layout.failure, !running {
-                ErrorCard(message: failure, onRetry: onRetry)
+                ErrorCard(message: failure, onRetry: canRetry ? { client.perform { try await feed.continueSession() } } : nil)
             }
             if messages.last?.stopReason == "aborted" {
                 Text("Stopped.").font(.caption).foregroundStyle(.secondary).accessibilityIdentifier("chat.stopped")

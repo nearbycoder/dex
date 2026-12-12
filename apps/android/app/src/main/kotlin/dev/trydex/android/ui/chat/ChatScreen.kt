@@ -115,15 +115,17 @@ fun ChatScreen(id: String) {
     val actions = rememberChatActions(snackbar, confirm)
     LaunchedEffect(model) { model.errors.collect { snackbar.showSnackbar(it) } }
 
-    val session = state?.sessions?.firstOrNull { it.id == id }
+    val session = remember(state?.sessions, id) { state?.sessions?.firstOrNull { it.id == id } }
     // A character's conversation: their face and name in the header, their greeting first, no inbox triage.
-    val character = state?.character(session?.characterId)
+    val character = remember(state?.characters, session?.characterId) { state?.character(session?.characterId) }
     // A space's chat: its name and threads in the header. One of its threads: the way back to it.
-    val space = state?.coordinatedSpace(session)
-    val inSpace = if (space == null) state?.space(session?.spaceId) else null
-    val vm = if (state?.vmConfigured == true) state?.vms?.firstOrNull { it.key == id } else null
+    val space = remember(state?.spaces, session) { state?.coordinatedSpace(session) }
+    val inSpace = remember(state?.spaces, space, session?.spaceId) { if (space == null) state?.space(session?.spaceId) else null }
+    val vm = remember(state?.vmConfigured, state?.vms, id) { if (state?.vmConfigured == true) state?.vms?.firstOrNull { it.key == id } else null }
     // A chat can run several VMs at once; with more than one, its machine button opens the control panel of all of them.
-    val chatVms = if (state?.vmConfigured == true) state?.vms.orEmpty().filter { Vms.chatOf(it.key) == id } else emptyList()
+    val chatVms = remember(state?.vmConfigured, state?.vms, id) {
+        if (state?.vmConfigured == true) state?.vms.orEmpty().filter { Vms.chatOf(it.key) == id } else emptyList()
+    }
     if (state != null && session == null) {
         Scaffold(topBar = { CompactTopBar(title = {}) }) { padding ->
             Box(Modifier.padding(padding).fillMaxSize()) { EmptyState("This chat no longer exists.") }

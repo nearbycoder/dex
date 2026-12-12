@@ -19,10 +19,6 @@ class LocalCache(private val dir: File) {
     private val ioLock = Any()
     private val generation = AtomicLong(0)
 
-    init {
-        dir.mkdirs()
-    }
-
     fun currentGeneration(): Long = generation.get()
 
     private fun stateFile(userId: String) = File(dir, "state-${safe(userId)}.json")
@@ -75,9 +71,20 @@ class LocalCache(private val dir: File) {
             chats.mkdirs()
             write(chatFile(userId, sessionId), text, expectedGeneration)
             chats.listFiles { file -> file.isFile && file.name.endsWith(".json") }
-                ?.sortedByDescending { it.lastModified() }
+                ?.map { it to it.lastModified() }
+                ?.sortedByDescending { it.second }
                 ?.drop(MAX_CHATS)
-                ?.forEach { it.delete() }
+                ?.forEach { it.first.delete() }
+        }
+    }
+
+    /** Invalidates any in-flight cache writes immediately (safe to call on the main thread before async file cleanup). */
+    fun invalidateGeneration(): Long = generation.incrementAndGet()
+
+    /** Deletes cached files except the shared model catalog; safe to call on Dispatchers.IO after [invalidateGeneration]. */
+    fun clearFiles() {
+        synchronized(ioLock) {
+            dir.listFiles()?.forEach { if (it != modelsFile) it.deleteRecursively() }
         }
     }
 

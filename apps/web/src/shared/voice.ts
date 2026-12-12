@@ -454,11 +454,15 @@ function settledPart(markdown: string): string {
  * the words may still change. A table row still coming in isn't in it, nor the stop `speakable` gives a heading or
  * list item when its line is over.
  */
-export function speakableSoFar(markdown: string): string {
-  const clean = speakable(settledPart(markdown) + END_OF_SO_FAR)
+function speakableSettled(settled: string): string {
+  const clean = speakable(settled + END_OF_SO_FAR)
   const end = clean.lastIndexOf(END_OF_SO_FAR)
   // An address takes the mark (and a line's stop) with it; it reads "a link" however it goes on.
   return (end < 0 ? clean : clean.slice(0, end)).trim()
+}
+
+export function speakableSoFar(markdown: string): string {
+  return speakableSettled(settledPart(markdown))
 }
 
 /**
@@ -623,8 +627,15 @@ export const CLAUSE_MIN_WORDS = 18
  */
 export function phraseStream() {
   let lastRaw = ""
-  /** The cleaned text read so far, without the space after it: the start of every cleaned text after it. */
+  /** Paragraph-level commit cursor so long streaming replies stay O(L) instead of re-regexing from index 0 per token. */
+  let rawOffset = 0
+  let headAnchor = ""
+  let cutAnchor = ""
+  let lastTail = ""
+  /** The cleaned text read so far in the current uncommitted tail, without the space after it. */
   let readText = ""
+  /** Clean text already committed before `rawOffset` (used if a rewrite forces falling back to index 0). */
+  let committedCleanLen = 0
   let emittedCount = 0
 
   const countWords = (s: string) => (s.match(RE_WORD_COUNT) ?? []).length
@@ -676,12 +687,33 @@ export function phraseStream() {
 
   const run = (raw: string, isFinal: boolean): string[] => {
     if (!isFinal && raw === lastRaw) return []
+    const appended =
+      raw === lastRaw ||
+      (raw.length >= lastRaw.length &&
+        (rawOffset === 0
+          ? raw.startsWith(lastRaw)
+          : raw.startsWith(headAnchor) &&
+            raw.startsWith(cutAnchor, rawOffset - cutAnchor.length) &&
+            raw.startsWith(lastTail, rawOffset)))
     lastRaw = raw
-    const settled = isFinal ? raw : settledPart(raw)
+    if (!appended && rawOffset > 0) {
+      // Reply was rewritten before the committed boundary: reset to index 0 using total previously-read length.
+      rawOffset = 0
+      headAnchor = ""
+      cutAnchor = ""
+      lastTail = raw
+      const totalRead = committedCleanLen + readText.length
+      committedCleanLen = 0
+      readText = " ".repeat(totalRead)
+    }
+    const tail = rawOffset > 0 ? raw.slice(rawOffset) : raw
+    lastTail = tail
+    const settled = isFinal ? tail : settledPart(tail)
     // What's left off for now (an open code fence, a line that may yet be a table row or a list item) comes after a break.
-    const hasTrailingBreak = settled !== raw || /\s$/.test(raw)
+    const hasTrailingBreak = settled !== tail || /\s$/.test(tail)
     const clausesSettled = isFinal || !lastSentenceHasMarks(settled)
-    const clean = isFinal ? speakable(raw) : speakableSoFar(settled)
+    // Skip duplicate settledPart(settled) call by cleaning `settled` directly.
+    const clean = isFinal ? speakable(tail) : speakableSettled(settled)
     if (!clean) return []
     // What was read stays the start of the text as more streams in, so reading goes on where it stopped. A reply that
     // was rewritten rather than continued isn't read again from where they differ.
@@ -701,11 +733,29 @@ export function phraseStream() {
     }
     readText = readText.trimEnd()
     if (isFinal) {
-      const tail = remaining.trim()
+      const tailPiece = remaining.trim()
       readText = clean
-      if (tail && RE_LETTER_OR_DIGIT.test(tail)) {
-        out.push(tail)
+      if (tailPiece && RE_LETTER_OR_DIGIT.test(tailPiece)) {
+        out.push(tailPiece)
         emittedCount++
+      }
+    } else if (out.length > 0 && tail.length > 160) {
+      // Advance paragraph commit cursor once everything before the last blank-line boundary has been read.
+      const cut = lastParagraphStart(tail)
+      if (cut > 0) {
+        const preClean = speakable(tail.slice(0, cut)).trimEnd()
+        if (
+          preClean.length > 0 &&
+          readText.startsWith(preClean) &&
+          (readText.length === preClean.length || /\s/.test(readText[preClean.length]!))
+        ) {
+          if (rawOffset === 0) headAnchor = raw.slice(0, Math.min(32, cut))
+          rawOffset += cut
+          cutAnchor = tail.slice(Math.max(0, cut - 32), cut)
+          lastTail = tail.slice(cut)
+          committedCleanLen += preClean.length + 1
+          readText = readText.slice(preClean.length).trimStart()
+        }
       }
     }
     return out

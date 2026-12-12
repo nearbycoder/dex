@@ -10,11 +10,14 @@ import WidgetKit
 struct WidgetSidekickItem: Identifiable, Hashable {
     let sidekick: WidgetSidekick
     let picture: UIImage?
+    /// Precomputed once at init so WidgetFace.body never draws a CGContext on every render pass.
+    let isFace: Bool
     var id: String { sidekick.id }
 
     init(_ sidekick: WidgetSidekick, picture: UIImage?) {
         self.sidekick = sidekick
         self.picture = picture
+        self.isFace = picture?.cgImage.map(SidekickPicture.isFace) ?? false
     }
 
     /// Decodes a kept picture, shrunk for a widget (WidgetKit limits how big a widget's images may be).
@@ -40,14 +43,16 @@ enum SidekickWidgetContent: Hashable {
 struct WidgetFace: View {
     let sidekick: WidgetSidekick
     let picture: UIImage?
+    var isFace: Bool? = nil
     var size: CGFloat = 52
     var accent: Color = .accentColor
     var showsUnread = true
 
     var body: some View {
         let tint = AgentColors.color(sidekick.color)
+        let face = isFace ?? (picture?.cgImage.map(SidekickPicture.isFace) ?? false)
         Group {
-            if let picture, picture.cgImage.map(SidekickPicture.isFace) == true {
+            if let picture, face {
                 Image(uiImage: picture)
                     .resizable()
                     .widgetAccentedRenderingMode(.accentedDesaturated)
@@ -154,7 +159,7 @@ struct SidekickWidgetView: View {
         case .accessoryCircular:
             ZStack {
                 AccessoryWidgetBackground()
-                WidgetFace(sidekick: sidekick, picture: item.picture, size: 44, accent: accent, showsUnread: false)
+                WidgetFace(sidekick: sidekick, picture: item.picture, isFace: item.isFace, size: 44, accent: accent, showsUnread: false)
             }
             .overlay(alignment: .topTrailing) {
                 if sidekick.unread { Circle().fill(.primary).frame(width: 10, height: 10).widgetAccentable() }
@@ -163,7 +168,7 @@ struct SidekickWidgetView: View {
             .accessibilityLabel(sidekick.unread ? "\(sidekick.name), new message" : sidekick.name)
         case .accessoryRectangular:
             HStack(spacing: 8) {
-                WidgetFace(sidekick: sidekick, picture: item.picture, size: 36, accent: accent, showsUnread: false)
+                WidgetFace(sidekick: sidekick, picture: item.picture, isFace: item.isFace, size: 36, accent: accent, showsUnread: false)
                 VStack(alignment: .leading, spacing: 1) {
                     HStack(spacing: 4) {
                         Text(sidekick.name).font(.headline).lineLimit(1).widgetAccentable()
@@ -194,7 +199,7 @@ struct SidekickWidgetView: View {
         let sidekick = item.sidekick
         let status = status(sidekick)
         return VStack(alignment: .leading, spacing: 0) {
-            WidgetFace(sidekick: sidekick, picture: item.picture, size: 58, accent: accent)
+            WidgetFace(sidekick: sidekick, picture: item.picture, isFace: item.isFace, size: 58, accent: accent)
             Spacer(minLength: 8)
             Text(sidekick.name)
                 .font(.headline.weight(sidekick.unread ? .bold : .semibold))
@@ -213,7 +218,7 @@ struct SidekickWidgetView: View {
         let tint = AgentColors.color(sidekick.color)
         return HStack(alignment: .top, spacing: 14) {
             VStack(spacing: 6) {
-                WidgetFace(sidekick: sidekick, picture: item.picture, size: 66, accent: accent)
+                WidgetFace(sidekick: sidekick, picture: item.picture, isFace: item.isFace, size: 66, accent: accent)
                 Text(sidekick.name)
                     .font(.subheadline.weight(sidekick.unread ? .bold : .semibold))
                     .lineLimit(1)
@@ -373,7 +378,7 @@ struct SidekicksWidgetView: View {
     private func cell(_ item: WidgetSidekickItem, large: Bool) -> some View {
         let sidekick = item.sidekick
         return VStack(spacing: 4) {
-            WidgetFace(sidekick: sidekick, picture: item.picture, size: large ? 64 : 54, accent: accent)
+            WidgetFace(sidekick: sidekick, picture: item.picture, isFace: item.isFace, size: large ? 64 : 54, accent: accent)
             Text(sidekick.name)
                 .font(.caption.weight(sidekick.unread ? .bold : .medium))
                 // Not `.primary`: inside a Link that's the link's tint.

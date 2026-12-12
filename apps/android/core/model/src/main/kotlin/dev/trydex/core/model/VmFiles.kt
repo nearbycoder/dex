@@ -276,11 +276,20 @@ object VmFiles {
      * expand ("\ No newline" markers are left out; a line that changed only in its ending shows as removed and added).
      */
     fun rows(old: String, new: String, context: Int = CONTEXT): List<Row> {
-        val oldCount = lines(old).size
+        val diffHunks = hunks(old, new, context)
+        if (diffHunks.isEmpty()) return emptyList()
+        var oldCount = 0
+        var pos = 0
+        while (pos < old.length) {
+            val nl = old.indexOf('\n', pos)
+            oldCount++
+            if (nl < 0) break
+            pos = nl + 1
+        }
         val rows = ArrayList<Row>()
         var nextOld = 1
         var nextNew = 1
-        for (hunk in hunks(old, new, context)) {
+        for (hunk in diffHunks) {
             if (hunk.oldStart > nextOld) rows += Row.Gap(nextOld, nextNew, hunk.oldStart - nextOld)
             var oldNumber = hunk.oldStart
             var newNumber = hunk.newStart

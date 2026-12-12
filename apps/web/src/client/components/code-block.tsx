@@ -100,12 +100,18 @@ function tokenize(code: string, lang: string): Token[] {
     })
   }
   const allowHashComments = ["py", "python", "sh", "bash", "zsh", "shell", "yaml", "yml", "toml", "ruby", "rb", "dockerfile"].includes(normalized)
-  const tokens: Token[] = []
+  const tokens: Array<{ kind: TokenKind; text: string }> = []
+  const push = (kind: TokenKind, text: string) => {
+    if (!text) return
+    const prev = tokens[tokens.length - 1]
+    if (kind === "plain" && prev?.kind === "plain") prev.text += text
+    else tokens.push({ kind, text })
+  }
   let lastIndex = 0
   CODE_RE.lastIndex = 0
   for (const match of code.matchAll(CODE_RE)) {
     const start = match.index ?? 0
-    if (start > lastIndex) tokens.push({ kind: "plain", text: code.slice(lastIndex, start) })
+    if (start > lastIndex) push("plain", code.slice(lastIndex, start))
     const text = match[0]
     let kind: TokenKind = "plain"
     if (text.startsWith("//") || text.startsWith("/*") || (allowHashComments && text.startsWith("#"))) {
@@ -119,10 +125,10 @@ function tokenize(code: string, lang: string): Token[] {
     } else if (/^[A-Z][A-Za-z0-9_]*$/.test(text) && text.length > 1) {
       kind = "type"
     }
-    tokens.push({ kind, text })
+    push(kind, text)
     lastIndex = start + text.length
   }
-  if (lastIndex < code.length) tokens.push({ kind: "plain", text: code.slice(lastIndex) })
+  if (lastIndex < code.length) push("plain", code.slice(lastIndex))
   return tokens
 }
 
@@ -133,7 +139,12 @@ function tokenize(code: string, lang: string): Token[] {
 export const CodeBlock = memo(function CodeBlock({ code, language }: { code: string; language?: string }) {
   const [copied, copyText] = useCopied(1_800)
   const lang = (language ?? "").trim().toLowerCase()
-  const tokens = useMemo(() => (code.length <= 24_000 ? tokenize(code, lang) : [{ kind: "plain" as const, text: code }]), [code, lang])
+  const isMermaid = !import.meta.env.SSR && lang === "mermaid" && code.trim().length > 4
+  const isDiff = !import.meta.env.SSR && (lang === "diff" || lang === "patch") && isUnifiedDiff(code)
+  const tokens = useMemo(
+    () => (isMermaid || isDiff || code.length > 24_000 ? [{ kind: "plain" as const, text: code }] : tokenize(code, lang)),
+    [code, lang, isMermaid, isDiff]
+  )
 
   const download = () => {
     const ext = LANG_EXT[lang] ?? "txt"
@@ -142,7 +153,7 @@ export const CodeBlock = memo(function CodeBlock({ code, language }: { code: str
     toast.success(`Downloaded ${name}`)
   }
 
-  const plainBlock = (
+  const renderPlainBlock = () => (
     <div className="not-prose group my-3 overflow-hidden rounded-xl border border-zinc-800/90 bg-zinc-950/90">
       <div className="flex items-center justify-between gap-2 border-b border-zinc-800/80 bg-zinc-900/70 px-3 py-1.5 text-[11px] text-zinc-400">
         <span className="font-mono tracking-wide uppercase">{lang || "code"}</span>
@@ -183,21 +194,22 @@ export const CodeBlock = memo(function CodeBlock({ code, language }: { code: str
     </div>
   )
 
-  if (!import.meta.env.SSR && lang === "mermaid" && code.trim().length > 4) {
+  if (isMermaid) {
     return (
-      <Suspense fallback={plainBlock}>
+      <Suspense fallback={renderPlainBlock()}>
         <MermaidBlock code={code} />
       </Suspense>
     )
   }
 
-  if (!import.meta.env.SSR && (lang === "diff" || lang === "patch") && isUnifiedDiff(code)) {
+  if (isDiff) {
+    const fallback = renderPlainBlock()
     return (
-      <Suspense fallback={plainBlock}>
-        <DiffBlock code={code} fallback={plainBlock} />
+      <Suspense fallback={fallback}>
+        <DiffBlock code={code} fallback={fallback} />
       </Suspense>
     )
   }
 
-  return plainBlock
+  return renderPlainBlock()
 })

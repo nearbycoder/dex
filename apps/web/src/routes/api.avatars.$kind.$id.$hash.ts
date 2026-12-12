@@ -1,5 +1,4 @@
 import { createFileRoute } from "@tanstack/react-router"
-import { getAgentByName } from "agents"
 import { env } from "cloudflare:workers"
 import type { DexAgent } from "~/agent/dex-agent"
 import { sessionUnavailable, viewerOrUnavailable } from "~/server/active-session"
@@ -25,7 +24,8 @@ async function serve(request: Request, params: { kind: string; id: string; hash:
   if (!viewer) return new Response("Unauthorized", { status: 401, headers: NO_STORE })
 
   const etag = `"${hash}"`
-  const agent = await getAgentByName(env.DexAgent as unknown as DurableObjectNamespace<DexAgent>, viewer.id)
+  const ns = env.DexAgent as unknown as DurableObjectNamespace<DexAgent>
+  const agent = ns.get(ns.idFromName(viewer.id))
   let record: { dataUrl: string; hash: string } | null
   try {
     record = await agent.avatarImage(kind as AvatarKind, id)
@@ -34,6 +34,19 @@ async function serve(request: Request, params: { kind: string; id: string; hash:
     return new Response("Dex is updating. Try again in a moment.", { status: 503, headers: { ...NO_STORE, "retry-after": "1" } })
   }
   if (!record || record.hash !== hash) return new Response("Not found", { status: 404, headers: NO_STORE })
+
+  if (request.headers.get("if-none-match") === etag) {
+    return new Response(null, {
+      status: 304,
+      headers: {
+        etag,
+        "cache-control": "private, max-age=31536000, immutable",
+        "x-content-type-options": "nosniff",
+        "content-security-policy": "default-src 'none'; sandbox",
+        "cross-origin-resource-policy": "same-origin"
+      }
+    })
+  }
 
   const parsed = parseAvatarDataUrl(record.dataUrl)
   if (!parsed) return new Response("Not found", { status: 404, headers: NO_STORE })
@@ -47,9 +60,6 @@ async function serve(request: Request, params: { kind: string; id: string; hash:
     "content-security-policy": "default-src 'none'; sandbox",
     "cross-origin-resource-policy": "same-origin"
   })
-  if (request.headers.get("if-none-match") === etag) {
-    return new Response(null, { status: 304, headers })
-  }
   return new Response(head ? null : parsed.bytes, { status: 200, headers })
 }
 

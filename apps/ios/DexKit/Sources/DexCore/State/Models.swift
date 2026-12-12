@@ -136,8 +136,45 @@ extension Calendar {
 public struct ModelCatalog: Codable, Sendable, Hashable {
     public var version: String
     public var updatedAt: Double
-    public var models: [DexModel]
-    public init(version: String, updatedAt: Double, models: [DexModel]) { self.version = version; self.updatedAt = updatedAt; self.models = models }
+    public var models: [DexModel] {
+        didSet { modelsById = Dictionary(models.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }) }
+    }
+    private var modelsById: [String: DexModel]
+
+    enum CodingKeys: String, CodingKey { case version, updatedAt, models }
+
+    public init(version: String, updatedAt: Double, models: [DexModel]) {
+        self.version = version
+        self.updatedAt = updatedAt
+        self.models = models
+        self.modelsById = Dictionary(models.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        version = try c.decode(String.self, forKey: .version)
+        updatedAt = try c.decode(Double.self, forKey: .updatedAt)
+        let list = try c.decode([DexModel].self, forKey: .models)
+        models = list
+        modelsById = Dictionary(list.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(version, forKey: .version)
+        try c.encode(updatedAt, forKey: .updatedAt)
+        try c.encode(models, forKey: .models)
+    }
+
+    public static func == (lhs: ModelCatalog, rhs: ModelCatalog) -> Bool {
+        lhs.version == rhs.version && lhs.updatedAt == rhs.updatedAt && lhs.models == rhs.models
+    }
+
+    public func hash(into hasher: inout Hasher) {
+        hasher.combine(version)
+        hasher.combine(updatedAt)
+        hasher.combine(models)
+    }
 
     public static let empty = ModelCatalog(version: "", updatedAt: 0, models: [])
 
@@ -172,17 +209,33 @@ public struct ModelCatalog: Codable, Sendable, Hashable {
             let (cx, cy) = (connected[x.provider] == true, connected[y.provider] == true)
             return cx != cy ? cx : a.offset < b.offset
         }.map(\.element)
-        var sections: [(label: String, models: [DexModel])] = []
-        var after = -1
-        for period in releasePeriods {
-            sections.append((period.label, sorted.filter { $0.daysSinceRelease(now: now).map { $0 > after && $0 <= period.days } ?? false }))
-            after = period.days
+        // Compute daysSinceRelease once per model and bucket in a single pass instead of 5× filter scans.
+        var buckets = Array(repeating: [DexModel](), count: releasePeriods.count + 1)
+        for model in sorted {
+            if let days = model.daysSinceRelease(now: now) {
+                var after = -1
+                for (index, period) in releasePeriods.enumerated() {
+                    if days > after && days <= period.days {
+                        buckets[index].append(model)
+                        break
+                    }
+                    after = period.days
+                }
+            } else {
+                buckets[releasePeriods.count].append(model)
+            }
         }
-        sections.append(("Release date unknown", sorted.filter { $0.daysSinceRelease(now: now) == nil }))
-        return sections.filter { !$0.models.isEmpty }
+        var sections: [(label: String, models: [DexModel])] = []
+        for (index, period) in releasePeriods.enumerated() where !buckets[index].isEmpty {
+            sections.append((period.label, buckets[index]))
+        }
+        if !buckets[releasePeriods.count].isEmpty {
+            sections.append(("Release date unknown", buckets[releasePeriods.count]))
+        }
+        return sections
     }
 
-    public func model(_ id: String) -> DexModel? { models.first { $0.id == id } }
+    public func model(_ id: String) -> DexModel? { modelsById[id] }
     public func models(of provider: String) -> [DexModel] { models.filter { $0.provider == provider } }
 
     /// Which subscription a chat's model runs on (an unlisted id goes by its prefix, else ClinePass, as on the web).

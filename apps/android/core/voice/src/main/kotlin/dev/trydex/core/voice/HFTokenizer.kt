@@ -26,9 +26,13 @@ class HFTokenizer private constructor(
     private val specialIds: Set<Int>,
     private val addedTokens: Map<String, Int>,
     private val addedTrie: TrieNode,
-    private val merges: Map<Pair<String, String>, Int>,
+    private val merges: HashMap<String, HashMap<String, Int>>,
     private val splitRegex: Regex?,
 ) {
+    private val pieceCache = object : LinkedHashMap<String, IntArray>(512, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, IntArray>?): Boolean = size > 4096
+    }
+
     private class TrieNode {
         val children = HashMap<Char, TrieNode>(4)
         var tokenId: Int? = null
@@ -74,8 +78,9 @@ class HFTokenizer private constructor(
                 continue
             }
             for (ch in token) {
-                val mapped = UNICODE_TO_BYTE[ch]
-                if (mapped != null) {
+                val code = ch.code
+                val mapped = if (code < UNICODE_TO_BYTE.size) UNICODE_TO_BYTE[code] else -1
+                if (mapped >= 0) {
                     bytes.write(mapped)
                 } else {
                     bytes.write(ch.toString().toByteArray(Charsets.UTF_8))
@@ -115,15 +120,26 @@ class HFTokenizer private constructor(
         }
         for (piece in pieces) {
             if (piece.isEmpty()) continue
+            val cached = synchronized(pieceCache) { pieceCache[piece] }
+            if (cached != null) {
+                for (id in cached) out.add(id)
+                continue
+            }
             val utf8 = piece.toByteArray(Charsets.UTF_8)
             val symbols = ArrayList<String>(utf8.size)
             for (b in utf8) {
-                symbols.add(BYTE_TO_UNICODE[b.toInt() and 0xFF].toString())
+                symbols.add(BYTE_TO_UNICODE_STR[b.toInt() and 0xFF])
             }
             val merged = applyBPE(symbols)
+            val encoded = ArrayList<Int>(merged.size)
             for (tok in merged) {
-                vocab[tok]?.let { out.add(it) }
+                vocab[tok]?.let {
+                    encoded.add(it)
+                    out.add(it)
+                }
             }
+            val arr = IntArray(encoded.size) { encoded[it] }
+            synchronized(pieceCache) { pieceCache[piece] = arr }
         }
     }
 
@@ -132,21 +148,26 @@ class HFTokenizer private constructor(
         var word = symbols
         while (word.size > 1) {
             var bestRank = Int.MAX_VALUE
-            var bestPair: Pair<String, String>? = null
+            var bestFirst: String? = null
+            var bestSecond: String? = null
             for (i in 0 until word.size - 1) {
-                val pair = word[i] to word[i + 1]
-                val rank = merges[pair]
+                val a = word[i]
+                val b = word[i + 1]
+                val rank = merges[a]?.get(b)
                 if (rank != null && rank < bestRank) {
                     bestRank = rank
-                    bestPair = pair
+                    bestFirst = a
+                    bestSecond = b
                 }
             }
-            val pair = bestPair ?: break
+            val first = bestFirst ?: break
+            val second = bestSecond!!
+            val combined = first + second
             val next = ArrayList<String>(word.size)
             var i = 0
             while (i < word.size) {
-                if (i + 1 < word.size && word[i] == pair.first && word[i + 1] == pair.second) {
-                    next.add(pair.first + pair.second)
+                if (i + 1 < word.size && word[i] == first && word[i + 1] == second) {
+                    next.add(combined)
                     i += 2
                 } else {
                     next.add(word[i])
@@ -184,8 +205,10 @@ class HFTokenizer private constructor(
             map
         }
 
-        private val UNICODE_TO_BYTE: Map<Char, Int> = HashMap<Char, Int>(256).apply {
-            for (b in 0..255) put(BYTE_TO_UNICODE[b], b)
+        private val BYTE_TO_UNICODE_STR: Array<String> = Array(256) { BYTE_TO_UNICODE[it].toString() }
+
+        private val UNICODE_TO_BYTE: IntArray = IntArray(324) { -1 }.apply {
+            for (b in 0..255) this[BYTE_TO_UNICODE[b].code] = b
         }
 
         fun fromFile(file: File): HFTokenizer = fromJson(file.readText(Charsets.UTF_8))
@@ -264,7 +287,7 @@ class HFTokenizer private constructor(
                 node.tokenId = id
             }
 
-            val mergeMap = HashMap<Pair<String, String>, Int>()
+            val mergeMap = HashMap<String, HashMap<String, Int>>()
             val rawMerges = model["merges"] as? JsonArray
             rawMerges?.forEachIndexed { rank, elem ->
                 when (elem) {
@@ -272,14 +295,16 @@ class HFTokenizer private constructor(
                         if (elem.size == 2) {
                             val a = (elem[0] as? JsonPrimitive)?.contentOrNull
                             val b = (elem[1] as? JsonPrimitive)?.contentOrNull
-                            if (a != null && b != null) mergeMap[a to b] = rank
+                            if (a != null && b != null) mergeMap.getOrPut(a) { HashMap(4) }[b] = rank
                         }
                     }
                     is JsonPrimitive -> {
                         val line = elem.contentOrNull ?: return@forEachIndexed
                         val sp = line.indexOf(' ')
                         if (sp > 0 && sp < line.length - 1) {
-                            mergeMap[line.substring(0, sp) to line.substring(sp + 1)] = rank
+                            val a = line.substring(0, sp)
+                            val b = line.substring(sp + 1)
+                            mergeMap.getOrPut(a) { HashMap(4) }[b] = rank
                         }
                     }
                     else -> Unit

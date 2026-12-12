@@ -361,6 +361,7 @@ export function Landing() {
   const watch: Watch = (index = 0) => setChapter(index)
 
   useEffect(() => {
+    document.documentElement.dataset.landing = "1"
     if (skeletonPreview()) setPreview(true)
     // Keep links to the previous inline tour working.
     const openTour = () => {
@@ -368,7 +369,10 @@ export function Landing() {
     }
     openTour()
     window.addEventListener("hashchange", openTour)
-    return () => window.removeEventListener("hashchange", openTour)
+    return () => {
+      window.removeEventListener("hashchange", openTour)
+      delete document.documentElement.dataset.landing
+    }
   }, [])
 
   if (preview) return <LandingSkeleton />

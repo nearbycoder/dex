@@ -28,6 +28,7 @@ interface DeviceRow {
 
 export interface PushHost {
   readonly sql: SqlStorage
+  readonly skipInit?: boolean
   /** VAPID key pair (the private key as a JWK); without both, push is off. */
   readonly publicKey: string | undefined
   readonly privateKey: string | undefined
@@ -63,6 +64,7 @@ const topicOf = (tag: string) => tag.replace(/[^A-Za-z0-9_-]/g, "-").slice(0, 32
 /** Devices that get Web Push notifications, their preferences, and delivery. */
 export class PushCenter {
   constructor(private readonly host: PushHost) {
+    if (host.skipInit) return
     host.sql.exec(`CREATE TABLE IF NOT EXISTS dex_push (
       id TEXT PRIMARY KEY, endpoint TEXT NOT NULL UNIQUE, p256dh TEXT NOT NULL, auth TEXT NOT NULL, label TEXT NOT NULL,
       kinds TEXT NOT NULL, only_when_away INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL,

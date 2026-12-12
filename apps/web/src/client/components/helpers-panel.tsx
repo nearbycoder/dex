@@ -1,6 +1,6 @@
 import { Link } from "@tanstack/react-router"
 import { Bot, Check, ChevronUp, LayoutGrid, LoaderCircle, MonitorUp, Square, X } from "lucide-react"
-import { type ReactNode, useEffect, useState } from "react"
+import { memo, type ReactNode, useEffect, useState } from "react"
 import { shallowEqual, useDexActions, useDexSelector } from "~/client/lib/dex"
 import { timeAgo } from "~/client/lib/format"
 import { useLatestActivity } from "~/client/lib/vm-activity"
@@ -32,7 +32,7 @@ const STATUS: Record<VmHelperInfo["status"], { label: string; icon: ReactNode }>
  * A chat's helper agents (vm_agents), above the message box while any works: one per VM, with its task, how long it's
  * been going, and what it did last on its VM; open its VM, stop it, or watch them all in the control panel.
  */
-export function HelpersPanel({ sessionId }: { sessionId: string }) {
+export const HelpersPanel = memo(function HelpersPanel({ sessionId }: { sessionId: string }) {
   const { stub } = useDexActions()
   const [open, setOpen] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -130,4 +130,4 @@ export function HelpersPanel({ sessionId }: { sessionId: string }) {
       {error && <p className="border-t border-zinc-800 px-3 py-1.5 text-xs text-red-400">{error}</p>}
     </div>
   )
-}
+})

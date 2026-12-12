@@ -6,7 +6,7 @@ import { File, MultiFileDiff } from "@pierre/diffs/react"
 import { ArrowLeft, ArrowUp, FileCode2, FolderOpen, GitCompareArrows, Maximize2, Minimize2, Moon, RefreshCw, Sun, X } from "lucide-react"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import type { VmChanges, VmDirectory, VmFile, VmFilesResult, VmFilesView } from "~/agent/vm-files"
-import { useDex } from "~/client/lib/dex"
+import { useDexActions, useDexConnected, useDexSelector } from "~/client/lib/dex"
 import { formatBytes } from "~/client/lib/format"
 import { VmFilesSkeleton } from "./skeleton"
 
@@ -18,8 +18,9 @@ const relative = (root: string, path: string) => {
 const inFolder = (root: string, path: string) => `${root === "/" ? "" : root}/${path}`
 
 export default function VmFilesPanel({ sessionId, running, onClose }: { sessionId: string; running: boolean; onClose: () => void }) {
-  const { state, stub, connected } = useDex()
-  const vm = state?.vms.find((candidate) => candidate.key === sessionId)
+  const { stub } = useDexActions()
+  const connected = useDexConnected()
+  const vm = useDexSelector((state) => state?.vms.find((candidate) => candidate.key === sessionId))
   const [folder, setFolder] = useState("~/work")
   const [pathInput, setPathInput] = useState(folder)
   const [directories, setDirectories] = useState<Record<string, VmDirectory>>({})

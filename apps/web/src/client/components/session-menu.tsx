@@ -1,4 +1,4 @@
-import { useNavigate, useParams } from "@tanstack/react-router"
+import { useNavigate, useRouter } from "@tanstack/react-router"
 import { AlarmClock, AlarmClockOff, CheckCheck, CircleDot, Inbox, MoreHorizontal, Sparkles, Trash2 } from "lucide-react"
 import { type ReactNode, type Ref, useEffect, useImperativeHandle, useRef, useState, useSyncExternalStore } from "react"
 import { createPortal } from "react-dom"
@@ -107,15 +107,15 @@ export function SessionMenu({
 }) {
   const { stub } = useDexActions()
   const navigate = useNavigate()
-  const params = useParams({ strict: false })
+  const router = useRouter()
   const [open, setOpen] = useState(false)
   const [position, setPosition] = useState<{ top: number; left: number; up: boolean } | null>(null)
   // Opened from a long press, away from its button: say which chat it's for.
   const [fromPoint, setFromPoint] = useState(false)
   const button = useRef<HTMLButtonElement>(null)
   const panel = useRef<HTMLDivElement>(null)
-  const now = Date.now()
-  const state = inboxState(session, now)
+  const now = open ? Date.now() : 0
+  const state = open ? inboxState(session, now) : "inbox"
 
   useEffect(() => {
     if (!open) return
@@ -231,7 +231,7 @@ export function SessionMenu({
                   run(async () => {
                     if (!(await ask({ title: `Delete “${session.title}”?`, body: "Its messages go, and its VM with everything on the disk. This can't be undone.", confirm: "Delete" }))) return
                     await stub.deleteSession(session.id)
-                    if ("sessionId" in params && params.sessionId === session.id) await navigate({ to: "/chat" })
+                    if (router.state.location.pathname === `/chat/${session.id}`) await navigate({ to: "/chat" })
                   })
                 }
               >

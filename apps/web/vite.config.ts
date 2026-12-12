@@ -16,6 +16,27 @@ const BUILD_ID = (process.env.DEX_BUILD_ID ??= new Date().toISOString())
 export default defineConfig({
   define: { __DEX_BUILD__: JSON.stringify(BUILD_ID) },
   server: { port: 5173 },
+  environments: {
+    client: {
+      build: {
+        rolldownOptions: {
+          output: {
+            codeSplitting: {
+              groups: [
+                // Coalesce statically shared Lucide icons into one chunk while keeping OpenUI's dynamic-only icons lazy.
+                {
+                  name: "lucide-icons",
+                  test: /node_modules\/lucide-react\//,
+                  minShareCount: 2,
+                  priority: 20
+                }
+              ]
+            }
+          }
+        }
+      }
+    }
+  },
   resolve: {
     tsconfigPaths: true,
     alias: [

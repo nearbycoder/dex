@@ -160,7 +160,7 @@ public enum UserText {
             return number.rounded() == number && abs(number) < 1e15 ? String(Int(number)) : String(number)
         case .string(let text):
             if text.wholeMatch(of: /\{\{secret:[^}]*\}\}/) != nil { return "••••••" }
-            let line = text.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression).trimmingCharacters(in: .whitespaces)
+            let line = text.replacing(/\s+/, with: " ").trimmingCharacters(in: .whitespaces)
             return line.count > UiAction.maxDetailCharacters ? "\(line.prefix(UiAction.maxDetailCharacters - 1))…" : line
         default: return nil
         }
@@ -169,7 +169,7 @@ public enum UserText {
     /// "$first_name" → "first name".
     private static func label(_ name: String) -> String {
         (name.hasPrefix("$") ? String(name.dropFirst()) : name)
-            .replacingOccurrences(of: "[_-]+", with: " ", options: .regularExpression)
+            .replacing(/[_-]+/, with: " ")
             .trimmingCharacters(in: .whitespaces)
     }
 }

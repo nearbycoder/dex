@@ -1,5 +1,4 @@
 import { createFileRoute } from "@tanstack/react-router"
-import { getAgentByName } from "agents"
 import { env } from "cloudflare:workers"
 import type { DexAgent } from "~/agent/dex-agent"
 import { sessionUnavailable, viewerOrUnavailable } from "~/server/active-session"
@@ -17,7 +16,8 @@ export const Route = createFileRoute("/api/voice/custom/$id")({
         const viewer = await viewerOrUnavailable(request, env)
         if (viewer === "unavailable") return sessionUnavailable()
         if (!viewer) return Response.json({ error: "Sign in again" }, { status: 401, headers: noStore })
-        const agent = await getAgentByName(env.DexAgent as unknown as DurableObjectNamespace<DexAgent>, viewer.id)
+        const ns = env.DexAgent as unknown as DurableObjectNamespace<DexAgent>
+        const agent = ns.get(ns.idFromName(viewer.id))
         try {
           const voice = await agent.getVoice(params.id)
           if (!voice) return Response.json({ error: "Voice not found" }, { status: 404, headers: noStore })

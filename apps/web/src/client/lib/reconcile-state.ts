@@ -61,6 +61,7 @@ const KEYED_SLICES: ReadonlyArray<readonly [keyof DexState, (item: never) => str
   ["agents", byId],
   ["characters", byId],
   ["spaces", byId],
+  ["voices", byId],
   ["vmHelpers", (h: { readonly chatId: string; readonly vm: number }) => `${h.chatId}:${h.vm}`],
   ["mcp", byId],
   ["skills", byId],

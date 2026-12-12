@@ -144,8 +144,9 @@ struct ChatListView: View {
             router.chatSelection = .chat(order[next].id)
             return .handled
         }
-        .task {
-            // Snoozes end on their own: regroup now and then.
+        .task(id: groups.snoozed.isEmpty) {
+            // Only tick every 30s when there are snoozed chats waiting to wake up.
+            guard !groups.snoozed.isEmpty else { return }
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(30))
                 now = .now

@@ -131,34 +131,66 @@ const ensureReverbWorker = () => {
 
 /** The pre-warm's listener while one is waiting for the worker's answer. */
 let prewarming: ((reply: ReverbReply) => void) | null = null
+/** Cached OPFS check so opening chats doesn't spawn the 1.1 MB reverb.worker.ts unless voice weights are downloaded. */
+let cachedWeightsCheck: Promise<boolean> | null = null
+
+async function hasOpfsReverbWeights(): Promise<boolean> {
+  if (typeof navigator === "undefined" || !navigator.storage?.getDirectory) return false
+  try {
+    const root = await navigator.storage.getDirectory()
+    const dir = (await root.getDirectoryHandle("dex-reverb", { create: false })) as FileSystemDirectoryHandle & {
+      keys?: () => AsyncIterable<string>
+    }
+    if (!dir.keys) return false
+    let hasModel = false
+    let hasCodec = false
+    for await (const name of dir.keys()) {
+      if (name.includes("reverb-runntime-int4")) hasModel = true
+      if (name.includes("reverb-codec-combined")) hasCodec = true
+      if (hasModel && hasCodec) return true
+    }
+    return false
+  } catch {
+    return false
+  }
+}
 
 /**
  * Silently pre-warms Reverb-TTS on WebGPU ONLY if weights are already cached in OPFS (zero unrequested download).
- * Calling this when a user opens a sidekick or chat makes starting a voice call near-instant.
+ * Checks OPFS on the main thread first so chats without cached weights never download or boot the 1.1 MB worker.
  */
 export function prewarmVoice(voiceId?: string, voiceUpdatedAt?: number) {
   if (!canUseReverb()) return
-  const worker = ensureReverbWorker()
-  if (reverbTtsReady) {
-    if (voiceId) worker.postMessage({ type: "load-tts", voiceId, voiceUpdatedAt } satisfies ReverbRequest)
+  if (reverbWorker && reverbTtsReady) {
+    if (voiceId) reverbWorker.postMessage({ type: "load-tts", voiceId, voiceUpdatedAt } satisfies ReverbRequest)
     return
   }
-  // One listener however many pages ask meanwhile; it goes with the worker's answer (`not-cached` when there's nothing to load).
-  if (!prewarming) {
-    const listener = (reply: ReverbReply) => {
-      if (reply.type === "ready") reverbTtsReady ??= Promise.resolve()
-      else if (reply.type !== "not-cached" && !(reply.type === "error" && reply.id === undefined)) return
-      reverbListeners.delete(listener)
-      if (prewarming === listener) prewarming = null
+  const check = (cachedWeightsCheck ??= hasOpfsReverbWeights())
+  void check.then((cached) => {
+    if (!cached) return
+    const worker = ensureReverbWorker()
+    if (reverbTtsReady) {
+      if (voiceId) worker.postMessage({ type: "load-tts", voiceId, voiceUpdatedAt } satisfies ReverbRequest)
+      return
     }
-    prewarming = listener
-    reverbListeners.add(listener)
-  }
-  worker.postMessage({ type: "prewarm-if-cached", voiceId, voiceUpdatedAt } satisfies ReverbRequest)
+    // One listener however many pages ask meanwhile; it goes with the worker's answer (`not-cached` when there's nothing to load).
+    if (!prewarming) {
+      const listener = (reply: ReverbReply) => {
+        if (reply.type === "ready") reverbTtsReady ??= Promise.resolve()
+        else if (reply.type !== "not-cached" && !(reply.type === "error" && reply.id === undefined)) return
+        reverbListeners.delete(listener)
+        if (prewarming === listener) prewarming = null
+      }
+      prewarming = listener
+      reverbListeners.add(listener)
+    }
+    worker.postMessage({ type: "prewarm-if-cached", voiceId, voiceUpdatedAt } satisfies ReverbRequest)
+  })
 }
 
 /** Shared Reverb TTS worker, loaded lazily on demand and kept warm between calls. */
 const speechWorker = (onProgress: (fraction: number) => void, warmVoice?: { voiceId: string; voiceUpdatedAt?: number }) => {
+  cachedWeightsCheck = null
   const worker = ensureReverbWorker()
   if (reverbTtsReady && warmVoice) {
     // Model is already loaded, but warm the active voice reference in the background.

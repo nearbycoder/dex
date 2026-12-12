@@ -142,7 +142,9 @@ struct CallView: View {
 
     /// Their face: grows with their voice when speaking, and glows with your live microphone ring when you speak.
     private var face: some View {
-        TimelineView(.animation(paused: call.isOver)) { _ in
+        // Pause level polling when idle/thinking/muted, and cap meter refresh to 30 fps (matching linear 80ms smoothing).
+        let animatingLevels = !call.isOver && (call.phase == .speaking || (call.phase == .listening && !call.muted && (!call.pushToTalk || call.holding)))
+        return TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !animatingLevels)) { _ in
             let speakLevel = call.phase == .speaking ? call.level : 0
             let micLevel = (!call.muted && call.phase != .speaking && (!call.pushToTalk || call.holding)) ? call.micLevel : 0
             let ringLevel = call.phase == .speaking ? speakLevel : micLevel

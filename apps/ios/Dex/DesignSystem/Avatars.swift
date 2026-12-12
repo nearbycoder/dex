@@ -112,9 +112,18 @@ struct AgentAvatar: View {
         return cache
     }()
 
+    /// Compact cache key so huge base64 data URLs aren't hashed/compared in full on every row render.
+    private static func cacheKey(for dataURL: String) -> NSString {
+        let len = dataURL.utf8.count
+        if len <= 128 { return dataURL as NSString }
+        let prefix = dataURL.prefix(48)
+        let suffix = dataURL.suffix(48)
+        return "\(len):\(prefix):\(suffix)" as NSString
+    }
+
     /// A `data:` URL's image (project pictures and sidekick faces are synced as data URLs), decoded once.
     @MainActor static func decode(_ dataURL: String) -> UIImage? {
-        let key = dataURL as NSString
+        let key = cacheKey(for: dataURL)
         if let cached = imageCache.object(forKey: key) { return cached }
         guard dataURL.hasPrefix("data:"), let comma = dataURL.firstIndex(of: ","),
               let data = Data(base64Encoded: String(dataURL[dataURL.index(after: comma)...])),
@@ -258,8 +267,17 @@ struct MakerLogo: View {
     let maker: String
     var size: CGFloat = 18
 
+    @MainActor private static var assetExists: [String: Bool] = [:]
+
+    @MainActor private static func hasAsset(_ maker: String) -> Bool {
+        if let cached = assetExists[maker] { return cached }
+        let exists = UIImage(named: "maker-\(maker)") != nil
+        assetExists[maker] = exists
+        return exists
+    }
+
     var body: some View {
-        if UIImage(named: "maker-\(maker)") != nil {
+        if Self.hasAsset(maker) {
             Image("maker-\(maker)")
                 .resizable()
                 .renderingMode(.template)

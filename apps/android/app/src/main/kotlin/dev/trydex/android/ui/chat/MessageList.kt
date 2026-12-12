@@ -517,6 +517,9 @@ fun AssistantTurn(
 ) {
     val app = LocalApp.current
     val openUrl = LocalOpenInBrowser.current
+    val mediaRenderer: @Composable (Media.Source, String?) -> Unit = remember(openUrl) {
+        { source, title -> MediaPlayer(source, title, onOpen = openUrl) }
+    }
     // Worked out once per change to this turn, not on every frame of another turn's stream.
     val turn = remember(messages, streaming, results) { TurnParts.of(messages, streaming, results) }
     val (steps, shown, touchedMemory) = turn
@@ -559,7 +562,7 @@ fun AssistantTurn(
                     is TextBlock -> if (block.text.isNotEmpty()) Markdown(
                         block.text,
                         onLink = openUrl,
-                        media = { source, title -> MediaPlayer(source, title, onOpen = openUrl) },
+                        media = mediaRenderer,
                     )
                     is ThinkingBlock -> Thought(block.thinking, step.live)
                     is ToolCallBlock -> if (Tools.isUi(block)) OpenUICard(

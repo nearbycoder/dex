@@ -200,17 +200,34 @@ function AssistantTurnView(props: {
   onContinue?: () => Promise<void>
 }) {
   const { messages } = props
-  const blocks: Step[] = messages.flatMap((message, m) =>
-    message.content.map((block, index) => ({
-      key: `${m}:${index}`,
-      block,
-      live: props.streaming && m === messages.length - 1 && index === message.content.length - 1
-    }))
-  )
-  const lastWork = blocks.findLastIndex((step) => isWork(step.block))
-  // Notes the model wrote between steps stay with the work; UI cards and the final answer stay in view.
-  const steps = blocks.slice(0, lastWork + 1).filter((step) => !isUi(step.block))
-  const shown = [...blocks.slice(0, lastWork + 1).filter((step) => isUi(step.block)), ...blocks.slice(lastWork + 1)]
+  const { blocks, steps, shown } = useMemo(() => {
+    const allBlocks: Step[] = messages.flatMap((message, m) =>
+      message.content.map((block, index) => ({
+        key: `${m}:${index}`,
+        block,
+        live: props.streaming && m === messages.length - 1 && index === message.content.length - 1
+      }))
+    )
+    const lastWork = allBlocks.findLastIndex((step) => isWork(step.block))
+    // Notes the model wrote between steps stay with the work; UI cards and the final answer stay in view.
+    return {
+      blocks: allBlocks,
+      steps: allBlocks.slice(0, lastWork + 1).filter((step) => !isUi(step.block)),
+      shown: [...allBlocks.slice(0, lastWork + 1).filter((step) => isUi(step.block)), ...allBlocks.slice(lastWork + 1)]
+    }
+  }, [messages, props.streaming])
+  // Preserve `steps` array reference across final-answer text streaming frames so memo(Activity) skips re-renders.
+  const stableStepsRef = useRef<Step[]>(steps)
+  if (
+    stableStepsRef.current.length !== steps.length ||
+    steps.some((step, i) => {
+      const prev = stableStepsRef.current[i]
+      return !prev || prev.key !== step.key || prev.block !== step.block || prev.live !== step.live
+    })
+  ) {
+    stableStepsRef.current = steps
+  }
+  const stableSteps = stableStepsRef.current
   const final = messages.at(-1)
   // A failed request the chat retried and got past isn't the reply's outcome: it's noted quietly with the work. Only a
   // failure the reply ended on shows as an error (while it's still running, the retry note below the chat says so).
@@ -252,9 +269,9 @@ function AssistantTurnView(props: {
 
   return (
     <div className="min-w-0 flex-1">
-      {steps.length > 0 && (
+      {stableSteps.length > 0 && (
         <Activity
-          steps={steps}
+          steps={stableSteps}
           active={props.active && shown.every((step) => step.block.type !== "text" || !step.block.text)}
           running={props.active}
           startedAt={messages[0]!.timestamp}
@@ -639,9 +656,22 @@ export const MessageList = memo(function MessageList({
 
   // Virtualize marathon chats (60+ turns) so DOM node count stays flat while short chats avoid measurement overhead.
   const virtualized = items.length >= 60
+  const getItemKey = useCallback(
+    (index: number) => {
+      const item = items[index]
+      if (!item) return index
+      if (item.kind === "assistant") {
+        const prevAnchor = index > 0 ? items[index - 1]!.id : "start"
+        return `assistant-after-${prevAnchor}`
+      }
+      return item.id
+    },
+    [items]
+  )
   const virtualizer = useVirtualizer({
     count: virtualized ? items.length : 0,
     getScrollElement: () => scroller.current,
+    getItemKey,
     estimateSize: () => 180,
     overscan: 8,
     gap: 20

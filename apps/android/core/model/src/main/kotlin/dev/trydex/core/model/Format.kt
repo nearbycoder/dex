@@ -97,23 +97,28 @@ object Format {
         else -> "$${String.format(Locale.US, "%,d", jsRound(value))}"
     }
 
+    private val COMPACT_SUFFIXES = arrayOf("K", "M", "B", "T")
+    private val BIG_THOUSAND = BigDecimal(1000)
+
     /** `Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: v < 1000 ? 0 : 1 })`: 950, 1.2K, 3.5M. */
     fun compact(value: Double): String {
         if (abs(value) < 1000) return jsRound(value).toString()
-        val suffixes = listOf("K", "M", "B", "T")
-        var exponent = (floor(log10(abs(value)) / 3)).toInt().coerceIn(1, suffixes.size)
+        var exponent = (floor(log10(abs(value)) / 3)).toInt().coerceIn(1, COMPACT_SUFFIXES.size)
         var scaled = BigDecimal.valueOf(value).movePointLeft(exponent * 3).setScale(1, RoundingMode.HALF_UP)
-        if (scaled.abs() >= BigDecimal(1000) && exponent < suffixes.size) {
+        if (scaled.abs() >= BIG_THOUSAND && exponent < COMPACT_SUFFIXES.size) {
             exponent++
             scaled = BigDecimal.valueOf(value).movePointLeft(exponent * 3).setScale(1, RoundingMode.HALF_UP)
         }
         val text = scaled.stripTrailingZeros().toPlainString()
-        return text + suffixes[exponent - 1]
+        return text + COMPACT_SUFFIXES[exponent - 1]
     }
 
     fun compact(value: Long): String = compact(value.toDouble())
 
     private val timeFormat = DateTimeFormatter.ofPattern("h:mm a", Locale.US)
+    private val dateTimeFormat = DateTimeFormatter.ofPattern("MMM d, h:mm a", Locale.US)
+    private val fullDateTimeFormat = DateTimeFormatter.ofPattern("M/d/yyyy, h:mm:ss a", Locale.US)
+    private val dateFormat = DateTimeFormatter.ofPattern("M/d/yyyy", Locale.US)
 
     /** A time of day like the web's `toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })`: "6:00 PM". */
     fun timeOfDay(millis: Long, zone: ZoneId = ZoneId.systemDefault()): String =
@@ -127,14 +132,14 @@ object Format {
 
     /** "Oct 5, 3:07 PM" in local time. */
     fun dateTime(millis: Long, zone: ZoneId = ZoneId.systemDefault()): String =
-        Instant.ofEpochMilli(millis).atZone(zone).format(DateTimeFormatter.ofPattern("MMM d, h:mm a", Locale.US))
+        Instant.ofEpochMilli(millis).atZone(zone).format(dateTimeFormat)
 
     /** A full local date and time, for tooltips and schedules ("10/19/2026, 5:08:00 PM" on the web). */
     fun fullDateTime(millis: Long, zone: ZoneId = ZoneId.systemDefault()): String =
-        Instant.ofEpochMilli(millis).atZone(zone).format(DateTimeFormatter.ofPattern("M/d/yyyy, h:mm:ss a", Locale.US))
+        Instant.ofEpochMilli(millis).atZone(zone).format(fullDateTimeFormat)
 
     fun date(millis: Long, zone: ZoneId = ZoneId.systemDefault()): String =
-        Instant.ofEpochMilli(millis).atZone(zone).format(DateTimeFormatter.ofPattern("M/d/yyyy", Locale.US))
+        Instant.ofEpochMilli(millis).atZone(zone).format(dateFormat)
 
     fun utcDay(millis: Long): String = Instant.ofEpochMilli(millis).atOffset(ZoneOffset.UTC).toLocalDate().toString()
 

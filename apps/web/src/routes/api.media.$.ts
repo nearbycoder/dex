@@ -1,5 +1,4 @@
 import { createFileRoute } from "@tanstack/react-router"
-import { getAgentByName } from "agents"
 import { env } from "cloudflare:workers"
 import type { DexAgent } from "~/agent/dex-agent"
 import { encodeUserId, parseDownloadToken, parseUploadToken } from "~/agent/media"
@@ -8,7 +7,10 @@ import { verifyHmac } from "~/server/crypto"
 import { MAX_MEDIA_BYTES, mediaTypeOf } from "~/shared/media"
 
 const KEY = /^[A-Za-z0-9_-]+\/[0-9a-f-]{36}\.[a-z0-9]+$/
-const agentFor = (userId: string) => getAgentByName(env.DexAgent as unknown as DurableObjectNamespace<DexAgent>, userId)
+const agentFor = (userId: string) => {
+  const ns = env.DexAgent as unknown as DurableObjectNamespace<DexAgent>
+  return ns.get(ns.idFromName(userId))
+}
 const status = (code: number, message: string) => new Response(message, { status: code, headers: { "cache-control": "no-store" } })
 
 /** `attachment; filename*=…` for a file's name (RFC 6266/5987). */

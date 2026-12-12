@@ -200,6 +200,19 @@ public struct OpenUIError: Hashable, Sendable, Codable {
         self.hint = hint
         self.severity = severity
     }
+
+    init?(json: JSONValue) {
+        guard let source = json["source"]?.string, let code = json["code"]?.string, let message = json["message"]?.string else { return nil }
+        self.source = source
+        self.code = code
+        self.message = message
+        self.statementId = json["statementId"]?.string
+        self.component = json["component"]?.string
+        self.path = json["path"]?.string
+        self.toolName = json["toolName"]?.string
+        self.hint = json["hint"]?.string
+        self.severity = json["severity"]?.string
+    }
 }
 
 /// What a press asks the host to do (OpenUI's `ActionEvent`): send a message to the chat, open a link, or one of

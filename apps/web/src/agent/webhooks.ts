@@ -25,6 +25,7 @@ interface WebhookRow {
 
 export interface WebhookHost {
   readonly sql: SqlStorage
+  readonly skipInit?: boolean
   userId(): string
   encrypt(plain: string): Promise<string>
   decrypt(sealed: string): Promise<string>
@@ -102,6 +103,7 @@ export class WebhookCenter {
 
   constructor(host: WebhookHost) {
     this.host = host
+    if (host.skipInit) return
     host.sql.exec(`CREATE TABLE IF NOT EXISTS dex_webhooks (
       id TEXT PRIMARY KEY,
       name TEXT NOT NULL,
