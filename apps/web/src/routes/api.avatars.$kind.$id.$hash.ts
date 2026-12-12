@@ -6,6 +6,26 @@ import { type AvatarKind, parseAvatarDataUrl } from "~/shared/avatars"
 
 const NO_STORE = { "cache-control": "no-store" }
 const HASH_RE = /^[0-9a-f]{16}$/
+const MAX_DECODED_AVATARS = 32
+type DecodedAvatar = NonNullable<ReturnType<typeof parseAvatarDataUrl>>
+const decodedAvatars = new Map<string, DecodedAvatar>()
+
+const decodeAvatarCached = (hash: string, dataUrl: string) => {
+  const hit = decodedAvatars.get(hash)
+  if (hit) {
+    decodedAvatars.delete(hash)
+    decodedAvatars.set(hash, hit)
+    return hit
+  }
+  const parsed = parseAvatarDataUrl(dataUrl)
+  if (!parsed) return null
+  decodedAvatars.set(hash, parsed)
+  if (decodedAvatars.size > MAX_DECODED_AVATARS) {
+    const oldest = decodedAvatars.keys().next().value
+    if (oldest !== undefined) decodedAvatars.delete(oldest)
+  }
+  return parsed
+}
 
 /**
  * GET/HEAD /api/avatars/<kind>/<id>/<hash>: immutable, content-addressed character or project image served to its
@@ -48,7 +68,7 @@ async function serve(request: Request, params: { kind: string; id: string; hash:
     })
   }
 
-  const parsed = parseAvatarDataUrl(record.dataUrl)
+  const parsed = decodeAvatarCached(hash, record.dataUrl)
   if (!parsed) return new Response("Not found", { status: 404, headers: NO_STORE })
 
   const headers = new Headers({

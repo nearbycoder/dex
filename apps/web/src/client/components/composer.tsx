@@ -1,5 +1,5 @@
 import { ArrowUp, AudioLines, LoaderCircle, Mic, Paperclip, Square, X } from "lucide-react"
-import { memo, type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react"
+import { memo, type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { type DraftAttachment, uploadAttachment } from "~/client/lib/attachments"
 import { ATTACHMENT_LIMITS, type ChatAttachment } from "~/shared/attachments"
 import { FileIcon } from "~/client/components/file-icon"
@@ -229,15 +229,24 @@ export const Composer = memo(function Composer(props: {
     if (!ended) dictationRef.current = session
   }
 
-  const uploading = drafts.some((draft) => draft.status === "uploading")
-  const failed = drafts.filter((draft) => draft.status === "error")
-  const ready = drafts.flatMap((draft) => (draft.status === "ready" && draft.attachment ? [draft.attachment] : []))
+  const { uploading, failed, ready } = useMemo(() => {
+    let uploading = false
+    const failed: DraftAttachment[] = []
+    const ready: ChatAttachment[] = []
+    for (let i = 0; i < drafts.length; i++) {
+      const draft = drafts[i]!
+      if (draft.status === "uploading") uploading = true
+      else if (draft.status === "error") failed.push(draft)
+      else if (draft.status === "ready" && draft.attachment) ready.push(draft.attachment)
+    }
+    return { uploading, failed, ready }
+  }, [drafts])
   // Waits for uploads, and for files that couldn't be attached to be removed, so nothing goes missing unnoticed.
   const canSend = Boolean(text.trim() || ready.length) && !uploading && failed.length === 0 && !props.disabled && dictating !== "transcribing"
   /** When the message box last lost focus: a tap on Send can take it (iOS haptics), and typing should go on. */
   const blurredAt = useRef(0)
   // `/` at the start opens the skill lookup, until a space ends the name or Escape closes it.
-  const slash = /^\/([a-z0-9-]*)$/i.exec(text)?.[1]
+  const slash = text.startsWith("/") ? /^\/([a-z0-9-]*)$/i.exec(text)?.[1] : undefined
   const [menuClosed, setMenuClosed] = useState(false)
   const menu = useRef<SkillMenuHandle>(null)
   const menuOpen = slash !== undefined && !menuClosed && !props.disabled
@@ -246,7 +255,7 @@ export const Composer = memo(function Composer(props: {
   }, [slash])
 
   // `@` at the start or after whitespace opens the context mention picker (files, MCP resources, projects, chats).
-  const mentionMatch = !menuOpen ? /(?:^|\s)@([^\s@]*)$/.exec(text) : null
+  const mentionMatch = !menuOpen && text.includes("@") ? /(?:^|\s)@([^\s@]*)$/.exec(text) : null
   const mentionQuery = mentionMatch?.[1]
   const [mentionClosed, setMentionClosed] = useState(false)
   const mentionMenu = useRef<MentionMenuHandle>(null)
@@ -262,7 +271,8 @@ export const Composer = memo(function Composer(props: {
     if (!element) return
     element.focus()
     // Caret at the end, ready to finish the starter sentence.
-    requestAnimationFrame(() => element.setSelectionRange(element.value.length, element.value.length))
+    const frame = requestAnimationFrame(() => element.setSelectionRange(element.value.length, element.value.length))
+    return () => cancelAnimationFrame(frame)
   }, [props.draft?.key])
 
   useLayoutEffect(() => {

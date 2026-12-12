@@ -56,16 +56,25 @@ const summaryKeys = ["command", "path", "uri", "query", "url", "prompt", "name",
 export const summarize = (args: unknown) => {
   if (typeof args !== "object" || args === null) return ""
   const record = args as Record<string, unknown>
-  for (const key of summaryKeys) {
-    const value = record[key]
-    if (typeof value === "string" && value) return value.split("\n")[0] ?? ""
+  for (let i = 0; i < summaryKeys.length; i++) {
+    const value = record[summaryKeys[i]!]
+    if (typeof value === "string" && value) {
+      const nl = value.indexOf("\n")
+      return nl === -1 ? value : value.slice(0, nl)
+    }
   }
   if (typeof record.code === "string" && record.code) {
-    const first = record.code
-      .split("\n")
-      .map((line) => line.trim())
-      .find((line) => line && !line.startsWith("// @options:"))
-    return (first ?? record.code.trim()).slice(0, 120)
+    const code = record.code
+    let pos = 0
+    while (pos < code.length) {
+      const nl = code.indexOf("\n", pos)
+      const end = nl === -1 ? code.length : nl
+      const line = code.slice(pos, end).trim()
+      if (line && !line.startsWith("// @options:")) return line.slice(0, 120)
+      if (nl === -1) break
+      pos = nl + 1
+    }
+    return code.trim().slice(0, 120)
   }
   return JSON.stringify(args).slice(0, 120)
 }
@@ -111,6 +120,13 @@ const activities: Record<string, string> = {
 
 /** Images fetched this session, by ref, so reopening a step or scrolling back doesn't fetch again. */
 const screenshots = new Map<string, string>()
+const inflightScreenshots = new Map<string, Promise<string | null>>()
+
+const rememberScreenshot = (key: string, url: string) => {
+  screenshots.delete(key)
+  screenshots.set(key, url)
+  if (screenshots.size > 40) screenshots.delete(screenshots.keys().next().value!)
+}
 
 /**
  * An image left out of the chat's transcript (it can be large; see withoutImages): a screenshot in a tool step or a
@@ -132,6 +148,7 @@ export function TranscriptImage({
   const { stub } = useDexActions()
   const key = `${chatId}:${ref_}`
   const cached = screenshots.get(key) ?? null
+  if (cached) rememberScreenshot(key, cached)
   const [loaded, setLoaded] = useState<{ key: string; src: string | null; failed: boolean }>(() => ({
     key,
     src: cached,
@@ -142,17 +159,26 @@ export function TranscriptImage({
   useEffect(() => {
     if (cached) return
     let current = true
-    stub
-      .transcriptImage(chatId, ref_)
-      .then((image) => {
-        if (!current) return
-        if (!image) return setLoaded({ key, src: null, failed: true })
-        const url = `data:${image.mimeType};base64,${image.data}`
-        screenshots.set(key, url)
-        if (screenshots.size > 40) screenshots.delete(screenshots.keys().next().value!)
-        setLoaded({ key, src: url, failed: false })
-      })
-      .catch(() => current && setLoaded({ key, src: null, failed: true }))
+    let req = inflightScreenshots.get(key)
+    if (!req) {
+      req = stub
+        .transcriptImage(chatId, ref_)
+        .then((image) => {
+          if (!image) return null
+          const url = `data:${image.mimeType};base64,${image.data}`
+          rememberScreenshot(key, url)
+          return url
+        })
+        .catch(() => null)
+        .finally(() => {
+          inflightScreenshots.delete(key)
+        })
+      inflightScreenshots.set(key, req)
+    }
+    void req.then((url) => {
+      if (!current) return
+      setLoaded({ key, src: url, failed: !url })
+    })
     return () => {
       current = false
     }
@@ -161,7 +187,7 @@ export function TranscriptImage({
     const ext = /^data:image\/([a-z0-9+]+);/i.exec(src)?.[1]?.replace("jpeg", "jpg").replace("svg+xml", "svg") ?? "png"
     return (
       <span className="relative inline-block max-w-full">
-        <img src={src} alt={alt} className={className} />
+        <img src={src} alt={alt} loading="lazy" decoding="async" className={className} />
         <a
           href={src}
           download={`image-${ref_.slice(0, 8)}.${ext}`}
@@ -185,7 +211,8 @@ export const ToolCard = memo(function ToolCard({ call, result, live }: { call: T
   const Icon = call.name.includes("skill") ? BookOpen : (icons[call.name] ?? (call.name.includes("__") ? Plug : Wrench))
   const pending = !result
   const running = pending && live?.status === "running"
-  const output = result ? resultText(result) : (live?.output ?? "")
+  // Avoid concatenating potentially large tool output strings while collapsed.
+  const output = open ? (result ? resultText(result) : (live?.output ?? "")) : pending ? (live?.output ?? "") : ""
   const failed = result?.isError
   const images = result?.content.flatMap((part) => (part.type === "image" ? [part] : [])) ?? []
   const onVm = call.name.startsWith("vm_")

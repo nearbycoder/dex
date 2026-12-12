@@ -85,12 +85,15 @@ export const fromSnapshot = (snapshot: SnapshotEvent, previous: TranscriptState 
   const entries = kept.length ? [...kept, ...snapshot.entries] : snapshot.entries
   if (kept.length === 0) isStrictlyAscending(entries)
   else if (isStrictlyAscending(kept) && orderedEntries.has(snapshot.entries)) orderedEntries.add(entries)
+  const tools: Record<string, LiveTool> = {}
+  for (let i = 0; i < snapshot.tools.length; i++) {
+    const slot = snapshot.tools[i]!
+    tools[slot.callId] = { callId: slot.callId, name: slot.name, status: slot.status, output: slot.output ?? "", details: slot.details }
+  }
   return {
     entries,
     streaming: snapshot.generation?.message ? structuredClone(snapshot.generation.message) : null,
-    tools: Object.fromEntries(
-      snapshot.tools.map((slot) => [slot.callId, { callId: slot.callId, name: slot.name, status: slot.status, output: slot.output ?? "", details: slot.details }])
-    ),
+    tools,
     running: snapshot.run !== undefined,
     queued: snapshot.inbox.length,
     retry: snapshot.generation?.retry ?? null,
@@ -177,36 +180,49 @@ const appendAtPath = (target: ToolCall["arguments"], path: ReadonlyArray<string 
 
 const applyMessageUpdate = (message: AssistantMessage, changes: Extract<AgentEvent, { type: "message_update" }>["changes"]) => {
   // Shallow-copy only the message shell and the blocks touched by this batch instead of deep-cloning the whole message on every token.
-  let next: AssistantMessage = { ...message, content: [...message.content] }
-  const owned = new Set<number>()
+  let next: AssistantMessage = { ...message, content: message.content.slice() }
+  let ownedSingle = -1
+  let ownedSet: Set<number> | null = null
+  const isOwned = (index: number) => index === ownedSingle || (ownedSet !== null && ownedSet.has(index))
+  const markOwned = (index: number) => {
+    if (ownedSingle === -1 || ownedSingle === index) ownedSingle = index
+    else {
+      if (!ownedSet) ownedSet = new Set<number>([ownedSingle])
+      ownedSet.add(index)
+    }
+  }
   const ownBlock = (index: number) => {
-    if (owned.has(index)) return next.content[index]
+    if (isOwned(index)) return next.content[index]
     const block = next.content[index]
     if (!block) return undefined
     const copy = { ...block }
     next.content[index] = copy
-    owned.add(index)
+    markOwned(index)
     return copy
   }
-  for (const change of changes) {
+  for (let i = 0; i < changes.length; i++) {
+    const change = changes[i]!
     switch (change.type) {
       case "message":
         next = structuredClone(change.message)
-        owned.clear()
+        ownedSingle = -1
+        ownedSet = null
         break
       case "text_start":
       case "thinking_start":
       case "toolcall_start":
       case "block":
         next.content[change.contentIndex] = structuredClone(change.block)
-        owned.add(change.contentIndex)
+        markOwned(change.contentIndex)
         break
       case "text_delta": {
+        if (!change.delta) break
         const block = ownBlock(change.contentIndex)
         if (block?.type === "text") block.text += change.delta
         break
       }
       case "thinking_delta": {
+        if (!change.delta) break
         const block = ownBlock(change.contentIndex)
         if (block?.type === "thinking") block.thinking += change.delta
         break
@@ -415,9 +431,12 @@ export const recordedDisplayItems = (entries: ReadonlyArray<EntryRecord>): Displ
 /** Appends the live streaming message onto precomputed `recordedDisplayItems` without re-scanning older entries. */
 export const displayItemsWithStreaming = (recorded: ReadonlyArray<DisplayItem>, streaming: AssistantMessage | null): DisplayItem[] => {
   if (!streaming) return recorded as DisplayItem[]
-  const last = recorded.at(-1)
+  const len = recorded.length
+  const last = len > 0 ? recorded[len - 1] : undefined
   if (last?.kind === "assistant") {
-    return [...recorded.slice(0, -1), { ...last, messages: [...last.messages, streaming], streaming: true, endedAt: last.endedAt }]
+    const out = recorded.slice()
+    out[len - 1] = { ...last, messages: [...last.messages, streaming], streaming: true, endedAt: last.endedAt }
+    return out
   }
   return [...recorded, { kind: "assistant", id: "streaming", messages: [streaming], streaming: true, endedAt: null }]
 }

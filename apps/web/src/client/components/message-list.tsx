@@ -98,28 +98,47 @@ const Activity = memo(function Activity(props: {
   // Only a reply that's still going has a clock to tick; finished ones show their fixed duration.
   const now = useNow(props.running || props.endedAt === null ? 1_000 : 0)
 
-  const calls = steps.flatMap((step) => (step.block.type === "toolCall" ? [step.block] : []))
-  const thoughts = steps.filter((step) => step.block.type === "thinking").length
-  const failed = calls.filter((call) => results.get(call.id)?.isError).length
-  const current = calls.findLast((call) => !results.has(call.id))
+  const { callCount, thoughts, failed, current, latest, detail } = useMemo(() => {
+    let callCount = 0
+    let thoughts = 0
+    let failed = 0
+    let current: Extract<Block, { type: "toolCall" }> | undefined
+    let latest: Step | undefined
+    for (let i = 0; i < steps.length; i++) {
+      const step = steps[i]!
+      const block = step.block
+      if (block.type === "toolCall") {
+        callCount++
+        const res = results.get(block.id)
+        if (res?.isError) failed++
+        else if (!res) current = block
+        latest = step
+      } else if (block.type === "thinking") {
+        thoughts++
+        if (block.thinking.trim()) latest = step
+      } else if (block.text.trim()) {
+        latest = step
+      }
+    }
+    const detail = !active
+      ? ""
+      : current
+        ? summarize(current.arguments)
+        : latest?.block.type === "thinking"
+          ? latestLine(latest.block.thinking)
+          : latest?.block.type === "text"
+            ? latestLine(latest.block.text)
+            : latest?.block.type === "toolCall"
+              ? `${latest.block.name} ${summarize(latest.block.arguments)}`
+              : ""
+    return { callCount, thoughts, failed, current, latest, detail }
+  }, [steps, results, active])
 
   // What's really happening: the running tool and its arguments; else the latest line of the model's thinking or
   // notes; else the tool it just ran.
-  const latest = steps.findLast((step) => (step.block.type === "thinking" ? step.block.thinking.trim() : step.block.type !== "text" || step.block.text.trim()))
   const status = !active ? `Worked for ${duration((props.endedAt ?? now) - props.startedAt)}` : current ? toolActivity(current.name) : "Thinking"
-  const detail = !active
-    ? ""
-    : current
-      ? summarize(current.arguments)
-      : latest?.block.type === "thinking"
-        ? latestLine(latest.block.thinking)
-        : latest?.block.type === "text"
-          ? latestLine(latest.block.text)
-          : latest?.block.type === "toolCall"
-            ? `${latest.block.name} ${summarize(latest.block.arguments)}`
-            : ""
   const counts = [
-    calls.length > 0 && plural(calls.length, "tool"),
+    callCount > 0 && plural(callCount, "tool"),
     thoughts > 0 && plural(thoughts, "thought"),
     failed > 0 && `${failed} failed`,
     active && duration(now - props.startedAt)
@@ -232,40 +251,51 @@ function AssistantTurnView(props: {
   // A failed request the chat retried and got past isn't the reply's outcome: it's noted quietly with the work. Only a
   // failure the reply ended on shows as an error (while it's still running, the retry note below the chat says so).
   const failedLast = final?.stopReason === "error"
-  const recovered = messages.filter((message, index) => message.stopReason === "error" && !(failedLast && index === messages.length - 1))
-  // Memory feeds every future chat, so a change to it is never tucked away in the activity row.
-  const touchedMemory = blocks.some(({ block }) => {
-    if (block.type !== "toolCall") return false
-    const args = block.arguments as Record<string, unknown>
-    if (block.name === "write_file" || block.name === "edit_file") return /(^|\/)MEMORY\.md$/i.test(String(args.path ?? ""))
-    if (block.name === "bash") return /MEMORY\.md/i.test(String(args.command ?? "")) && /(>|\btee\b|sed\s+-i)/.test(String(args.command ?? ""))
-    return false
-  })
-  // Media the chat shared shows in the reply even if the model forgot to put its Markdown in the text.
-  const shareCalls = blocks.filter((step) => step.block.type === "toolCall" && step.block.name === "share_media")
-  const shownText = shareCalls.length > 0 ? shown.map(({ block }) => (block.type === "text" ? block.text : "")).join("\n") : ""
-  const sharedMedia = shareCalls.flatMap((step) => {
-    if (step.block.type !== "toolCall") return []
-    const details = props.results.get(step.block.id)?.details as { media?: { url: string; name: string } } | undefined
-    return details?.media && !shownText.includes(details.media.url) ? [details.media] : []
-  })
-  // Threads a space's coordinator started: each a live card in its reply.
-  const threads = blocks.flatMap((step) => {
-    if (step.block.type !== "toolCall" || step.block.name !== START_THREAD_TOOL) return []
-    const details = props.results.get(step.block.id)?.details as { thread?: { id: string; title: string } } | undefined
-    return details?.thread ? [details.thread] : []
-  })
-  // Admin operations and MCP tool approvals (direct or nested inside batch_tools) stay in view until answered.
-  const confirmations = blocks.flatMap((step) => {
-    if (step.block.type !== "toolCall") return []
-    const { name } = step.block
-    if (name !== "app_call" && name !== "batch_tools" && !name.includes("__")) return []
-    const details = props.results.get(step.block.id)?.details as
-      | { confirmation?: { id: string; summary: string }; confirmations?: ReadonlyArray<{ id: string; summary: string }> }
-      | undefined
-    if (details?.confirmations?.length) return [...details.confirmations]
-    return details?.confirmation ? [details.confirmation] : []
-  })
+  const { recovered, touchedMemory, sharedMedia, threads, confirmations } = useMemo(() => {
+    const recovered: AssistantMessage[] = []
+    for (let i = 0; i < messages.length; i++) {
+      const message = messages[i]!
+      if (message.stopReason === "error" && !(failedLast && i === messages.length - 1)) recovered.push(message)
+    }
+    let touchedMemory = false
+    const shareCalls: Array<Extract<Block, { type: "toolCall" }>> = []
+    const threads: Array<{ id: string; title: string }> = []
+    const confirmations: Array<{ id: string; summary: string }> = []
+    for (let i = 0; i < blocks.length; i++) {
+      const { block } = blocks[i]!
+      if (block.type !== "toolCall") continue
+      const { name } = block
+      if (!touchedMemory) {
+        const args = block.arguments as Record<string, unknown>
+        if ((name === "write_file" || name === "edit_file") && /(^|\/)MEMORY\.md$/i.test(String(args.path ?? ""))) {
+          touchedMemory = true
+        } else if (name === "bash" && /MEMORY\.md/i.test(String(args.command ?? "")) && /(>|\btee\b|sed\s+-i)/.test(String(args.command ?? ""))) {
+          touchedMemory = true
+        }
+      }
+      if (name === "share_media") {
+        shareCalls.push(block)
+      } else if (name === START_THREAD_TOOL) {
+        const details = props.results.get(block.id)?.details as { thread?: { id: string; title: string } } | undefined
+        if (details?.thread) threads.push(details.thread)
+      } else if (name === "app_call" || name === "batch_tools" || name.includes("__")) {
+        const details = props.results.get(block.id)?.details as
+          | { confirmation?: { id: string; summary: string }; confirmations?: ReadonlyArray<{ id: string; summary: string }> }
+          | undefined
+        if (details?.confirmations?.length) confirmations.push(...details.confirmations)
+        else if (details?.confirmation) confirmations.push(details.confirmation)
+      }
+    }
+    const sharedMedia: Array<{ url: string; name: string }> = []
+    if (shareCalls.length > 0) {
+      const shownText = shown.map(({ block }) => (block.type === "text" ? block.text : "")).join("\n")
+      for (let i = 0; i < shareCalls.length; i++) {
+        const details = props.results.get(shareCalls[i]!.id)?.details as { media?: { url: string; name: string } } | undefined
+        if (details?.media && !shownText.includes(details.media.url)) sharedMedia.push(details.media)
+      }
+    }
+    return { recovered, touchedMemory, sharedMedia, threads, confirmations }
+  }, [blocks, shown, messages, failedLast, props.results])
 
   return (
     <div className="min-w-0 flex-1">

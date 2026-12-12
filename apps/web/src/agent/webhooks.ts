@@ -8,19 +8,22 @@ const UTF8_ENC = new TextEncoder()
 const base64url = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")
 const encodeUserId = (userId: string) => base64url(UTF8_ENC.encode(userId))
 
-interface WebhookRow {
+interface WebhookInfoRow {
   id: string
   name: string
   enabled: number
   target: string
   prompt: string
-  sealed_secret: string
   trigger_count: number
   last_triggered_at: number | null
   last_error: string | null
   created_at: number
   updated_at: number
   [key: string]: SqlStorageValue
+}
+
+interface WebhookRow extends WebhookInfoRow {
+  sealed_secret: string
 }
 
 export interface WebhookHost {
@@ -34,7 +37,12 @@ export interface WebhookHost {
   validateTarget(target: WebhookTarget): string | null
 }
 
-const toHex = (bytes: Uint8Array) => [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("")
+const HEX = Array.from({ length: 256 }, (_, i) => i.toString(16).padStart(2, "0"))
+const toHex = (bytes: Uint8Array) => {
+  let out = ""
+  for (let i = 0; i < bytes.length; i++) out += HEX[bytes[i]!]!
+  return out
+}
 
 /** Constant-time string comparison for HMAC signatures and bearer tokens. */
 export function timingSafeEqual(a: string, b: string): boolean {
@@ -100,6 +108,8 @@ const randomSecret = () => `whsec_${toHex(crypto.getRandomValues(new Uint8Array(
 export class WebhookCenter {
   private readonly host: WebhookHost
   private readonly recentHits = new Map<string, number[]>()
+  private cachedUserId: string | null = null
+  private cachedPathPrefix = ""
 
   constructor(host: WebhookHost) {
     this.host = host
@@ -120,10 +130,15 @@ export class WebhookCenter {
   }
 
   private pathFor(id: string) {
-    return `/api/hooks/${encodeUserId(this.host.userId())}/${id}`
+    const uid = this.host.userId()
+    if (uid !== this.cachedUserId) {
+      this.cachedUserId = uid
+      this.cachedPathPrefix = `/api/hooks/${encodeUserId(uid)}/`
+    }
+    return `${this.cachedPathPrefix}${id}`
   }
 
-  private toInfo(row: WebhookRow): WebhookInfo {
+  private toInfo(row: WebhookInfoRow): WebhookInfo {
     return {
       id: row.id,
       name: row.name,
@@ -141,7 +156,9 @@ export class WebhookCenter {
 
   list(): WebhookInfo[] {
     return this.host.sql
-      .exec<WebhookRow>(`SELECT * FROM dex_webhooks ORDER BY created_at DESC`)
+      .exec<WebhookInfoRow>(
+        `SELECT id, name, enabled, target, prompt, trigger_count, last_triggered_at, last_error, created_at, updated_at FROM dex_webhooks ORDER BY created_at DESC`
+      )
       .toArray()
       .map((row) => this.toInfo(row))
   }
@@ -174,7 +191,8 @@ export class WebhookCenter {
       return { webhook: this.toInfo(this.row(draft.id)!) }
     }
 
-    if (this.list().length >= MAX_WEBHOOKS) throw new Error(`At most ${MAX_WEBHOOKS} webhooks are supported.`)
+    const count = this.host.sql.exec<{ count: number }>(`SELECT COUNT(*) AS count FROM dex_webhooks`).one().count
+    if (count >= MAX_WEBHOOKS) throw new Error(`At most ${MAX_WEBHOOKS} webhooks are supported.`)
     const id = `wh_${crypto.randomUUID().replace(/-/g, "").slice(0, 12)}`
     const secret = randomSecret()
     const sealed = await this.host.encrypt(secret)

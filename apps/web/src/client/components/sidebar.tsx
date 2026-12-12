@@ -150,49 +150,61 @@ export function Sidebar() {
     void (chat ? navigate({ to: "/chat/$sessionId", params: { sessionId: chat } }) : navigate({ to: "/chat" }))
   }
 
-  const waiting = pending?.filter((action) => action.status === "pending" && Date.now() - action.createdAt < 3_600_000).length ?? 0
-
-  const settingsLinks: Array<{ to: string; label: string; icon: ReactNode; hint?: ReactNode; show?: boolean }> = [
-    {
-      to: "/settings",
-      label: "General",
-      icon: <SlidersHorizontal className="size-4" />,
-      hint: clineMissing && <Hint dot="bg-amber-500" title="Connect a model subscription" />
-    },
-    { to: "/notifications", label: "Notifications", icon: <Bell className="size-4" /> },
-    {
-      to: "/machine",
-      label: "Machines",
-      icon: <Monitor className="size-4" />,
-      show: vmConfigured,
-      hint: (running > 0 || vmChanging) && (
-        <Hint
-          count={running}
-          dot={vmChanging ? "animate-pulse bg-amber-500" : running ? "bg-emerald-500" : "bg-zinc-700"}
-          title={`${running} running of ${vmSummary.total}`}
-        />
-      )
-    },
-    { to: "/projects", label: "Projects", icon: <FolderGit2 className="size-4" /> },
-    { to: "/agents", label: "Agents", icon: <Bot className="size-4" /> },
-    { to: "/sidekicks", label: "Sidekicks", icon: <Drama className="size-4" />, hint: <Hint count={characters?.length} /> },
-    { to: "/skills", label: "Skills", icon: <Sparkles className="size-4" /> },
-    {
-      to: "/mcp",
-      label: "MCP servers",
-      icon: <Plug className="size-4" />,
-      hint: mcpAttention && <Hint dot="bg-amber-500" title="A server needs attention" />
-    },
-    { to: "/secrets", label: "Secrets", icon: <LockKeyhole className="size-4" /> },
-    { to: "/files", label: "Workspace", icon: <FolderOpen className="size-4" /> },
-    { to: "/usage", label: "Usage", icon: <UsageSettingsIcon /> },
-    {
-      to: "/access",
-      label: "Access & API",
-      icon: <KeyRound className="size-4" />,
-      hint: waiting > 0 && <Hint count={waiting} dot="bg-amber-500" title={`${waiting} waiting for your confirmation`} />
+  const waiting = useMemo(() => {
+    if (!settingsMode || !pending?.length) return 0
+    const cutoff = Date.now() - 3_600_000
+    let count = 0
+    for (let i = 0; i < pending.length; i++) {
+      const action = pending[i]!
+      if (action.status === "pending" && action.createdAt > cutoff) count++
     }
-  ]
+    return count
+  }, [settingsMode, pending])
+
+  const settingsLinks = useMemo<Array<{ to: string; label: string; icon: ReactNode; hint?: ReactNode; show?: boolean }>>(() => {
+    if (!settingsMode) return []
+    return [
+      {
+        to: "/settings",
+        label: "General",
+        icon: <SlidersHorizontal className="size-4" />,
+        hint: clineMissing && <Hint dot="bg-amber-500" title="Connect a model subscription" />
+      },
+      { to: "/notifications", label: "Notifications", icon: <Bell className="size-4" /> },
+      {
+        to: "/machine",
+        label: "Machines",
+        icon: <Monitor className="size-4" />,
+        show: vmConfigured,
+        hint: (running > 0 || vmChanging) && (
+          <Hint
+            count={running}
+            dot={vmChanging ? "animate-pulse bg-amber-500" : running ? "bg-emerald-500" : "bg-zinc-700"}
+            title={`${running} running of ${vmSummary.total}`}
+          />
+        )
+      },
+      { to: "/projects", label: "Projects", icon: <FolderGit2 className="size-4" /> },
+      { to: "/agents", label: "Agents", icon: <Bot className="size-4" /> },
+      { to: "/sidekicks", label: "Sidekicks", icon: <Drama className="size-4" />, hint: <Hint count={characters?.length} /> },
+      { to: "/skills", label: "Skills", icon: <Sparkles className="size-4" /> },
+      {
+        to: "/mcp",
+        label: "MCP servers",
+        icon: <Plug className="size-4" />,
+        hint: mcpAttention && <Hint dot="bg-amber-500" title="A server needs attention" />
+      },
+      { to: "/secrets", label: "Secrets", icon: <LockKeyhole className="size-4" /> },
+      { to: "/files", label: "Workspace", icon: <FolderOpen className="size-4" /> },
+      { to: "/usage", label: "Usage", icon: <UsageSettingsIcon /> },
+      {
+        to: "/access",
+        label: "Access & API",
+        icon: <KeyRound className="size-4" />,
+        hint: waiting > 0 && <Hint count={waiting} dot="bg-amber-500" title={`${waiting} waiting for your confirmation`} />
+      }
+    ]
+  }, [settingsMode, clineMissing, vmConfigured, running, vmChanging, vmSummary.total, characters?.length, mcpAttention, waiting])
 
   return (
     <>
@@ -375,6 +387,7 @@ const Characters = memo(function Characters({
       </Link>
     </div>
   )
+  const byId = useMemo(() => new Map(sessions.map((session) => [session.id, session])), [sessions])
   if (characters.length === 0) {
     return (
       <div className="mb-4">
@@ -393,7 +406,6 @@ const Characters = memo(function Characters({
       </div>
     )
   }
-  const byId = new Map(sessions.map((session) => [session.id, session]))
   return (
     <div className="mb-4">
       {header}
@@ -504,10 +516,18 @@ const Spaces = memo(function Spaces({
       {header}
       {spaces.map((space) => {
         const coordinator = byId.get(space.sessionId)
-        const threads = (threadsBySpace.get(space.id) ?? []).filter((session) => session.id !== space.sessionId)
-        const statuses = threads.map((thread) => threadStatus(thread, pending))
-        const working = statuses.filter((status) => status === "working").length
-        const needsYou = statuses.filter((status) => status === "needs_you").length
+        const spaceThreads = threadsBySpace.get(space.id) ?? []
+        let threadCount = 0
+        let working = 0
+        let needsYou = 0
+        for (let i = 0; i < spaceThreads.length; i++) {
+          const thread = spaceThreads[i]!
+          if (thread.id === space.sessionId) continue
+          threadCount++
+          const status = threadStatus(thread, pending)
+          if (status === "working") working++
+          else if (status === "needs_you") needsYou++
+        }
         const summary = [needsYou ? `${needsYou} need${needsYou === 1 ? "s" : ""} you` : "", working ? `${working} working` : ""].filter(Boolean).join(" · ")
         const unread = Boolean(coordinator?.unread) && activeId !== space.sessionId
         const busy = Boolean(coordinator?.busy) || working > 0
@@ -526,7 +546,7 @@ const Spaces = memo(function Spaces({
             <span className="min-w-0 flex-1">
               <span className={`block truncate text-sm ${unread ? "font-semibold text-zinc-50" : ""}`}>{space.name}</span>
               <span className={`block truncate text-[11px] ${needsYou ? "text-amber-300" : working ? "text-emerald-400" : unread ? "text-zinc-300" : "text-zinc-500"}`}>
-                {summary || (unread && coordinator?.lastReply ? coordinator.lastReply : statuses.length ? `${statuses.length} thread${statuses.length === 1 ? "" : "s"}` : space.goal || "No threads yet")}
+                {summary || (unread && coordinator?.lastReply ? coordinator.lastReply : threadCount ? `${threadCount} thread${threadCount === 1 ? "" : "s"}` : space.goal || "No threads yet")}
               </span>
             </span>
             {unread && <span className="size-2 shrink-0 rounded-full bg-sky-400" aria-label="Unread" />}

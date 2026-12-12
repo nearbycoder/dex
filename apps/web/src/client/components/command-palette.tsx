@@ -65,22 +65,10 @@ export const openCommandPalette = () => window.dispatchEvent(new CustomEvent("de
 /**
  * Global `⌘K` / `Ctrl+K` Command Palette combining instant local state navigation
  * with live Durable Object SQLite FTS5 search over workspace files and chat history.
+ * Split into a lightweight listener shell so background state updates never re-render while closed.
  */
 export function CommandPalette() {
   const [open, setOpen] = useState(false)
-  const [query, setQuery] = useState("")
-  const [active, setActive] = useState(0)
-  // Server hits, with the query they answer: until the current query's arrive, the last query's aren't listed (Enter
-  // would open one of them).
-  const [remote, setRemote] = useState<{ readonly query: string; readonly hits: ReadonlyArray<SearchHit> }>(NO_HITS)
-  const [searching, setSearching] = useState(false)
-  const inputRef = useRef<HTMLInputElement>(null)
-  const navigate = useNavigate()
-  const { stub } = useDexActions()
-  const sessions = useDexSelector((s) => s?.sessions)
-  const agents = useDexSelector((s) => s?.agents)
-  const spaces = useDexSelector((s) => s?.spaces)
-  const mcp = useDexSelector((s) => s?.mcp)
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -98,19 +86,32 @@ export function CommandPalette() {
     }
   }, [])
 
+  if (!open) return null
+  return <CommandPaletteDialog onClose={() => setOpen(false)} />
+}
+
+function CommandPaletteDialog({ onClose }: { onClose: () => void }) {
+  const [query, setQuery] = useState("")
+  const [active, setActive] = useState(0)
+  // Server hits, with the query they answer: until the current query's arrive, the last query's aren't listed (Enter
+  // would open one of them).
+  const [remote, setRemote] = useState<{ readonly query: string; readonly hits: ReadonlyArray<SearchHit> }>(NO_HITS)
+  const [searching, setSearching] = useState(false)
+  const inputRef = useRef<HTMLInputElement>(null)
+  const navigate = useNavigate()
+  const { stub } = useDexActions()
+  const sessions = useDexSelector((s) => s?.sessions)
+  const agents = useDexSelector((s) => s?.agents)
+  const spaces = useDexSelector((s) => s?.spaces)
+  const mcp = useDexSelector((s) => s?.mcp)
+
   useEffect(() => {
-    if (!open) {
-      setQuery("")
-      setRemote(NO_HITS)
-      setActive(0)
-      return
-    }
-    requestAnimationFrame(() => inputRef.current?.focus())
-  }, [open])
+    const frame = requestAnimationFrame(() => inputRef.current?.focus())
+    return () => cancelAnimationFrame(frame)
+  }, [])
 
   // Debounced SQLite FTS5 search in the Durable Object
   useEffect(() => {
-    if (!open) return
     const q = query.trim()
     if (!q) {
       setRemote(NO_HITS)
@@ -136,7 +137,7 @@ export function CommandPalette() {
       cancelled = true
       clearTimeout(timer)
     }
-  }, [open, query, stub])
+  }, [query, stub])
 
   const items = useMemo<PaletteItem[]>(() => {
     const q = query.trim().toLowerCase()
@@ -210,7 +211,7 @@ export function CommandPalette() {
   }, [items.length])
 
   const pick = (item: PaletteItem) => {
-    setOpen(false)
+    onClose()
     const qIndex = item.route.indexOf("?")
     if (qIndex !== -1) {
       const to = item.route.slice(0, qIndex)
@@ -221,13 +222,11 @@ export function CommandPalette() {
     void navigate({ to: item.route as never })
   }
 
-  if (!open) return null
-
   return (
     <div
       className="fixed inset-0 z-50 flex items-start justify-center bg-black/70 px-4 pt-[12vh] backdrop-blur-xs"
       onPointerDown={(event) => {
-        if (event.target === event.currentTarget) setOpen(false)
+        if (event.target === event.currentTarget) onClose()
       }}
     >
       <div
@@ -247,7 +246,7 @@ export function CommandPalette() {
             onKeyDown={(event) => {
               if (event.key === "Escape") {
                 event.preventDefault()
-                setOpen(false)
+                onClose()
               } else if (event.key === "ArrowDown") {
                 event.preventDefault()
                 setActive((i) => (items.length ? (i + 1) % items.length : 0))
@@ -262,7 +261,7 @@ export function CommandPalette() {
             placeholder="Search chats, workspace files, MCP tools, agents…"
             className="min-w-0 flex-1 bg-transparent text-sm text-zinc-100 placeholder:text-zinc-500 focus:outline-none"
           />
-          <button type="button" onClick={() => setOpen(false)} aria-label="Close" className="rounded p-1 text-zinc-500 hover:bg-zinc-900 hover:text-zinc-200">
+          <button type="button" onClick={onClose} aria-label="Close" className="rounded p-1 text-zinc-500 hover:bg-zinc-900 hover:text-zinc-200">
             <X className="size-4" />
           </button>
         </div>

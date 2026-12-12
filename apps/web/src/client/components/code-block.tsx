@@ -15,7 +15,8 @@ const DiffBlock = lazy(() =>
     : import("./diff-block")
 )
 
-const isUnifiedDiff = (code: string) => /(^|\n)@@\s+-\d+/.test(code) && /(^|\n)---\s+/.test(code) && /(^|\n)\+\+\+\s+/.test(code)
+const isUnifiedDiff = (code: string) =>
+  code.includes("@@ -") && /(^|\n)@@\s+-\d+/.test(code) && /(^|\n)---\s+/.test(code) && /(^|\n)\+\+\+\s+/.test(code)
 
 const LANG_EXT: Readonly<Record<string, string>> = {
   ts: "ts",
@@ -80,14 +81,19 @@ const KEYWORDS = new Set([
   "INDEX", "JOIN", "LEFT", "INNER", "ON", "ORDER", "BY", "GROUP", "LIMIT", "AND", "OR", "NOT", "AS", "NULL"
 ])
 
+const HASH_COMMENT_LANGS = new Set(["py", "python", "sh", "bash", "zsh", "shell", "yaml", "yml", "toml", "ruby", "rb", "dockerfile"])
+
 const CODE_RE =
   /(\/\/[^\n]*|#[^\n]*|\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`|\b\d+(?:\.\d+)?(?:[eE][+-]?\d+)?\b|\b[A-Z][A-Za-z0-9_]*\b|\b[A-Za-z_][A-Za-z0-9_]*\b)/g
 
 function tokenize(code: string, lang: string): Token[] {
   const normalized = lang.toLowerCase()
   if (normalized === "diff" || normalized === "patch") {
-    return code.split("\n").flatMap((line, i, arr) => {
-      const nl = i < arr.length - 1 ? "\n" : ""
+    const lines = code.split("\n")
+    const out = new Array<Token>(lines.length)
+    for (let i = 0; i < lines.length; i++) {
+      const line = lines[i]!
+      const nl = i < lines.length - 1 ? "\n" : ""
       const kind: TokenKind =
         line.startsWith("+") && !line.startsWith("+++")
           ? "added"
@@ -96,10 +102,11 @@ function tokenize(code: string, lang: string): Token[] {
             : line.startsWith("@@")
               ? "type"
               : "plain"
-      return [{ kind, text: line + nl }]
-    })
+      out[i] = { kind, text: line + nl }
+    }
+    return out
   }
-  const allowHashComments = ["py", "python", "sh", "bash", "zsh", "shell", "yaml", "yml", "toml", "ruby", "rb", "dockerfile"].includes(normalized)
+  const allowHashComments = HASH_COMMENT_LANGS.has(normalized)
   const tokens: Array<{ kind: TokenKind; text: string }> = []
   const push = (kind: TokenKind, text: string) => {
     if (!text) return
@@ -113,16 +120,17 @@ function tokenize(code: string, lang: string): Token[] {
     const start = match.index ?? 0
     if (start > lastIndex) push("plain", code.slice(lastIndex, start))
     const text = match[0]
+    const ch = text.charCodeAt(0)
     let kind: TokenKind = "plain"
-    if (text.startsWith("//") || text.startsWith("/*") || (allowHashComments && text.startsWith("#"))) {
+    if (ch === 47 /* / */ || (allowHashComments && ch === 35 /* # */)) {
       kind = "comment"
-    } else if (text.startsWith('"') || text.startsWith("'") || text.startsWith("`")) {
+    } else if (ch === 34 /* " */ || ch === 39 /* ' */ || ch === 96 /* ` */) {
       kind = "string"
-    } else if (/^\d/.test(text)) {
+    } else if (ch >= 48 && ch <= 57 /* 0-9 */) {
       kind = "number"
     } else if (KEYWORDS.has(text)) {
       kind = "keyword"
-    } else if (/^[A-Z][A-Za-z0-9_]*$/.test(text) && text.length > 1) {
+    } else if (ch >= 65 && ch <= 90 /* A-Z */ && text.length > 1) {
       kind = "type"
     }
     push(kind, text)

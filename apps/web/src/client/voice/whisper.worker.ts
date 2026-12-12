@@ -54,6 +54,7 @@ const loadWhisper = () => {
   transcriberPromise ??= (async () => {
     configureEnv()
     const fileProgress = new Map<string, [number, number]>()
+    let lastProgressAt = 0
     const onProgress = (info: { status?: string; file?: string; loaded?: number; total?: number }) => {
       if (info.file && typeof info.loaded === "number" && typeof info.total === "number" && info.total > 0) {
         fileProgress.set(info.file, [info.loaded, info.total])
@@ -63,7 +64,11 @@ const loadWhisper = () => {
           loaded += l
           total += t
         }
-        post({ type: "progress", loaded, total })
+        const now = performance.now()
+        if (loaded >= total || now - lastProgressAt >= 100) {
+          lastProgressAt = now
+          post({ type: "progress", loaded, total })
+        }
       }
     }
     const factory = pipeline as unknown as (

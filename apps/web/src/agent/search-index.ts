@@ -131,6 +131,7 @@ export class SearchIndex {
   private readonly ftsEnabled: boolean
   private initialized = false
   private metaSyncedAt = 0
+  private lastSessions: DexState["sessions"] | undefined
   private lastAgents: DexState["agents"] | undefined
   private lastSpaces: DexState["spaces"] | undefined
   private lastCharacters: DexState["characters"] | undefined
@@ -204,11 +205,10 @@ export class SearchIndex {
     }
   }
 
-  /** Deletes all documents of the given kinds using the indexed map table. */
+  /** Deletes all documents of the given kinds in one SQL statement per kind using the indexed map table. */
   private deleteKinds(kinds: readonly SearchHit["kind"][]) {
     for (const kind of kinds) {
-      const rows = this.sql.exec<{ fts_rowid: number }>(`SELECT fts_rowid FROM dex_search_map WHERE kind = ?`, kind).toArray()
-      for (const row of rows) this.sql.exec(`DELETE FROM dex_search_fts WHERE rowid = ?`, row.fts_rowid)
+      this.sql.exec(`DELETE FROM dex_search_fts WHERE rowid IN (SELECT fts_rowid FROM dex_search_map WHERE kind = ?)`, kind)
       this.sql.exec(`DELETE FROM dex_search_map WHERE kind = ?`, kind)
     }
   }
@@ -268,25 +268,34 @@ export class SearchIndex {
     if (this.initialized && now - this.metaSyncedAt < 30_000) return
     this.metaSyncedAt = now
     try {
-      // Preserve full chat transcripts already indexed incrementally; only seed chats that don't have a row yet.
-      const indexedChats = new Set(
-        this.sql
-          .exec<{ item_id: string }>(`SELECT item_id FROM dex_search_map WHERE kind = 'chat'`)
-          .toArray()
-          .map((row) => row.item_id)
-      )
-      for (const session of state.sessions) {
-        if (!indexedChats.has(session.id)) {
-          this.upsert({
-            kind: "chat",
-            id: session.id,
-            title: session.title,
-            subtitle: session.model,
-            body: session.lastReply ?? "",
-            route: `/chat/${session.id}`,
-            updatedAt: session.updatedAt
-          })
+      // Preserve full chat transcripts already indexed incrementally; only seed missing chats (and prune deleted ones)
+      // when the sessions slice has changed.
+      if (!this.initialized || this.lastSessions !== state.sessions) {
+        const indexedChats = new Set(
+          this.sql
+            .exec<{ item_id: string }>(`SELECT item_id FROM dex_search_map WHERE kind = 'chat'`)
+            .toArray()
+            .map((row) => row.item_id)
+        )
+        const currentIds = new Set<string>()
+        for (const session of state.sessions) {
+          currentIds.add(session.id)
+          if (!indexedChats.has(session.id)) {
+            this.insertRow({
+              kind: "chat",
+              id: session.id,
+              title: session.title,
+              subtitle: session.model,
+              body: session.lastReply ?? "",
+              route: `/chat/${session.id}`,
+              updatedAt: session.updatedAt
+            })
+          }
         }
+        for (const id of indexedChats) {
+          if (!currentIds.has(id)) this.deleteRow("chat", id)
+        }
+        this.lastSessions = state.sessions
       }
       // Refresh lightweight entity rows only when their slices changed (and insert directly after bulk DELETE).
       if (
@@ -369,10 +378,8 @@ export class SearchIndex {
     const needle = clean.toLowerCase()
     const hits: Array<SearchHit & { score: number }> = []
     const scoreText = (title: string, body: string) => {
-      const t = title.toLowerCase()
-      const b = body.toLowerCase()
-      if (t.includes(needle)) return 3
-      if (b.includes(needle)) return 1
+      if (title.toLowerCase().includes(needle)) return 3
+      if (body && body.toLowerCase().includes(needle)) return 1
       return 0
     }
     for (const session of state.sessions) {

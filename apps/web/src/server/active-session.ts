@@ -17,17 +17,19 @@ const RETRY_DELAYS_MS = [300, 900]
 const UTF8_DECODER = new TextDecoder()
 
 let cachedAllowedRaw: string | undefined
-let cachedAllowedList: string[] = []
+let cachedAllowedSet: Set<string> = new Set()
 
-const parseAllowedUsers = (env: Env): string[] => {
+const parseAllowedUsers = (env: Env): ReadonlySet<string> => {
   const raw = env.ALLOWED_GITHUB_USERS ?? ""
-  if (raw === cachedAllowedRaw) return cachedAllowedList
+  if (raw === cachedAllowedRaw) return cachedAllowedSet
   cachedAllowedRaw = raw
-  cachedAllowedList = raw
-    .split(",")
-    .map((login) => login.trim().toLowerCase())
-    .filter(Boolean)
-  return cachedAllowedList
+  cachedAllowedSet = new Set(
+    raw
+      .split(",")
+      .map((login) => login.trim().toLowerCase())
+      .filter(Boolean)
+  )
+  return cachedAllowedSet
 }
 
 const isDevLoginEnabled = (env: Env): boolean => {
@@ -45,9 +47,9 @@ export function isUserIdAllowed(env: Env, userId: string): boolean {
   if (!userId.startsWith("user-")) return false
   const login = userId.slice("user-".length).toLowerCase()
   const allowed = parseAllowedUsers(env)
-  if (allowed.includes(login)) return true
+  if (allowed.has(login)) return true
   const hasOwnerPassword = Boolean((env as unknown as Record<string, unknown>).OWNER_PASSWORD)
-  return allowed.length === 0 && hasOwnerPassword && login === "owner"
+  return allowed.size === 0 && hasOwnerPassword && login === "owner"
 }
 
 /** Whether a verified SessionUser is currently permitted by deployment config. */
@@ -91,9 +93,12 @@ export async function readBoundedText(message: Request | Response, maxBytes: num
   } finally {
     reader.releaseLock()
   }
+  if (chunks.length === 0) return ""
+  if (chunks.length === 1) return UTF8_DECODER.decode(chunks[0]!)
   const merged = new Uint8Array(total)
   let offset = 0
-  for (const chunk of chunks) {
+  for (let i = 0; i < chunks.length; i++) {
+    const chunk = chunks[i]!
     merged.set(chunk, offset)
     offset += chunk.byteLength
   }

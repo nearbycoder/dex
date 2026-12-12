@@ -33,19 +33,26 @@ async function serve(request: Request, key: string, head: boolean) {
   const object = head ? await env.MEDIA.head(key) : await env.MEDIA.get(key, { range: request.headers, onlyIf: request.headers })
   if (!object) return status(404, "Not found")
 
-  const requestUrl = new URL(request.url)
-  const forceDownload = requestUrl.searchParams.get("download") === "1"
-  const requestedName = requestUrl.searchParams.get("name")?.replace(/[\u0000-\u001f/\\]/g, "_").trim().slice(0, 140)
-  const baseName = requestedName || object.customMetadata?.name || key.split("/").pop() || "file"
-  const keyExt = /\.([a-z0-9]{1,10})$/i.exec(key)?.[1]?.toLowerCase()
-  const downloadName = keyExt && !baseName.toLowerCase().endsWith(`.${keyExt}`) ? `${baseName}.${keyExt}` : baseName
+  const hasQuery = request.url.includes("?")
+  let disposition = "inline"
+  if (!media || hasQuery) {
+    const requestUrl = hasQuery ? new URL(request.url) : null
+    const forceDownload = requestUrl?.searchParams.get("download") === "1"
+    if (!media || forceDownload) {
+      const requestedName = requestUrl?.searchParams.get("name")?.replace(/[\u0000-\u001f/\\]/g, "_").trim().slice(0, 140)
+      const baseName = requestedName || object.customMetadata?.name || key.split("/").pop() || "file"
+      const keyExt = /\.([a-z0-9]{1,10})$/i.exec(key)?.[1]?.toLowerCase()
+      const downloadName = keyExt && !baseName.toLowerCase().endsWith(`.${keyExt}`) ? `${baseName}.${keyExt}` : baseName
+      disposition = downloadDisposition(downloadName)
+    }
+  }
 
   const headers = new Headers({
     "content-type": media?.type ?? "application/octet-stream",
     "accept-ranges": "bytes",
     etag: object.httpEtag,
     "cache-control": "private, max-age=31536000, immutable",
-    "content-disposition": media && !forceDownload ? "inline" : downloadDisposition(downloadName),
+    "content-disposition": disposition,
     "x-content-type-options": "nosniff",
     "content-security-policy": "default-src 'none'; sandbox",
     "cross-origin-resource-policy": "same-origin"

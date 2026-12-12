@@ -18,6 +18,7 @@ import { type Entry, entryPhones, functionWords, mapping, names, phrases, pronun
 
 const LEIGH = re(`(?<=[a-z]{2})leigh(?=s?${end})`)
 const VIRUS = ["viruses", "virus"]
+const ORDINARY_ENDINGS = ["s", "es", "ed", "ing"] as const
 // Bound the per-word cache so a long-lived Worker isolate cannot grow without limit.
 const WORD_CACHE_HALF = 5_000
 const UTF8 = new TextDecoder()
@@ -144,8 +145,12 @@ export class Phonemizer {
 
   /** A dictionary word that may be half of a compound: one also listed with a regular ending. */
   private ordinary(word: string): Phones | null {
-    if (word.length < 3 || !["s", "es", "ed", "ing"].some((ending) => this.lexicon.has(word + ending))) return null
-    return this.known(word)
+    if (word.length < 3) return null
+    let hasEnding = false
+    for (let i = 0; i < ORDINARY_ENDINGS.length; i++) {
+      if (this.lexicon.has(word + ORDINARY_ENDINGS[i]!)) { hasEnding = true; break }
+    }
+    return hasEnding ? this.known(word) : null
   }
 
   /** The unknown-word model, then the conversion rules, on one spelling. */
@@ -154,11 +159,22 @@ export class Phonemizer {
     const spelling = this.model.spellable(word)
     const symbols = this.model.predict(spelling, true)
     // An r with no vowel beside it is a syllable: write it as one ("okafor").
-    const stressed = (symbol: string | undefined) => symbol !== undefined && "012".includes(symbol[symbol.length - 1]!) && symbol !== ""
-    symbols.forEach((symbol, k) => {
-      if (symbol === "R" && ![k - 1, k + 1].some((j) => j >= 0 && j < symbols.length && stressed(symbols[j]))) symbols[k] = "ER0"
-    })
-    if (!symbols.some(stressed)) return this.spell(word)
+    const stressed = (symbol: string | undefined) => {
+      if (!symbol) return false
+      const c = symbol.charCodeAt(symbol.length - 1)
+      return c === 48 || c === 49 || c === 50 // '0' | '1' | '2'
+    }
+    let anyStressed = false
+    for (let k = 0; k < symbols.length; k++) {
+      const symbol = symbols[k]
+      if (symbol === "R" && !(k > 0 && stressed(symbols[k - 1])) && !(k + 1 < symbols.length && stressed(symbols[k + 1]))) {
+        symbols[k] = "ER0"
+        anyStressed = true
+      } else if (stressed(symbol)) {
+        anyStressed = true
+      }
+    }
+    if (!anyStressed) return this.spell(word)
     return promote(convert(spelling, symbols, this.aligner.align(spelling, symbols)))
   }
 
@@ -257,8 +273,9 @@ export class Phonemizer {
         size = phraseStarts.has(token.text) ? this.multiWord(words, index, phraseMax, phrases) : 0
         if (size) {
           const key = words.slice(index, index + size).map((w) => w.text)
-          const [kind, forms, final] = phrases.get(key.join(" "))!
-          if (forms.length === 1) units.push(unit(key.join(" "), forms[0]!, kind, final, token.attach, "phrase"))
+          const joined = key.join(" ")
+          const [kind, forms, final] = phrases.get(joined)!
+          if (forms.length === 1) units.push(unit(joined, forms[0]!, kind, final, token.attach, "phrase"))
           else key.forEach((text, position) => units.push(unit(text, forms[position]!, kind, null, token.attach && position === 0, "phrase")))
           index += size
           continue

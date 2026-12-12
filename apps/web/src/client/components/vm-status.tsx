@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useMemo, useSyncExternalStore } from "react"
 import { useDexSelector } from "~/client/lib/dex"
 import { chatOfVm, MCP_VM, SHARED_VM, type VmInfo, type VmStatus, vmNumber } from "~/shared/protocol"
 
@@ -20,35 +20,72 @@ export function useVmLabel() {
   const sessions = useDexSelector((state) => state?.sessions)
   const agents = useDexSelector((state) => state?.agents)
   const projects = useDexSelector((state) => state?.projects)
+  const sessionsById = useMemo(() => new Map(sessions?.map((s) => [s.id, s])), [sessions])
+  const agentsById = useMemo(() => new Map(agents?.map((a) => [a.id, a])), [agents])
+  const projectsById = useMemo(() => new Map(projects?.map((p) => [p.id, p])), [projects])
   return useCallback((key: string) => {
     if (key === SHARED_VM) return { title: "Shared VM", subtitle: "Not linked to a chat (from before VMs were per chat)", agent: undefined, project: undefined }
     if (key === MCP_VM) return { title: "MCP servers", subtitle: "Runs your local MCP servers; starts when a chat uses one", agent: undefined, project: undefined }
-    const session = sessions?.find((candidate) => candidate.id === chatOfVm(key))
+    const session = sessionsById.get(chatOfVm(key))
     const n = vmNumber(key)
     return {
       title: session?.title ?? "Deleted chat",
       subtitle: n > 1 ? `VM ${n}` : null,
-      agent: session?.agentId ? agents?.find((agent) => agent.id === session.agentId) : undefined,
-      project: session?.projectId ? projects?.find((project) => project.id === session.projectId) : undefined
+      agent: session?.agentId ? agentsById.get(session.agentId) : undefined,
+      project: session?.projectId ? projectsById.get(session.projectId) : undefined
     }
-  }, [sessions, agents, projects])
+  }, [sessionsById, agentsById, projectsById])
 }
 
 /** Running VMs first, then the most recently used. */
 export const byRecentUse = (a: VmInfo, b: VmInfo) =>
   Number(b.status === "running") - Number(a.status === "running") || (b.lastActiveAt ?? 0) - (a.lastActiveAt ?? 0)
 
+/** Shared per-cadence clock so every ticking activity row / VM card shares one aligned setInterval. */
+interface ClockChannel {
+  now: number
+  timer: ReturnType<typeof setInterval> | null
+  readonly listeners: Set<() => void>
+}
+const clocks = new Map<number, ClockChannel>()
+const NOOP_UNSUB = () => () => {}
+
+function subscribeClock(ms: number, listener: () => void): () => void {
+  let channel = clocks.get(ms)
+  if (!channel) {
+    channel = { now: Date.now(), timer: null, listeners: new Set() }
+    clocks.set(ms, channel)
+  }
+  if (channel.listeners.size === 0) {
+    channel.now = Date.now()
+    channel.timer = setInterval(() => {
+      channel!.now = Date.now()
+      for (const cb of channel!.listeners) cb()
+    }, ms)
+  }
+  channel.listeners.add(listener)
+  return () => {
+    channel!.listeners.delete(listener)
+    if (channel!.listeners.size === 0) {
+      if (channel!.timer !== null) clearInterval(channel!.timer)
+      channel!.timer = null
+      clocks.delete(ms)
+    }
+  }
+}
+
 /** Re-renders every `ms` so relative times stay fresh; `0` stops. */
 export function useNow(ms: number) {
-  const [now, setNow] = useState(Date.now())
-  useEffect(() => {
-    // 0 pauses it (nothing on screen is counting).
-    if (ms <= 0) return
-    setNow(Date.now())
-    const timer = setInterval(() => setNow(Date.now()), ms)
-    return () => clearInterval(timer)
+  const subscribe = useMemo(
+    () => (ms > 0 ? (listener: () => void) => subscribeClock(ms, listener) : NOOP_UNSUB),
+    [ms]
+  )
+  const getSnapshot = useCallback(() => {
+    if (ms <= 0) return 0
+    return clocks.get(ms)?.now ?? Date.now()
   }, [ms])
-  return now
+  const tick = useSyncExternalStore(subscribe, getSnapshot, () => 0)
+  return tick || Date.now()
 }
 
 /** When a running VM will stop itself, as "stops when idle in 3 min". */

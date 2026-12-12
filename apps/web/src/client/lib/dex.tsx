@@ -194,17 +194,28 @@ export function DexProvider({ viewer, children }: { viewer: Viewer; children: Re
     }
   }, [agent.identified, agent.stub, latest, models])
 
-  // Saved a moment after it settles, not on every streamed change.
+  // Saved a moment after it settles (and off the hot frame via requestIdleCallback), not on every streamed change.
   useEffect(() => {
     if (!live) return
-    const timer = setTimeout(() => {
+    let idleId: number | null = null
+    const persist = () => {
       try {
         localStorage.setItem(STATE_KEY(viewer.id), JSON.stringify(live))
       } catch {
         // Storage full or blocked: launches just wait for the socket.
       }
+    }
+    const timer = setTimeout(() => {
+      if (typeof requestIdleCallback === "function") {
+        idleId = requestIdleCallback(persist, { timeout: 2_000 })
+      } else {
+        persist()
+      }
     }, 1_000)
-    return () => clearTimeout(timer)
+    return () => {
+      clearTimeout(timer)
+      if (idleId !== null && typeof cancelIdleCallback === "function") cancelIdleCallback(idleId)
+    }
   }, [live, viewer.id])
 
   // Zustand store holds the rapidly changing state/connected/models slices so DexActionsContext stays stable
@@ -239,12 +250,22 @@ export function useDexActions(): DexActionsContextValue {
 /** Subscribes to a slice of `DexState`; re-renders only when the selected value changes according to `equals`. */
 export function useDexSelector<T>(selector: (state: DexState | undefined) => T, equals: (a: T, b: T) => boolean = Object.is): T {
   const { store } = useDexActions()
-  const cacheRef = useRef<{ has: boolean; value: T }>({ has: false, value: undefined as T })
+  const cacheRef = useRef<{ has: boolean; state: DexState | undefined; selector: typeof selector; value: T }>({
+    has: false,
+    state: undefined,
+    selector,
+    value: undefined as T
+  })
   const getSnapshot = () => {
-    const next = selector(store.getState().state)
-    if (cacheRef.current.has && equals(cacheRef.current.value, next)) return cacheRef.current.value
-    cacheRef.current.has = true
-    cacheRef.current.value = next
+    const currentState = store.getState().state
+    const cache = cacheRef.current
+    if (cache.has && cache.state === currentState && cache.selector === selector) return cache.value
+    const next = selector(currentState)
+    cache.state = currentState
+    cache.selector = selector
+    if (cache.has && equals(cache.value, next)) return cache.value
+    cache.has = true
+    cache.value = next
     return next
   }
   return useSyncExternalStore(store.subscribe, getSnapshot, getSnapshot)
@@ -367,13 +388,15 @@ export function useTranscript(sessionId: string) {
   const shownLoaded = useRef(false)
   shownLoaded.current = state.loaded
   const latestEntryId = useRef(0)
-  const maxEntryId = useMemo(() => {
+  const { oldest, maxEntryId } = useMemo(() => {
+    let min = Number.POSITIVE_INFINITY
     let max = 0
     for (let i = 0; i < state.entries.length; i++) {
       const id = state.entries[i]!.id
+      if (id < min) min = id
       if (id > max) max = id
     }
-    return max
+    return { oldest: min, maxEntryId: max }
   }, [state.entries])
   latestEntryId.current = maxEntryId
   const activeSession = useRef(sessionId)
@@ -449,10 +472,6 @@ export function useTranscript(sessionId: string) {
     if (tagged.id === sessionId && tagged.transcript.loaded) saveTranscript(sessionId, tagged.transcript)
   }, [sessionId, tagged.id, tagged.transcript.loaded, tagged.transcript.entries, tagged.transcript.artifacts])
 
-  const oldest = useMemo(
-    () => state.entries.reduce((min, entry) => Math.min(min, entry.id), Number.POSITIVE_INFINITY),
-    [state.entries]
-  )
   const loadEarlier = useCallback(async () => {
     if (!Number.isFinite(oldest)) return
     const requestedSession = sessionId

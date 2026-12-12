@@ -85,10 +85,13 @@ const withSecurityHeaders = (response: Response, url: URL) => {
  * connections, and agent sockets on the old address keep working.
  */
 const toCustomDomain = (request: Request, url: URL, env: Env) => {
+  if (request.method !== "GET" || request.headers.get("sec-fetch-mode") !== "navigate") return undefined
   // A comma-separated list (e.g. "example.com,www.example.com"); the first is the main one.
-  const domain = (env.CUSTOM_DOMAIN ?? "").split(",")[0]?.trim()
-  if (!domain || request.method !== "GET" || request.headers.get("sec-fetch-mode") !== "navigate") return undefined
-  if (url.hostname === domain || url.hostname === "localhost" || url.hostname === "127.0.0.1") return undefined
+  const raw = env.CUSTOM_DOMAIN
+  if (!raw) return undefined
+  const comma = raw.indexOf(",")
+  const domain = (comma === -1 ? raw : raw.slice(0, comma)).trim()
+  if (!domain || url.hostname === domain || url.hostname === "localhost" || url.hostname === "127.0.0.1") return undefined
   return Response.redirect(`https://${domain}${url.pathname}${url.search}`, 301)
 }
 

@@ -1347,7 +1347,14 @@ export class DexAgent extends Agent<Env, DexState> {
       return
     }
     const current = this.state as unknown as Record<string, unknown>
-    if (Object.entries(patch).every(([key, value]) => jsonEqual(value, current[key]))) return
+    let changed = false
+    for (const key in patch) {
+      if (Object.prototype.hasOwnProperty.call(patch, key) && !jsonEqual((patch as Record<string, unknown>)[key], current[key])) {
+        changed = true
+        break
+      }
+    }
+    if (!changed) return
     this.setState({ ...this.state, ...patch })
   }
 
@@ -2735,13 +2742,18 @@ export class DexAgent extends Agent<Env, DexState> {
             created.latestView = call.value
             if (events.length === 0) return
             // Compute slimEvents, history enrichment, and JSON serialization once for all watchers of this chat.
-            const batch = await Promise.all(
-              slimEvents(events).map(async (event) =>
-                event.type === "snapshot" ? (await this.withHistory(sessionId, withoutImages(event), call.value.before)).snapshot : event
-              )
-            )
+            const slimmed = slimEvents(events)
+            const hasSnapshot = slimmed.some((event) => event.type === "snapshot")
+            const batch = hasSnapshot
+              ? await Promise.all(
+                  slimmed.map(async (event) =>
+                    event.type === "snapshot" ? (await this.withHistory(sessionId, withoutImages(event), call.value.before)).snapshot : event
+                  )
+                )
+              : slimmed
             const payload = JSON.stringify({ type: "dex.events", sessionId, events: batch })
-            for (const connId of [...created.connections]) {
+            const dead: string[] = []
+            for (const connId of created.connections) {
               const target = this.getConnection(connId)
               let ok = false
               if (target) {
@@ -2750,8 +2762,9 @@ export class DexAgent extends Agent<Env, DexState> {
                   ok = true
                 } catch {}
               }
-              if (!ok) void this.unsubscribe(connId)
+              if (!ok) dead.push(connId)
             }
+            for (let i = 0; i < dead.length; i++) void this.unsubscribe(dead[i]!)
             if (events.some((event) => event.type === "run_start" || event.type === "run_end")) await this.refreshSessions()
           })
           void stream.closed.then(() => {

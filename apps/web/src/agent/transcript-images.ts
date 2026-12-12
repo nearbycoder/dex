@@ -45,39 +45,43 @@ export function slimEntry<E>(entry: E): E {
   const kind = (entry as { kind?: unknown }).kind
   if (kind === "pi.system") return { ...entry, model: [] }
   const messages = messagesOf(entry)
-  let changed = false
-  const model = messages.map((message, m) => {
-    if (!Array.isArray(message.content)) return message
+  if (messages.length === 0) return entry
+  let modelOut: Message[] | null = null
+  for (let m = 0; m < messages.length; m++) {
+    const message = messages[m]!
+    if (!Array.isArray(message.content) || message.content.length === 0) continue
+    const role = (message as { role?: unknown }).role
     const toolName = (message as { toolName?: unknown }).toolName
     const summary = typeof toolName === "string" ? SUMMARIZED[toolName] : undefined
-    const content = message.content.map((part: unknown, index: number) => {
+    const rawContent = message.content
+    let contentOut: unknown[] | null = null
+    for (let index = 0; index < rawContent.length; index++) {
+      const part: unknown = rawContent[index]
+      let replacement: unknown = part
       if (isLargeImage(part)) {
-        changed = true
-        return { type: "image", mimeType: part.mimeType, data: "", ref: `${String((entry as { id?: unknown }).id)}:${m}:${index}` }
-      }
-      // A file attached to a message: the page shows its name, never its text (see shared/attachments.ts).
-      if ((message as { role?: unknown }).role === "user" && isText(part) && part.text.startsWith("<attachment ")) {
+        replacement = { type: "image", mimeType: part.mimeType, data: "", ref: `${String((entry as { id?: unknown }).id)}:${m}:${index}` }
+      } else if (role === "user" && isText(part) && part.text.startsWith("<attachment ")) {
+        // A file attached to a message: the page shows its name, never its text (see shared/attachments.ts).
         const tagOnly = part.text.replace(ATTACHMENT_BODY, "$1 />")
-        if (tagOnly !== part.text) {
-          changed = true
-          return { type: "text", text: tagOnly }
-        }
-      }
-      if ((message as { role?: unknown }).role === "toolResult" && isText(part)) {
+        if (tagOnly !== part.text) replacement = { type: "text", text: tagOnly }
+      } else if (role === "toolResult" && isText(part)) {
         if (summary) {
-          changed = true
-          return { type: "text", text: summary }
-        }
-        if (part.text.length > MAX_OUTPUT) {
-          changed = true
-          return { type: "text", text: `… [${part.text.length - MAX_OUTPUT} earlier characters not shown]\n${part.text.slice(-MAX_OUTPUT)}` }
+          replacement = { type: "text", text: summary }
+        } else if (part.text.length > MAX_OUTPUT) {
+          replacement = { type: "text", text: `… [${part.text.length - MAX_OUTPUT} earlier characters not shown]\n${part.text.slice(-MAX_OUTPUT)}` }
         }
       }
-      return part
-    })
-    return { ...message, content }
-  })
-  return changed ? ({ ...entry, model } as E) : entry
+      if (replacement !== part) {
+        if (!contentOut) contentOut = rawContent.slice()
+        contentOut[index] = replacement
+      }
+    }
+    if (contentOut) {
+      if (!modelOut) modelOut = messages.slice()
+      modelOut[m] = { ...message, content: contentOut }
+    }
+  }
+  return modelOut ? ({ ...entry, model: modelOut } as E) : entry
 }
 
 /** A chat's snapshot as the browser needs it (see slimEntry). */
@@ -87,10 +91,19 @@ export function withoutImages(snapshot: SnapshotEvent): SnapshotEvent {
 
 /** Live events as the browser needs them: entries they carry are slimmed like the snapshot's. */
 export function slimEvents<T>(events: readonly T[]): readonly T[] {
-  return events.map((event) => {
+  let out: T[] | null = null
+  for (let i = 0; i < events.length; i++) {
+    const event = events[i]!
     const entry = (event as { entry?: unknown }).entry
-    return entry && typeof entry === "object" ? ({ ...event, entry: slimEntry(entry) } as T) : event
-  })
+    if (entry && typeof entry === "object") {
+      const slimmed = slimEntry(entry)
+      if (slimmed !== entry) {
+        if (!out) out = events.slice()
+        out[i] = { ...event, entry: slimmed } as T
+      }
+    }
+  }
+  return out ?? events
 }
 
 /** The image a `ref` from withoutImages points to. */

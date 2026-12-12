@@ -8,6 +8,14 @@ export class CryptoError extends Schema.TaggedError<CryptoError>()("CryptoError"
 
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()
+const HKDF_SALT = encoder.encode("dex")
+const HKDF_INFO = encoder.encode("dex/secrets/v1")
+
+/** Returns a WebCrypto-safe view over `bytes` without copying when it already occupies its own ArrayBuffer. */
+const asBufferSource = (bytes: Uint8Array): Uint8Array<ArrayBuffer> =>
+  bytes.buffer instanceof ArrayBuffer && bytes.byteOffset === 0 && bytes.byteLength === bytes.buffer.byteLength
+    ? (bytes as Uint8Array<ArrayBuffer>)
+    : new Uint8Array(bytes)
 
 // Module-level CryptoKey caches keyed by AUTH_SECRET, avoiding repeated importKey/deriveKey and letting
 // hot paths (session verification, MCP/media token checks) skip Effect ManagedRuntime overhead.
@@ -38,7 +46,7 @@ export function getCachedAesKey(secret: string): Promise<CryptoKey> {
       .importKey("raw", raw, "HKDF", false, ["deriveKey"])
       .then((base) =>
         crypto.subtle.deriveKey(
-          { name: "HKDF", hash: "SHA-256", salt: encoder.encode("dex"), info: encoder.encode("dex/secrets/v1") },
+          { name: "HKDF", hash: "SHA-256", salt: HKDF_SALT, info: HKDF_INFO },
           base,
           { name: "AES-GCM", length: 256 },
           false,
@@ -60,7 +68,7 @@ export async function verifyHmac(secret: string, payload: string, signature: str
   const bytes = Base64Url.decode(signature)
   if (Result.isFailure(bytes)) return false
   const hmacKey = await getCachedHmacKey(secret)
-  return crypto.subtle.verify("HMAC", hmacKey, new Uint8Array(bytes.success), encoder.encode(payload))
+  return crypto.subtle.verify("HMAC", hmacKey, asBufferSource(bytes.success), encoder.encode(payload))
 }
 
 /**
@@ -89,7 +97,7 @@ export class Keys extends Context.Service<Keys, {
       const verify = Effect.fnUntraced(function*(payload: string, signature: string) {
         const bytes = Base64Url.decode(signature)
         if (Result.isFailure(bytes)) return false
-        return yield* Effect.promise(() => crypto.subtle.verify("HMAC", hmacKey, new Uint8Array(bytes.success), encoder.encode(payload)))
+        return yield* Effect.promise(() => crypto.subtle.verify("HMAC", hmacKey, asBufferSource(bytes.success), encoder.encode(payload)))
       })
 
       const encrypt = Effect.fnUntraced(function*(plaintext: string) {
@@ -112,7 +120,7 @@ export class Keys extends Context.Service<Keys, {
         }
         const aesKey = yield* Effect.promise(getAesKey)
         const plain = yield* Effect.tryPromise({
-          try: () => crypto.subtle.decrypt({ name: "AES-GCM", iv: new Uint8Array(iv.success) }, aesKey, new Uint8Array(sealed.success)),
+          try: () => crypto.subtle.decrypt({ name: "AES-GCM", iv: asBufferSource(iv.success) }, aesKey, asBufferSource(sealed.success)),
           catch: () => new CryptoError({ message: "Could not decrypt; was AUTH_SECRET rotated?" })
         })
         return decoder.decode(plain)

@@ -73,8 +73,9 @@ function scrubSecretValues(node: unknown, replacements: ReadonlyArray<readonly [
   if (!replacements.length) return node
   if (typeof node === "string") {
     let out = node
-    for (const [secret, placeholder] of replacements) {
-      if (secret.length >= 1) out = out.split(secret).join(placeholder)
+    for (let i = 0; i < replacements.length; i++) {
+      const [secret, placeholder] = replacements[i]!
+      if (secret.length >= 1 && out.includes(secret)) out = out.replaceAll(secret, placeholder)
     }
     return out
   }
@@ -142,10 +143,22 @@ const literal = (node: unknown) => (isRecord(node) && node.k === "Str" && typeof
  * Query (it runs on its own when the UI shows) and may only read, so a program can't change anything unprompted.
  * A tool picked at runtime (not a plain string) could be either, so then nothing counts as a Mutation.
  */
+const EMPTY_SET: ReadonlySet<string> = new Set()
+
 const mutationOnlyTools = (result: ParseResult): ReadonlySet<string> => {
-  const queried = result.queryStatements.map((statement) => literal(statement.toolAST))
-  if (queried.includes(null)) return new Set()
-  return new Set(result.mutationStatements.flatMap((statement) => literal(statement.toolAST) ?? []).filter((name) => !queried.includes(name)))
+  if (result.mutationStatements.length === 0) return EMPTY_SET
+  const queried = new Set<string>()
+  for (let i = 0; i < result.queryStatements.length; i++) {
+    const name = literal(result.queryStatements[i]!.toolAST)
+    if (name === null) return EMPTY_SET
+    queried.add(name)
+  }
+  const out = new Set<string>()
+  for (let i = 0; i < result.mutationStatements.length; i++) {
+    const name = literal(result.mutationStatements[i]!.toolAST)
+    if (name !== null && !queried.has(name)) out.add(name)
+  }
+  return out
 }
 
 /**
@@ -154,14 +167,20 @@ const mutationOnlyTools = (result: ParseResult): ReadonlySet<string> => {
  * app_call) reads it directly, so lists are wrapped only for the queries that ask for `.rows`.
  */
 const rowsTools = (result: ParseResult, code: string): ReadonlySet<string> => {
-  const statements = [...result.queryStatements, ...result.mutationStatements]
-  return new Set(
-    statements.flatMap((statement) => {
+  if (!code.includes(".rows")) return EMPTY_SET
+  const out = new Set<string>()
+  const scan = (statements: ReadonlyArray<{ readonly toolAST: unknown; readonly statementId: string }>) => {
+    for (let i = 0; i < statements.length; i++) {
+      const statement = statements[i]!
       const name = literal(statement.toolAST)
+      if (!name) continue
       const id = statement.statementId.replace(/[.*+?^${}()|[\]\\$]/g, "\\$&")
-      return name && new RegExp(`\\b${id}\\.rows\\b`).test(code) ? [name] : []
-    })
-  )
+      if (new RegExp(`\\b${id}\\.rows\\b`).test(code)) out.add(name)
+    }
+  }
+  scan(result.queryStatements)
+  scan(result.mutationStatements)
+  return out
 }
 
 /** A string parameter of a Dex action, within reason. */

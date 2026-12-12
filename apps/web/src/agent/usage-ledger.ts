@@ -28,6 +28,20 @@ interface RunRow {
 
 export const utcDate = (ms: number) => new Date(ms).toISOString().slice(0, 10)
 
+/** Fast memoized UTC date string keyed by integer day number, avoiding per-row Date/toISOString allocations. */
+const makeDayCache = () => {
+  const days = new Map<number, string>()
+  return (ms: number): string => {
+    const dayNum = Math.floor(ms / DAY_MS)
+    let key = days.get(dayNum)
+    if (key === undefined) {
+      key = utcDate(dayNum * DAY_MS)
+      days.set(dayNum, key)
+    }
+    return key
+  }
+}
+
 /** Every UTC date from `since` to `until`, inclusive. */
 export const datesBetween = (since: number, until: number) => {
   const dates: string[] = []
@@ -129,6 +143,7 @@ export class UsageLedger {
       openrouter: empty()
     }
     const tokensDaily = new Map<string, { tokens: number; responses: number }>()
+    const dayKeyOf = makeDayCache()
     const rows = this.sql.exec<LlmRow & { provider: string | null }>(
       `SELECT at, session_id, model, provider, input, output, cache_read, total_tokens, cost FROM dex_usage_llm
        WHERE at >= ? AND at <= ?`,
@@ -143,26 +158,35 @@ export class UsageLedger {
       bucket.cacheRead += row.cache_read
       bucket.total += row.total_tokens
       bucket.cost += row.cost
-      const model = bucket.byModel.get(row.model) ?? { model: row.model, responses: 0, totalTokens: 0, listCost: 0 }
+      let model = bucket.byModel.get(row.model)
+      if (!model) {
+        model = { model: row.model, responses: 0, totalTokens: 0, listCost: 0 }
+        bucket.byModel.set(row.model, model)
+      }
       model.responses++
       model.totalTokens += row.total_tokens
       model.listCost += row.cost
-      bucket.byModel.set(row.model, model)
-      const chat = bucket.byChat.get(row.session_id) ?? {
-        sessionId: row.session_id,
-        title: titles.get(row.session_id) ?? "Deleted chat",
-        totalTokens: 0,
-        listCost: 0
+      let chat = bucket.byChat.get(row.session_id)
+      if (!chat) {
+        chat = {
+          sessionId: row.session_id,
+          title: titles.get(row.session_id) ?? "Deleted chat",
+          totalTokens: 0,
+          listCost: 0
+        }
+        bucket.byChat.set(row.session_id, chat)
       }
       chat.totalTokens += row.total_tokens
       chat.listCost += row.cost
-      bucket.byChat.set(row.session_id, chat)
-      const dayKey = utcDate(row.at)
+      const dayKey = dayKeyOf(row.at)
       bucket.daily.set(dayKey, (bucket.daily.get(dayKey) ?? 0) + row.cost)
-      const dayTokens = tokensDaily.get(dayKey) ?? { tokens: 0, responses: 0 }
+      let dayTokens = tokensDaily.get(dayKey)
+      if (!dayTokens) {
+        dayTokens = { tokens: 0, responses: 0 }
+        tokensDaily.set(dayKey, dayTokens)
+      }
       dayTokens.tokens += row.total_tokens
       dayTokens.responses++
-      tokensDaily.set(dayKey, dayTokens)
     }
     const finish = (bucket: Bucket): ClineUsage => ({
       responses: bucket.responses,
@@ -224,12 +248,16 @@ export class UsageLedger {
   /** Tokens and responses per UTC day, across every subscription. */
   tokensDaily(since: number, until: number): Map<string, { tokens: number; responses: number }> {
     const daily = new Map<string, { tokens: number; responses: number }>()
+    const dayKeyOf = makeDayCache()
     for (const row of this.sql.exec<{ at: number; total_tokens: number }>(`SELECT at, total_tokens FROM dex_usage_llm WHERE at >= ? AND at <= ?`, since, until)) {
-      const dayKey = utcDate(row.at)
-      const day = daily.get(dayKey) ?? { tokens: 0, responses: 0 }
+      const dayKey = dayKeyOf(row.at)
+      let day = daily.get(dayKey)
+      if (!day) {
+        day = { tokens: 0, responses: 0 }
+        daily.set(dayKey, day)
+      }
       day.tokens += row.total_tokens
       day.responses++
-      daily.set(dayKey, day)
     }
     return daily
   }
@@ -266,26 +294,36 @@ export class UsageLedger {
       .exec<RunRow>(`SELECT * FROM dex_vm_runs WHERE started_at <= ? AND (ended_at IS NULL OR ended_at >= ?) ORDER BY started_at DESC`, until, since)
       .toArray()
     const daily = new Map<string, number>()
+    const dayKeyOf = makeDayCache()
     const bySize = new Map<string, { size: string; hours: number; cost: number }>()
     const runs: Array<BoatUsage["runs"][number]> = []
+    const now = Date.now()
     let hours = 0, cost = 0
+    let hasOpenRun = false
     for (const row of rows) {
+      if (row.ended_at === null) hasOpenRun = true
       const start = Math.max(row.started_at, since)
-      const end = Math.min(row.ended_at ?? Date.now(), until)
+      const end = Math.min(row.ended_at ?? now, until)
       if (end <= start) continue
       const rate = BOAT_HOURLY[row.size] ?? BOAT_HOURLY.default!
       const runHours = (end - start) / HOUR_MS
       hours += runHours
       cost += runHours * rate
-      const size = bySize.get(row.size) ?? { size: row.size, hours: 0, cost: 0 }
+      let size = bySize.get(row.size)
+      if (!size) {
+        size = { size: row.size, hours: 0, cost: 0 }
+        bySize.set(row.size, size)
+      }
       size.hours += runHours
       size.cost += runHours * rate
-      bySize.set(row.size, size)
-      runs.push({ startedAt: row.started_at, endedAt: row.ended_at, size: row.size, hours: runHours, cost: runHours * rate })
+      if (runs.length < 20) {
+        runs.push({ startedAt: row.started_at, endedAt: row.ended_at, size: row.size, hours: runHours, cost: runHours * rate })
+      }
       // Split the run across the UTC days it spans.
       for (let cursor = start; cursor < end; ) {
-        const dayKey = utcDate(cursor)
-        const dayEnd = Date.parse(dayKey) + DAY_MS
+        const dayNum = Math.floor(cursor / DAY_MS)
+        const dayKey = dayKeyOf(cursor)
+        const dayEnd = (dayNum + 1) * DAY_MS
         const sliceEnd = Math.min(dayEnd, end)
         daily.set(dayKey, (daily.get(dayKey) ?? 0) + ((sliceEnd - cursor) / HOUR_MS) * rate)
         cursor = sliceEnd
@@ -295,9 +333,9 @@ export class UsageLedger {
       usage: {
         hours,
         cost,
-        running: this.sql.exec(`SELECT 1 FROM dex_vm_runs WHERE ended_at IS NULL LIMIT 1`).toArray().length > 0,
+        running: hasOpenRun || (until < now && this.sql.exec(`SELECT 1 FROM dex_vm_runs WHERE ended_at IS NULL LIMIT 1`).toArray().length > 0),
         bySize: [...bySize.values()],
-        runs: runs.slice(0, 20)
+        runs
       },
       daily
     }

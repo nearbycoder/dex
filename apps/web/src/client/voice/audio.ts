@@ -21,9 +21,16 @@ function toMono(buffer: AudioBuffer): Float32Array {
   const channels = buffer.numberOfChannels
   if (channels === 1) return new Float32Array(buffer.getChannelData(0))
   const out = new Float32Array(length)
+  if (channels === 2) {
+    const c0 = buffer.getChannelData(0)
+    const c1 = buffer.getChannelData(1)
+    for (let i = 0; i < length; i++) out[i] = (c0[i]! + c1[i]!) * 0.5
+    return out
+  }
+  const inv = 1 / channels
   for (let ch = 0; ch < channels; ch++) {
     const data = buffer.getChannelData(ch)
-    for (let i = 0; i < length; i++) out[i]! += data[i]! / channels
+    for (let i = 0; i < length; i++) out[i]! += data[i]! * inv
   }
   return out
 }
@@ -45,22 +52,28 @@ export async function resampleMono(samples: Float32Array, fromRate: number, toRa
 
 /** Computes `bars` normalized peak bars (0..1) from mono samples for UI display. */
 export function waveformPeaks(samples: Float32Array, bars = 64): number[] {
-  if (!samples.length) return Array.from({ length: bars }, () => 0)
+  const out = new Array<number>(bars).fill(0)
+  if (!samples.length) return out
   const step = Math.max(1, Math.floor(samples.length / bars))
-  const raw: number[] = []
   let maxPeak = 1e-6
   for (let b = 0; b < bars; b++) {
     const start = b * step
     const end = Math.min(samples.length, start + step)
     let peak = 0
     for (let i = start; i < end; i++) {
-      const a = Math.abs(samples[i]!)
+      const v = samples[i]!
+      const a = v < 0 ? -v : v
       if (a > peak) peak = a
     }
-    raw.push(peak)
+    out[b] = peak
     if (peak > maxPeak) maxPeak = peak
   }
-  return raw.map((v) => Math.min(1, v / maxPeak))
+  const inv = 1 / maxPeak
+  for (let b = 0; b < bars; b++) {
+    const norm = out[b]! * inv
+    out[b] = norm > 1 ? 1 : norm
+  }
+  return out
 }
 
 /**
@@ -114,7 +127,8 @@ export async function decodeForWhisper(file: Blob | ArrayBuffer): Promise<Float3
   const ctx = new AudioContext()
   try {
     const decoded = await ctx.decodeAudioData(bytes)
-    return await resampleMono(toMono(decoded), decoded.sampleRate, WHISPER_SAMPLE_RATE)
+    const mono = toMono(decoded)
+    return decoded.sampleRate === WHISPER_SAMPLE_RATE ? mono : await resampleMono(mono, decoded.sampleRate, WHISPER_SAMPLE_RATE)
   } finally {
     void ctx.close().catch(() => undefined)
   }
@@ -132,16 +146,22 @@ export interface MicRecording {
  */
 export async function startMicRecorder(maxSeconds: number | null = REVERB_MAX_SECONDS, onEnded?: () => void): Promise<MicRecording> {
   const stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } })
-  const mime = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4"].find((t) => typeof MediaRecorder !== "undefined" && MediaRecorder.isTypeSupported(t)) ?? ""
-  const recorder = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream)
+  const release = () => {
+    for (const track of stream.getTracks()) track.stop()
+  }
+  let recorder: MediaRecorder
+  try {
+    const mime = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4"].find((t) => typeof MediaRecorder !== "undefined" && MediaRecorder.isTypeSupported(t)) ?? ""
+    recorder = mime ? new MediaRecorder(stream, { mimeType: mime }) : new MediaRecorder(stream)
+  } catch (error) {
+    release()
+    throw error
+  }
   const chunks: Blob[] = []
   let resolved = false
   /** `stop` or `cancel` was called: a stop that follows isn't recording stopping by itself. */
   let asked = false
   let onStop: ((blob: Blob) => void) | null = null
-  const release = () => {
-    for (const track of stream.getTracks()) track.stop()
-  }
   recorder.ondataavailable = (event) => {
     if (event.data.size > 0) chunks.push(event.data)
   }
@@ -160,7 +180,13 @@ export async function startMicRecorder(maxSeconds: number | null = REVERB_MAX_SE
           if (recorder.state === "recording") recorder.stop()
         }, maxSeconds * 1000)
       : undefined
-  recorder.start(250)
+  try {
+    recorder.start(250)
+  } catch (error) {
+    clearTimeout(timer)
+    release()
+    throw error
+  }
   return {
     stop: () =>
       new Promise<Blob>((resolve) => {

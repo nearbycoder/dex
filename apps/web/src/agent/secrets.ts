@@ -138,8 +138,11 @@ export class SecretVault {
 
   /** File content with its placeholders replaced by the values (for vm_write_file). */
   async fill(sessionId: string, content: string) {
-    if (!content.includes("{{") || !content.match(PLACEHOLDER)) return content
+    if (!content.includes("{{")) return content
+    PLACEHOLDER.lastIndex = 0
+    if (!PLACEHOLDER.test(content)) return content
     const values = await this.prepare(sessionId)
+    PLACEHOLDER.lastIndex = 0
     return content.replace(PLACEHOLDER, (_match, name: string) => this.lookup(values, name))
   }
 
@@ -195,6 +198,7 @@ export class AccountSecrets {
   /** Counts changes, so a load that was decrypting while one landed reads again instead of caching old values. */
   private changes = 0
   private listCache: Array<{ name: string; note: string; updatedAt: number }> | null = null
+  private versionCache: number | null = null
 
   constructor(private readonly host: SecretHost & { readonly skipInit?: boolean; publish: (secrets: Array<{ name: string; note: string; updatedAt: number }>) => void }) {
     if (host.skipInit) return
@@ -218,8 +222,11 @@ export class AccountSecrets {
 
   /** Changes on every save or delete, so VMs know to rewrite their env file. */
   version(): number {
-    const row = this.host.sql.exec<{ value: string }>(`SELECT value FROM dex_meta WHERE key = 'account_secrets_version'`).toArray()[0]
-    return Number(row?.value ?? 0)
+    if (this.versionCache === null) {
+      const row = this.host.sql.exec<{ value: string }>(`SELECT value FROM dex_meta WHERE key = 'account_secrets_version'`).toArray()[0]
+      this.versionCache = Number(row?.value ?? 0)
+    }
+    return this.versionCache
   }
 
   private remember(values: ReadonlyMap<string, string>) {
@@ -230,10 +237,12 @@ export class AccountSecrets {
 
   /** Records a change: the version VMs compare, the cached values (`value` undefined: the name is gone), the list. */
   private bump(name: string, value: string | null | undefined) {
+    const nextVersion = this.version() + 1
     this.host.sql.exec(
       `INSERT INTO dex_meta (key, value) VALUES ('account_secrets_version', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value`,
-      String(this.version() + 1)
+      String(nextVersion)
     )
+    this.versionCache = nextVersion
     this.changes++
     if (this.cache && value !== null) {
       const values = new Map(this.cache)

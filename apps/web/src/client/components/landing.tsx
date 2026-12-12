@@ -1,5 +1,5 @@
 import { ArrowRight, ArrowUpRight, Blocks, ChevronDown, Coffee, Menu, MessagesSquare, Monitor, Moon, Play, Plus, SlidersHorizontal, Sun, X } from "lucide-react"
-import { useEffect, useLayoutEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react"
 import { skeletonPreview } from "~/client/lib/skeleton-preview"
 import { LandingDemo } from "./landing-demo"
 import { LandingSkeleton } from "./skeleton"
@@ -157,7 +157,7 @@ function Models() {
     <section className="model-row wrap" aria-label="Supported model families">
       <p>Works with your favorite models</p>
       <ul>{MODELS.map(([logo, name]) =>
-        <li key={logo}><img src={`/models/${logo}.svg`} width={28} height={28} alt="" />{name}</li>
+        <li key={logo}><img src={`/models/${logo}.svg`} width={28} height={28} loading="lazy" decoding="async" alt="" />{name}</li>
       )}</ul>
     </section>
   )
@@ -224,7 +224,7 @@ function Features({ watch }: { watch: Watch }) {
             <li key={chapter}>
               <button type="button" onClick={() => watch(chapter)} aria-haspopup="dialog">
                 <span className="thumb">
-                  <img src={`/landing/chapters/${chapter}.webp`} alt="" width={320} height={180} loading="lazy" />
+                  <img src={`/landing/chapters/${chapter}.webp`} alt="" width={320} height={180} loading="lazy" decoding="async" />
                   <Play size={22} fill="currentColor" />
                 </span>
                 <span className="chapter-copy"><strong>{CHAPTERS[chapter]}</strong>{body}</span>
@@ -251,8 +251,8 @@ function Apps({ watch }: { watch: Watch }) {
         </div>
       </div>
       <button className="phones" type="button" onClick={() => watch(17)} aria-label="Watch the mobile app chapter">
-        <img src="/landing/ios-chat.webp" alt="A confirmation card in the iPhone app" width={786} height={1704} loading="lazy" />
-        <img src="/landing/android-chat.webp" alt="A chart in the Android app" width={786} height={1704} loading="lazy" />
+        <img src="/landing/ios-chat.webp" alt="A confirmation card in the iPhone app" width={786} height={1704} loading="lazy" decoding="async" />
+        <img src="/landing/android-chat.webp" alt="A chart in the Android app" width={786} height={1704} loading="lazy" decoding="async" />
       </button>
     </section>
   )
@@ -358,7 +358,8 @@ function Tour({ chapter, close }: { chapter: number; close: () => void }) {
 export function Landing() {
   const [chapter, setChapter] = useState<number | null>(null)
   const [preview, setPreview] = useState(false)
-  const watch: Watch = (index = 0) => setChapter(index)
+  const watch = useCallback<Watch>((index = 0) => setChapter(index), [])
+  const closeTour = useCallback(() => setChapter(null), [])
 
   useEffect(() => {
     document.documentElement.dataset.landing = "1"
@@ -390,7 +391,7 @@ export function Landing() {
         <Security />
       </main>
       <Footer />
-      {chapter !== null && <Tour chapter={chapter} close={() => setChapter(null)} />}
+      {chapter !== null && <Tour chapter={chapter} close={closeTour} />}
     </div>
   )
 }

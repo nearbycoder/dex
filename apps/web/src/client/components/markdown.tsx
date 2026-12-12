@@ -41,7 +41,8 @@ function splitMarkdownBlocks(markdown: string): string[] {
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i]!
     const trimmed = line.trimStart()
-    const fence = /^(`{3,}|~{3,})/.exec(trimmed)
+    const firstCode = trimmed.charCodeAt(0)
+    const fence = firstCode === 96 || firstCode === 126 ? /^(`{3,}|~{3,})/.exec(trimmed) : null
     if (fence) {
       const marker = fence[1]!
       if (!fenceChar) {
@@ -77,7 +78,7 @@ const MarkdownBlock = memo(function MarkdownBlock({ source }: { source: string }
       {source}
     </ReactMarkdown>
   )
-  if (!import.meta.env.SSR && HAS_MATH_RE.test(source)) {
+  if (!import.meta.env.SSR && (source.includes("$") || source.includes("\\")) && HAS_MATH_RE.test(source)) {
     return (
       <Suspense fallback={plain}>
         <MathMarkdownBlock source={source} components={COMPONENTS} urlTransform={urlTransform} />
@@ -140,7 +141,7 @@ const COMPONENTS: Components = {
     if (isInlineImage(url)) {
       return (
         <span className="not-prose relative my-2 inline-block max-w-full overflow-hidden rounded-xl">
-          <img src={url} alt={alt ?? ""} className="block max-h-[70vh] max-w-full rounded-xl" />
+          <img src={url} alt={alt ?? ""} loading="lazy" decoding="async" className="block max-h-[70vh] max-w-full rounded-xl" />
           <span className="absolute top-2 right-2">
             <AssetDownloadLink url={url} title={alt || "image"} label="" compact />
           </span>

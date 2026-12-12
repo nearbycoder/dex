@@ -83,16 +83,34 @@ export const tokenIssuedAt = (token: string): number => {
 /** Fast session token verification without entering the Effect runtime (for per-request auth gates). */
 export async function verifySessionTokenFast(secret: string, token: string | undefined): Promise<VerifiedSession | null> {
   if (!token || !secret) return null
-  const parts = token.split(".")
-  if (parts.length !== 2) return null
-  const [payload, signature] = parts
-  if (!payload || !signature) return null
+  const dot = token.indexOf(".")
+  if (dot <= 0 || dot === token.length - 1 || token.indexOf(".", dot + 1) !== -1) return null
+  const payload = token.slice(0, dot)
+  const signature = token.slice(dot + 1)
   if (!(await verifyHmac(secret, payload, signature))) return null
   const json = Base64Url.decodeString(payload)
   if (Result.isFailure(json)) return null
-  const decoded = decodeClaims(json.success)
-  if (Option.isNone(decoded)) return null
-  const claims = decoded.value
-  if (claims.exp * 1000 <= Date.now()) return null
-  return { user: claims.user, issuedAt: claims.iat ?? claims.exp - SESSION_TTL_SECONDS }
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(json.success)
+  } catch {
+    return null
+  }
+  if (!parsed || typeof parsed !== "object") return null
+  const claims = parsed as { user?: unknown; exp?: unknown; iat?: unknown }
+  if (typeof claims.exp !== "number" || !Number.isFinite(claims.exp) || claims.exp * 1000 <= Date.now()) return null
+  if (claims.iat !== undefined && (typeof claims.iat !== "number" || !Number.isFinite(claims.iat))) return null
+  const u = claims.user as Record<string, unknown> | null | undefined
+  if (
+    !u ||
+    typeof u !== "object" ||
+    typeof u.id !== "string" ||
+    typeof u.login !== "string" ||
+    typeof u.name !== "string" ||
+    (u.avatarUrl !== null && typeof u.avatarUrl !== "string")
+  ) {
+    return null
+  }
+  const user = new SessionUser({ id: u.id, login: u.login, name: u.name, avatarUrl: u.avatarUrl })
+  return { user, issuedAt: claims.iat ?? claims.exp - SESSION_TTL_SECONDS }
 }

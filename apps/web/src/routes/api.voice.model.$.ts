@@ -9,11 +9,11 @@ import { proxyModelFile, resolveVoiceModel } from "~/server/voice/models"
  * and iOS/Android ExecuTorch downloads all stream through Dex's origin under strict connect-src 'self' CSP.
  */
 async function handle(request: Request, splat: string, head: boolean) {
+  const spec = resolveVoiceModel(splat)
+  if (!spec) return new Response("Not found", { status: 404, headers: { "cache-control": "no-store" } })
   const viewer = await viewerOrUnavailable(request, env)
   if (viewer === "unavailable") return sessionUnavailable()
   if (!viewer) return new Response("Unauthorized", { status: 401, headers: { "cache-control": "no-store" } })
-  const spec = resolveVoiceModel(splat)
-  if (!spec) return new Response("Not found", { status: 404, headers: { "cache-control": "no-store" } })
   return proxyModelFile(request, spec, head)
 }
 

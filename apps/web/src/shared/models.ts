@@ -222,25 +222,42 @@ export interface ModelCatalogView {
 const providerFallback = (id: string): ModelProvider =>
   id.startsWith("opencode-go/") ? "opencode-go" : id.startsWith("chatgpt/") ? "chatgpt" : id.startsWith("commandcode/") ? "commandcode" : id.startsWith("openrouter/") ? "openrouter" : "clinepass"
 
+const groupByProvider = (list: ReadonlyArray<DexModel>): Map<ModelProvider, DexModel[]> => {
+  const grouped = new Map<ModelProvider, DexModel[]>()
+  for (let i = 0; i < list.length; i++) {
+    const model = list[i]!
+    let bucket = grouped.get(model.provider)
+    if (!bucket) {
+      bucket = []
+      grouped.set(model.provider, bucket)
+    }
+    bucket.push(model)
+  }
+  return grouped
+}
+
+const EMPTY_MODELS: DexModel[] = []
+
 export function createModelCatalog(list: ReadonlyArray<DexModel> = BUILT_IN_MODELS): ModelCatalogView {
   const filtered = list.filter((model) => model.maker in MODEL_MAKERS && model.provider in MODEL_PROVIDERS)
   const models: ReadonlyArray<DexModel> = filtered.length > 0 ? filtered : BUILT_IN_MODELS
   const map = new Map<string, DexModel>(models.map((model) => [model.id, model]))
+  const grouped = groupByProvider(models)
   const find = (id: string) => map.get(id)
-  const byProvider = (provider: ModelProvider) => models.filter((model) => model.provider === provider)
+  const byProvider = (provider: ModelProvider) => grouped.get(provider) ?? EMPTY_MODELS
   const defId = () => (find(DEFAULT_MODEL_ID) ? DEFAULT_MODEL_ID : (models[0]?.id ?? DEFAULT_MODEL_ID))
   const provOf = (id: string): ModelProvider => find(id)?.provider ?? providerFallback(id)
   const matchOther = (id: string, provider: ModelProvider) => {
     const model = find(id)
     if (!model || model.provider === provider) return model
     const slug = model.apiId.replace(/^cline-pass\//, "")
-    return models.find((candidate) => candidate.provider === provider && candidate.apiId.replace(/^cline-pass\//, "") === slug)
+    return byProvider(provider).find((candidate) => candidate.apiId.replace(/^cline-pass\//, "") === slug)
   }
   const usable = (id: string, connected: Readonly<Record<ModelProvider, boolean>>): string => {
     if (connected[provOf(id)]) return id
     const other = (Object.keys(connected) as ModelProvider[]).find((provider) => connected[provider])
     if (!other) return id
-    return (matchOther(id, other) ?? models.find((model) => model.provider === other))?.id ?? id
+    return (matchOther(id, other) ?? byProvider(other)[0])?.id ?? id
   }
   return { models, modelsOf: byProvider, findModel: find, defaultModelId: defId, providerOf: provOf, counterpart: matchOther, usableModel: usable }
 }
@@ -248,6 +265,7 @@ export function createModelCatalog(list: ReadonlyArray<DexModel> = BUILT_IN_MODE
 /** Every model that can run now (browser client singleton). Updated in place by `setModelCatalog`. */
 const current: DexModel[] = [...BUILT_IN_MODELS]
 const byId = new Map<string, DexModel>(current.map((model) => [model.id, model]))
+let currentByProvider = groupByProvider(current)
 let currentUpdatedAt = 0
 export const MODELS: ReadonlyArray<DexModel> = current
 
@@ -261,6 +279,7 @@ export function setModelCatalog(catalog: Pick<ModelCatalog, "models" | "updatedA
   current.splice(0, current.length, ...models)
   byId.clear()
   for (const model of models) byId.set(model.id, model)
+  currentByProvider = groupByProvider(current)
   currentUpdatedAt = catalog.updatedAt
   return true
 }
@@ -277,7 +296,7 @@ export const daysSinceRelease = (model: Pick<DexModel, "releasedAt">, now = Date
 export const isNewModel = (model: Pick<DexModel, "releasedAt">, now = Date.now()) => (daysSinceRelease(model, now) ?? Infinity) <= NEW_MODEL_DAYS
 
 /** The models one subscription offers now. */
-export const modelsOf = (provider: ModelProvider) => MODELS.filter((model) => model.provider === provider)
+export const modelsOf = (provider: ModelProvider) => currentByProvider.get(provider) ?? EMPTY_MODELS
 
 export const DEFAULT_MODEL_ID = "cline-pass/glm-5.3"
 export const DEFAULT_THINKING: ThinkingLevel = "low"
@@ -309,17 +328,24 @@ export const usableModel = (id: string, connected: Readonly<Record<ModelProvider
   return (counterpart(id, other) ?? MODELS.find((model) => model.provider === other))?.id ?? id
 }
 
+const thinkingCache = new WeakMap<DexModel, ThinkingLevel[]>()
+
 /**
  * Levels the menu offers, by pi-ai's rules: null is rejected, a missing level up to `high` is the provider default,
  * and `xhigh` needs to be listed. A model whose top level is `max` offers it as `xhigh` (pi-ai rounds up to it).
  */
 export const supportedThinkingLevels = (model: DexModel | undefined): ThinkingLevel[] => {
   if (!model) return []
-  const map = model.thinkingLevelMap ?? {}
-  return THINKING_LEVELS.filter((level) => {
-    if (level === "xhigh") return (map.xhigh !== undefined && map.xhigh !== null) || (map.max !== undefined && map.max !== null)
-    return map[level] !== null
-  })
+  let cached = thinkingCache.get(model)
+  if (!cached) {
+    const map = model.thinkingLevelMap ?? {}
+    cached = THINKING_LEVELS.filter((level) => {
+      if (level === "xhigh") return (map.xhigh !== undefined && map.xhigh !== null) || (map.max !== undefined && map.max !== null)
+      return map[level] !== null
+    })
+    thinkingCache.set(model, cached)
+  }
+  return cached
 }
 
 /** The requested level if the model supports it, else the nearest supported one. */

@@ -46,10 +46,13 @@ export class MessageQueue {
 
   list(sessionId: string): QueuedMessage[] {
     return this.sql
-      .exec<Row>(`SELECT * FROM dex_queue WHERE session_id = ? ORDER BY position, created_at`, sessionId)
+      .exec<Pick<Row, "id" | "text" | "created_at" | "attachments">>(
+        `SELECT id, text, created_at, attachments FROM dex_queue WHERE session_id = ? ORDER BY position, created_at`,
+        sessionId
+      )
       .toArray()
       .map((row) => {
-        const files = parseAttachments(row.attachments).map(({ name, mimeType }) => ({ name, mimeType }))
+        const files = row.attachments ? parseAttachments(row.attachments).map(({ name, mimeType }) => ({ name, mimeType })) : []
         return { id: row.id, text: row.text, createdAt: row.created_at, ...(files.length > 0 && { attachments: files }) }
       })
   }
@@ -102,7 +105,7 @@ export class MessageQueue {
       .exec<Row>(`SELECT * FROM dex_queue WHERE session_id = ? ORDER BY sending DESC, position, created_at LIMIT 1`, sessionId)
       .toArray()[0]
     if (!row) return null
-    this.sql.exec(`UPDATE dex_queue SET sending = 1 WHERE id = ?`, row.id)
+    if (!row.sending) this.sql.exec(`UPDATE dex_queue SET sending = 1 WHERE id = ?`, row.id)
     return item(row)
   }
 
@@ -149,9 +152,14 @@ export class MessageQueue {
       .map((row) => row.id)
     const from = ids.indexOf(id)
     if (from === -1) throw new Error("That message was already sent or removed.")
+    const target = Math.max(0, Math.min(index, ids.length - 1))
+    if (from === target) return
     ids.splice(from, 1)
-    ids.splice(Math.max(0, Math.min(index, ids.length)), 0, id)
-    ids.forEach((each, position) => this.sql.exec(`UPDATE dex_queue SET position = ? WHERE id = ?`, position + 1, each))
+    ids.splice(target, 0, id)
+    // Only rewrite rows whose ordinal position can have shifted (the full list keeps 1..N monotonic).
+    for (let position = 0; position < ids.length; position++) {
+      this.sql.exec(`UPDATE dex_queue SET position = ? WHERE id = ?`, position + 1, ids[position]!)
+    }
   }
 
   clear(sessionId: string) {

@@ -20,11 +20,14 @@ export const VM_DESKTOP_PREFIX = "/vm-desktop/"
 const WATCH_ONLY = `<style>.toggle-handle,.virtual-keyboard-button,#touch-gamepad-host{display:none!important}</style>`
 
 /** Selkies' own index.html, pointed at the copy of its client that ships with Dex. */
-const page = (watchOnly: boolean) => `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Desktop</title>
+const PAGE_HEAD = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Desktop</title>
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
 <script type="module" crossorigin src="/assets/selkies/index-CPWh3fQ6.js"></script>
-<link rel="stylesheet" crossorigin href="/assets/selkies/index-D97fjY6g.css">${watchOnly ? WATCH_ONLY : ""}
+<link rel="stylesheet" crossorigin href="/assets/selkies/index-D97fjY6g.css">`
+const PAGE_TAIL = `
 </head><body><div id="app"></div><div id="root"></div><div id="touch-gamepad-host"></div></body></html>`
+const PAGE_FULL = `${PAGE_HEAD}${PAGE_TAIL}`
+const PAGE_WATCH_ONLY = `${PAGE_HEAD}${WATCH_ONLY}${PAGE_TAIL}`
 
 /**
  * The client decodes video in workers it makes from blob: and data: URLs and reaches back only to this origin.
@@ -97,7 +100,7 @@ export async function handleVmDesktop(request: Request, env: Env): Promise<Respo
 
   const path = rest.join("/")
   if (path === "" || path === "index.html") {
-    return new Response(page(url.searchParams.get("view") === "watch"), {
+    return new Response(url.searchParams.get("view") === "watch" ? PAGE_WATCH_ONLY : PAGE_FULL, {
       headers: {
         "content-type": "text/html; charset=utf-8",
         "cache-control": "no-store",
@@ -129,7 +132,8 @@ export async function handleVmDesktop(request: Request, env: Env): Promise<Respo
     if (!upstream) return new Response("The VM isn't running", { status: 503 })
     let response = await relay(upstream)
     // Selkies stopped answering, or boat's cookie lapsed: set up again once. (A request body can't be sent twice.)
-    if ([401, 403, 502, 503].includes(response.status) && !request.body) {
+    const retryStatus = response.status
+    if ((retryStatus === 401 || retryStatus === 403 || retryStatus === 502 || retryStatus === 503) && !request.body) {
       void response.body?.cancel()
       upstream = await agent.vmDesktopUpstream(key, true)
       if (!upstream) return new Response("The VM isn't running", { status: 503 })

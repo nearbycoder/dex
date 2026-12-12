@@ -94,7 +94,7 @@ const diffToolOutput = (prevOutput: string | undefined, nextOutput: string | und
   if (prevOutput === nextOutput) return undefined
   const prev = prevOutput ?? ""
   const next = nextOutput ?? ""
-  if (next.startsWith(prev)) {
+  if (next.length >= prev.length && next.startsWith(prev)) {
     const append = next.slice(prev.length)
     return append.length > 0 ? { trimStart: 0, append } : undefined
   }
@@ -102,12 +102,15 @@ const diffToolOutput = (prevOutput: string | undefined, nextOutput: string | und
 }
 
 const EMPTY_ENTRIES: readonly EntryRecord[] = []
+const EMPTY_TOOLS: readonly ToolSlot[] = []
+const EMPTY_INBOX: readonly InboxState["items"][number][] = []
 
 /**
  * Diffs two consecutive `ConversationView` snapshots from `pi-durable`'s `Conversation.watch()`
  * into Dex's backward-compatible `AgentEvent[]` wire stream (preserving Web, iOS, and Android clients).
  */
 export function diffConversationView(prev: ConversationView, next: ConversationView): AgentEvent[] {
+  if (prev === next) return []
   const prevEntries = prev.entries
   const nextEntries = next.entries
   const prevLen = prevEntries.length
@@ -142,8 +145,8 @@ export function diffConversationView(prev: ConversationView, next: ConversationV
   const events: AgentEvent[] = []
   const prevLive = prev.docs["pi.live"] as LiveState | undefined
   const nextLive = next.docs["pi.live"] as LiveState | undefined
-  const prevInbox = (prev.docs["pi.inbox"] as InboxState | undefined)?.items ?? []
-  const nextInbox = (next.docs["pi.inbox"] as InboxState | undefined)?.items ?? []
+  const prevInbox = (prev.docs["pi.inbox"] as InboxState | undefined)?.items ?? EMPTY_INBOX
+  const nextInbox = (next.docs["pi.inbox"] as InboxState | undefined)?.items ?? EMPTY_INBOX
 
   // 1. Run start
   if (prevLive?.run === undefined && nextLive?.run !== undefined) {
@@ -151,8 +154,8 @@ export function diffConversationView(prev: ConversationView, next: ConversationV
   }
 
   // 2. Entries appended (distinguishing message_end and tool_execution_end entries)
-  const nextTools = nextLive?.tools ?? []
-  const prevTools = prevLive?.tools ?? []
+  const nextTools = nextLive?.tools ?? EMPTY_TOOLS
+  const prevTools = prevLive?.tools ?? EMPTY_TOOLS
   let prevToolById: Map<string, ToolSlot> | undefined
   const getPrevTool = (callId: string, index: number): ToolSlot | undefined => {
     if (prevTools.length === 0) return undefined
@@ -167,14 +170,18 @@ export function diffConversationView(prev: ConversationView, next: ConversationV
   let newEntryById: Map<EntryRecord["id"], EntryRecord> | undefined
   let emittedMessageEnd = false
   if (newEntries.length > 0) {
-    newEntryById = new Map<EntryRecord["id"], EntryRecord>()
-    for (let i = 0; i < newEntries.length; i++) newEntryById.set(newEntries[i]!.id, newEntries[i]!)
+    if (nextTools.length > 0) {
+      newEntryById = new Map<EntryRecord["id"], EntryRecord>()
+      for (let i = 0; i < newEntries.length; i++) newEntryById.set(newEntries[i]!.id, newEntries[i]!)
+    }
     let toolEndEntryIds: Set<EntryRecord["id"]> | undefined
-    for (let i = 0; i < nextTools.length; i++) {
-      const slot = nextTools[i]!
-      const prevSlot = getPrevTool(slot.callId, i)
-      if (slot.status === "done" && prevSlot?.status !== "done" && slot.entry !== undefined && newEntryById.has(slot.entry)) {
-        (toolEndEntryIds ??= new Set()).add(slot.entry)
+    if (newEntryById) {
+      for (let i = 0; i < nextTools.length; i++) {
+        const slot = nextTools[i]!
+        const prevSlot = getPrevTool(slot.callId, i)
+        if (slot.status === "done" && prevSlot?.status !== "done" && slot.entry !== undefined && newEntryById.has(slot.entry)) {
+          (toolEndEntryIds ??= new Set()).add(slot.entry)
+        }
       }
     }
     const hadStreaming = prevLive?.generation?.message !== undefined
@@ -213,6 +220,7 @@ export function diffConversationView(prev: ConversationView, next: ConversationV
   }
 
   // 5. Tool slots transitions
+  if (prevTools !== nextTools) {
   for (let i = 0; i < nextTools.length; i++) {
     const slot = nextTools[i]!
     const prevSlot = getPrevTool(slot.callId, i)
@@ -258,6 +266,7 @@ export function diffConversationView(prev: ConversationView, next: ConversationV
         ...(entry && { entry })
       })
     }
+  }
   }
 
   // 6. Inbox updates

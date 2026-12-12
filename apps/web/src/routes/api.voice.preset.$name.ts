@@ -5,11 +5,11 @@ import { proxyModelFile, resolvePresetVoice } from "~/server/voice/models"
 
 /** Authenticated immutable proxy for Reverb-TTS preset voice JSON files (voices/<id>.json). */
 async function handle(request: Request, name: string, head: boolean) {
+  const spec = resolvePresetVoice(name)
+  if (!spec) return new Response("Not found", { status: 404, headers: { "cache-control": "no-store" } })
   const viewer = await viewerOrUnavailable(request, env)
   if (viewer === "unavailable") return sessionUnavailable()
   if (!viewer) return new Response("Unauthorized", { status: 401, headers: { "cache-control": "no-store" } })
-  const spec = resolvePresetVoice(name)
-  if (!spec) return new Response("Not found", { status: 404, headers: { "cache-control": "no-store" } })
   return proxyModelFile(request, spec, head)
 }
 

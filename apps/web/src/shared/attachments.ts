@@ -76,7 +76,7 @@ export const attachmentTag = (
 }
 
 /** A file's own text can't close its tag (and pass the rest off as the user's words): its `</attachment` reads `<\/attachment`. */
-const fenced = (body: string) => body.replace(/<\/(attachment)/gi, "<\\/$1")
+const fenced = (body: string) => (body.includes("</") ? body.replace(/<\/(attachment)/gi, "<\\/$1") : body)
 
 /** A file named in a message: what the apps show for it. */
 export interface AttachedFile {
@@ -92,11 +92,23 @@ const SAFE_MEDIA_KEY = /^[A-Za-z0-9_-]+\/[0-9a-f-]{36}\.[a-z0-9]{1,10}$/
 
 /** A message's text without its attachment tags, and the files they name. */
 export function splitAttachments(text: string): { text: string; files: AttachedFile[] } {
+  if (!text.includes("<attachment ")) return { text, files: [] }
   const files: AttachedFile[] = []
   const rest = text.replace(TAG, (_match, attributes: string) => {
-    const values = Object.fromEntries([...attributes.matchAll(ATTRIBUTE)].map(([, key, value]) => [key, unescapeAttribute(value!)]))
-    const key = values.key && SAFE_MEDIA_KEY.test(values.key) ? values.key : undefined
-    files.push({ name: values.name ?? "file", mimeType: values.type ?? "application/octet-stream", ...(key && { key }) })
+    let name = "file"
+    let mimeType = "application/octet-stream"
+    let rawKey: string | undefined
+    ATTRIBUTE.lastIndex = 0
+    let attr: RegExpExecArray | null
+    while ((attr = ATTRIBUTE.exec(attributes)) !== null) {
+      const k = attr[1]
+      const v = attr[2]!
+      if (k === "name") name = v.includes("&") ? unescapeAttribute(v) : v
+      else if (k === "type") mimeType = v.includes("&") ? unescapeAttribute(v) : v
+      else if (k === "key") rawKey = v.includes("&") ? unescapeAttribute(v) : v
+    }
+    const key = rawKey && SAFE_MEDIA_KEY.test(rawKey) ? rawKey : undefined
+    files.push({ name, mimeType, ...(key && { key }) })
     return ""
   })
   return { text: files.length ? rest.replace(/\n{3,}/g, "\n\n").trim() : text, files }

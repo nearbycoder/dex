@@ -1,14 +1,27 @@
 export const readCookie = (header: string | null, name: string): string | undefined => {
   if (!header) return undefined
-  for (const part of header.split(";")) {
-    const index = part.indexOf("=")
-    if (index === -1) continue
-    if (part.slice(0, index).trim() !== name) continue
-    try {
-      return decodeURIComponent(part.slice(index + 1).trim())
-    } catch {
-      return undefined
+  let start = 0
+  const len = header.length
+  while (start < len) {
+    let end = header.indexOf(";", start)
+    if (end === -1) end = len
+    const eq = header.indexOf("=", start)
+    if (eq !== -1 && eq < end) {
+      let keyStart = start
+      while (keyStart < eq && header.charCodeAt(keyStart) <= 32) keyStart++
+      let keyEnd = eq
+      while (keyEnd > keyStart && header.charCodeAt(keyEnd - 1) <= 32) keyEnd--
+      if (keyEnd - keyStart === name.length && header.slice(keyStart, keyEnd) === name) {
+        const raw = header.slice(eq + 1, end).trim()
+        if (!raw.includes("%")) return raw
+        try {
+          return decodeURIComponent(raw)
+        } catch {
+          return undefined
+        }
+      }
     }
+    start = end + 1
   }
   return undefined
 }
@@ -32,4 +45,4 @@ export const serializeCookie = (name: string, value: string, { maxAge, secure }:
 
 export const clearCookie = (name: string, secure: boolean) => serializeCookie(name, "", { maxAge: 0, secure })
 
-export const isSecureRequest = (request: Request) => new URL(request.url).protocol === "https:"
+export const isSecureRequest = (request: Request) => request.url.startsWith("https://")

@@ -90,14 +90,15 @@ const DEFAULT_FALLBACK_VOICES: ReadonlyArray<PresetVoiceId> = ["en_female_narrat
 
 export const CUSTOM_VOICE_PREFIX = "custom-"
 
-export const isPresetVoiceId = (value: string): value is PresetVoiceId =>
-  (PRESET_VOICES as readonly string[]).includes(value)
+const PRESET_VOICE_SET: ReadonlySet<string> = new Set(PRESET_VOICES)
+const REVERB_LANGUAGE_SET: ReadonlySet<string> = new Set(REVERB_LANGUAGES)
+
+export const isPresetVoiceId = (value: string): value is PresetVoiceId => PRESET_VOICE_SET.has(value)
 
 export const isCustomVoiceId = (value: string): boolean =>
   value.startsWith(CUSTOM_VOICE_PREFIX) && value.length > CUSTOM_VOICE_PREFIX.length
 
-export const isReverbLanguage = (value: string): value is ReverbLanguage =>
-  (REVERB_LANGUAGES as readonly string[]).includes(value)
+export const isReverbLanguage = (value: string): value is ReverbLanguage => REVERB_LANGUAGE_SET.has(value)
 
 /** Normalize a stored voice id (resolving legacy F2/M2 ids); returns null if unknown. */
 export const normalizeVoiceId = (
@@ -188,24 +189,23 @@ export function encodeVoiceCodesB64(codes: ArrayLike<number>): string {
     bytes[i * 2] = v & 0xff
     bytes[i * 2 + 1] = (v >>> 8) & 0xff
   }
-  let binary = ""
-  const chunk = 0x8000
+  const chunk = 0x2000
+  const parts: string[] = []
   for (let i = 0; i < bytes.length; i += chunk) {
-    binary += String.fromCharCode(...bytes.subarray(i, Math.min(i + chunk, bytes.length)))
+    parts.push(String.fromCharCode(...bytes.subarray(i, Math.min(i + chunk, bytes.length))))
   }
-  return btoa(binary)
+  return btoa(parts.join(""))
 }
 
 /** Decodes base64 little-endian uint16 back into Int32Array[8 * frames] codec codes. */
 export function decodeVoiceCodesB64(b64: string): Int32Array {
   const binary = atob(b64)
-  if (binary.length === 0 || binary.length % 2 !== 0) throw new Error("Invalid voice codec data.")
-  const count = binary.length / 2
+  const n = binary.length
+  if (n === 0 || (n & 1) !== 0) throw new Error("Invalid voice codec data.")
+  const count = n >>> 1
   const out = new Int32Array(count)
   for (let i = 0; i < count; i++) {
-    const lo = binary.charCodeAt(i * 2)
-    const hi = binary.charCodeAt(i * 2 + 1)
-    out[i] = lo | (hi << 8)
+    out[i] = binary.charCodeAt(i * 2) | (binary.charCodeAt(i * 2 + 1) << 8)
   }
   return out
 }

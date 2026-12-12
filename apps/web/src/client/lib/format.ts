@@ -8,6 +8,20 @@ const units = [
 ] as const
 
 const relative = new Intl.RelativeTimeFormat("en", { numeric: "auto", style: "short" })
+const relativeCache = new Map<string, string>()
+
+const formatRelative = (count: number, unit: (typeof units)[number][0]): string => {
+  if (count <= 120) {
+    const key = `${unit}:${count}`
+    let hit = relativeCache.get(key)
+    if (hit === undefined) {
+      hit = relative.format(-count, unit)
+      relativeCache.set(key, hit)
+    }
+    return hit
+  }
+  return relative.format(-count, unit)
+}
 
 /**
  * How long ago a past time was, e.g. "5 min. ago", "yesterday", "last yr.". Rounds within a unit but never says a count
@@ -18,9 +32,10 @@ export const timeAgo = (timestamp: number, now = Date.now()) => {
   const seconds = (now - timestamp) / 1000
   if (Number.isNaN(seconds)) return ""
   if (seconds < 60) return "just now"
-  for (const [unit, size, next] of units) {
+  for (let i = 0; i < units.length; i++) {
+    const [unit, size, next] = units[i]!
     const count = Math.round(seconds / size)
-    if (count < next && Number.isFinite(count)) return relative.format(-count, unit)
+    if (count < next && Number.isFinite(count)) return formatRelative(count, unit)
   }
   return ""
 }
@@ -35,7 +50,7 @@ export const formatBytes = (bytes: number) => {
   if (Math.round(size) < 1024) return `${sign}${Math.round(size)} B`
   let value = size / 1024
   let unit = 0
-  while (unit < BYTE_UNITS.length - 1 && Number(value.toFixed(1)) >= 1024) {
+  while (unit < BYTE_UNITS.length - 1 && Math.round(value * 10) >= 10240) {
     value /= 1024
     unit++
   }

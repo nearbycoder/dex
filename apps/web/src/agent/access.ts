@@ -79,7 +79,13 @@ export class AccessError extends Error {}
 
 const UTF8_ENC = new TextEncoder()
 const UTF8_DEC = new TextDecoder()
-const toHex = (bytes: ArrayBuffer) => [...new Uint8Array(bytes)].map((byte) => byte.toString(16).padStart(2, "0")).join("")
+const HEX = Array.from({ length: 256 }, (_, i) => i.toString(16).padStart(2, "0"))
+const toHex = (bytes: ArrayBuffer) => {
+  const view = new Uint8Array(bytes)
+  let out = ""
+  for (let i = 0; i < view.length; i++) out += HEX[view[i]!]!
+  return out
+}
 const sha256 = async (text: string) => toHex(await crypto.subtle.digest("SHA-256", UTF8_ENC.encode(text)))
 const base64url = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")
 export const encodeUserId = (userId: string) => base64url(UTF8_ENC.encode(userId))
@@ -136,13 +142,13 @@ const toAudit = (row: AuditRow): AuditEntry => ({
   error: row.error
 })
 
-const toPending = (row: PendingRow): PendingAction => ({
+const toPending = (row: PendingRow, now = Date.now()): PendingAction => ({
   id: row.id,
   sessionId: row.session_id,
   operation: row.operation,
   summary: row.summary,
   createdAt: row.created_at,
-  status: row.status === "pending" && Date.now() - row.created_at > PENDING_TTL_MS ? "expired" : (row.status as PendingAction["status"]),
+  status: row.status === "pending" && now - row.created_at > PENDING_TTL_MS ? "expired" : (row.status as PendingAction["status"]),
   result: row.result
 })
 
@@ -178,10 +184,11 @@ export class AccessCenter {
 
   status(): AccessState {
     const sql = this.host.sql
+    const now = Date.now()
     return {
       tokens: sql.exec<TokenRow>(`SELECT * FROM dex_access_tokens ORDER BY created_at DESC`).toArray().map(toToken),
       audit: sql.exec<AuditRow>(`SELECT * FROM dex_audit ORDER BY id DESC LIMIT 60`).toArray().map(toAudit),
-      pending: sql.exec<PendingRow>(`SELECT * FROM dex_pending ORDER BY created_at DESC LIMIT 30`).toArray().map(toPending)
+      pending: sql.exec<PendingRow>(`SELECT * FROM dex_pending ORDER BY created_at DESC LIMIT 30`).toArray().map((row) => toPending(row, now))
     }
   }
 
@@ -217,9 +224,10 @@ export class AccessCenter {
   /** The token's record if it is current; the Worker has already checked its signature. */
   async authenticate(secret: string): Promise<AccessToken | null> {
     const row = this.host.sql.exec<TokenRow>(`SELECT * FROM dex_access_tokens WHERE hash = ?`, await sha256(secret)).toArray()[0]
-    if (!row || (row.expires_at && row.expires_at < Date.now())) return null
-    if (!row.last_used_at || Date.now() - row.last_used_at > 60_000) {
-      this.host.sql.exec(`UPDATE dex_access_tokens SET last_used_at = ? WHERE id = ?`, Date.now(), row.id)
+    const now = Date.now()
+    if (!row || (row.expires_at && row.expires_at < now)) return null
+    if (!row.last_used_at || now - row.last_used_at > 60_000) {
+      this.host.sql.exec(`UPDATE dex_access_tokens SET last_used_at = ? WHERE id = ?`, now, row.id)
       this.refresh()
     }
     return toToken(row)

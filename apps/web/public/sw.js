@@ -13,6 +13,11 @@ const VOICE = "dex-voice"
 const UNCACHED_PAGES = /^\/($|(auth|api|agents|vm-desktop|login|offline)(\/|$))/
 const SHELL = ["/offline", "/favicon.svg", "/icon-192.png"]
 const SHELL_SET = new Set(SHELL)
+const SHELL_KEY = new Request(`${self.location.origin}/_app-shell`)
+let staticCachePromise = null
+let pagesCachePromise = null
+const openStatic = () => (staticCachePromise ??= caches.open(CACHE))
+const openPages = () => (pagesCachePromise ??= caches.open(PAGES))
 const offlineResponse = () => caches.match("/offline").then((r) => r || Response.error())
 
 /** Each deploy adds new fingerprinted files; keep the most recent ones so the cache doesn't grow forever. */
@@ -63,7 +68,7 @@ self.addEventListener("fetch", (event) => {
   // Fingerprinted build output never changes under a URL: cache first.
   if (url.pathname.startsWith("/assets/")) {
     event.respondWith(
-      caches.open(CACHE).then(async (cache) => {
+      openStatic().then(async (cache) => {
         const hit = await cache.match(request)
         if (hit) return hit
         const response = await fetch(request)
@@ -77,7 +82,7 @@ self.addEventListener("fetch", (event) => {
   // Unfingerprinted ONNX/VAD models: stale-while-revalidate so model updates still propagate.
   if (url.pathname.startsWith("/models/")) {
     event.respondWith(
-      caches.open(CACHE).then(async (cache) => {
+      openStatic().then(async (cache) => {
         const hit = await cache.match(request)
         const refresh = fetch(request).then(async (response) => {
           if (response.ok) await cache.put(request, response.clone()).catch(() => {})
@@ -100,16 +105,15 @@ self.addEventListener("fetch", (event) => {
   }
   // App pages all share one identical client-only HTML shell: cache under one canonical key so any new chat URL
   // or push notification tap is an instant 0ms hit without growing dex-pages-v1 unboundedly.
-  const shellKey = new Request(url.origin + "/_app-shell")
   const refresh = fetch(request).then(async (response) => {
     const type = response.headers.get("content-type") ?? ""
     const cacheable = response.status === 200 && !response.redirected && type.includes("text/html") && !/no-store/.test(response.headers.get("cache-control") ?? "")
-    if (cacheable) await (await caches.open(PAGES)).put(shellKey, response.clone()).catch(() => {})
+    if (cacheable) await (await openPages()).put(SHELL_KEY, response.clone()).catch(() => {})
     return response
   })
   event.respondWith(
-    caches.open(PAGES).then(async (pages) => {
-      const hit = (await pages.match(shellKey)) || (await pages.match(new Request(url.origin + url.pathname)))
+    openPages().then(async (pages) => {
+      const hit = (await pages.match(SHELL_KEY)) || (await pages.match(new Request(url.origin + url.pathname)))
       if (hit) {
         event.waitUntil(refresh.catch(() => undefined))
         return hit

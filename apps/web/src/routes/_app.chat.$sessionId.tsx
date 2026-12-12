@@ -101,22 +101,34 @@ function Chat() {
 
   // What you just sent shows at once while the agent records it (a round trip, longer when it's waking up). Each
   // pending message is matched to the next message the agent records, not by text: skills and secrets change it.
-  const [pending, setPending] = useState<{ text: string; after: number; at: number }[]>([])
-  const userCount = useMemo(() => transcript.entries.filter((entry) => entry.kind === "pi.user").length, [transcript.entries])
+  const [pending, setPending] = useState<{ id: number; text: string; after: number; at: number }[]>([])
+  const nextPendingId = useRef(1)
+  const userCount = useMemo(() => {
+    let count = 0
+    for (let i = 0; i < transcript.entries.length; i++) {
+      if (transcript.entries[i]!.kind === "pi.user") count++
+    }
+    return count
+  }, [transcript.entries])
   const live = useRef({ running: transcript.running, queued: transcript.queue.length, userCount })
   live.current = { running: transcript.running, queued: transcript.queue.length, userCount }
   useEffect(() => setPending([]), [sessionId])
   useEffect(() => {
     // Recorded (or queued instead, where the queue panel shows it), or never confirmed: let go.
     setPending((list) => {
+      if (list.length === 0) return list
+      const now = Date.now()
       const recorded = Math.max(0, userCount - (list[0]?.after ?? userCount))
-      const next = list.slice(recorded).filter((item) => Date.now() - item.at < 20_000)
+      const next = list.slice(recorded).filter((item) => now - item.at < 20_000)
       return transcript.queue.length > 0 && next.length ? [] : next.length === list.length ? list : next
     })
   }, [userCount, transcript.queue.length])
   useEffect(() => {
     if (!pending.length) return
-    const timer = setTimeout(() => setPending((list) => list.filter((item) => Date.now() - item.at < 20_000)), 20_500)
+    const timer = setTimeout(() => {
+      const now = Date.now()
+      setPending((list) => list.filter((item) => now - item.at < 20_000))
+    }, 20_500)
     return () => clearTimeout(timer)
   }, [pending])
 
@@ -130,11 +142,12 @@ function Chat() {
       const label = trimmed || `Attached: ${attachmentSummary(attachments)}`
       // A busy chat queues it instead, and the queue panel shows it.
       const willQueue = live.current.running || live.current.queued > 0
-      if (!willQueue) setPending((list) => [...list, { text: label, after: live.current.userCount + list.length, at: Date.now() }])
+      const pendingId = willQueue ? 0 : nextPendingId.current++
+      if (pendingId) setPending((list) => [...list, { id: pendingId, text: label, after: live.current.userCount + list.length, at: Date.now() }])
       try {
         await stub.sendMessage(sessionId, trimmed, attachments.length ? attachments : undefined)
       } catch (error) {
-        setPending((list) => list.filter((item) => item.text !== label))
+        if (pendingId) setPending((list) => list.filter((item) => item.id !== pendingId))
         throw error
       }
     },
