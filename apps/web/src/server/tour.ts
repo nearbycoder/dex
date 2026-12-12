@@ -4,13 +4,13 @@
  */
 
 export const TOUR_PATH = "/tour.mp4"
-const ASSET = "/landing/dex-tour.mp4"
 
 export async function serveTour(request: Request, env: Env): Promise<Response> {
   if (request.method !== "GET" && request.method !== "HEAD") {
     return new Response("Method not allowed", { status: 405, headers: { allow: "GET, HEAD" } })
   }
-  const asset = await env.ASSETS.fetch(new URL(ASSET, request.url))
+  const preview = new URL(request.url).searchParams.get("cut") === "preview"
+  const asset = await env.ASSETS.fetch(new URL(preview ? "/landing/dex-preview.mp4" : "/landing/dex-tour.mp4", request.url))
   if (!asset.ok) {
     void asset.body?.cancel()
     return new Response("Not found", { status: 404 })

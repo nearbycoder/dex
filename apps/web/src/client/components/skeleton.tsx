@@ -1114,30 +1114,41 @@ function UsagePageSkeleton() {
   )
 }
 
-/** The public homepage has its own full-width navigation, hero and model row. */
+/** Public homepage: use the same landscape, type sizes and demo frame as the landing page. */
 export function LandingSkeleton() {
   return (
-    <div className="min-h-full bg-[#faf9f3] text-zinc-950 [&_.dex-bone]:opacity-10">
-      <div className="mx-auto max-w-[1192px] px-[5%] xl:px-0">
-        <div className="flex h-[69px] items-center justify-between border-b border-black/10 md:h-[82px]">
-          <Bone className="h-8 w-24" /><Bone className="h-10 w-28" />
-        </div>
-        <div className="grid items-center gap-10 py-14 md:grid-cols-2 md:gap-0 md:py-[5.5vw]">
-          <div className="flex flex-col items-center md:items-start">
-            <LineBone size="xs" width="12rem" />
-            <div className="my-6 flex w-full flex-col items-center gap-[.2em] text-[min(12.55vw,4.35rem)] md:items-start md:text-[min(6.34vw,5.65rem)]">
-              <Bone className="h-[.85em] w-[5.4em]" />
-              <Bone className="h-[.85em] w-[4.8em]" />
-              <Bone className="h-[.85em] w-[4.4em]" />
+    <div className="dex-site min-h-full">
+      <div className="landscape">
+        <div className="dex-nav">
+          <div className="wrap mx-auto flex h-[68px] w-[90%] items-center justify-between min-[801px]:h-[84px]">
+            <Bone className="h-8 w-22" />
+            <div className="hidden gap-7 min-[801px]:flex">
+              {Array.from({ length: 5 }, (_, i) => <Bone key={i} className="h-4 w-14" />)}
             </div>
-            <div className="w-full max-w-[30rem]"><Lines count={3} className="space-y-3 py-2" /></div>
-            <div className="mt-8 flex w-full max-w-[24rem] gap-4"><Bone className="h-13 flex-1" /><Bone className="h-13 flex-1" /></div>
+            <div className="flex items-center gap-4 md:gap-6">
+              <Bone className="size-5 rounded-full" /><Bone className="h-5 w-5 min-[1101px]:w-18" /><Bone className="h-10 w-22 rounded-full md:w-28" />
+            </div>
           </div>
-          <Bone className="mx-auto aspect-3/2 w-full max-w-[430px] rounded-3xl md:max-w-none" />
         </div>
-        <div className="flex justify-between gap-4 border-y border-black/10 py-9">
-          {Array.from({ length: 6 }, (_, index) => <Bone key={index} className="h-7 w-30" />)}
+        <div className="intro flex flex-col items-center px-3 py-12">
+          <div className="mascot"><Bone className="aspect-[38/32] w-full rounded-2xl" /></div>
+          <div className="intro-title flex flex-col items-center text-[6.3vw]">
+            <Bone className="my-[.095em] h-[.82em] w-[6.9em]" />
+            <Bone className="my-[.095em] h-[.82em] w-[7.45em]" />
+          </div>
+          <div className="intro-copy flex w-full flex-col items-center">
+            <Bone className="my-[.35em] h-[.8em] w-[92%]" />
+            <Bone className="my-[.35em] h-[.8em] w-[76%]" />
+            <Bone className="my-[.35em] h-[.8em] w-2/3 min-[631px]:hidden" />
+          </div>
+          <div className="actions flex w-full justify-center gap-3">
+            <Bone className="h-12 w-[min(39%,10rem)] rounded-full min-[631px]:h-[54px]" />
+            <Bone className="h-12 w-[min(46%,12rem)] rounded-full min-[631px]:h-[54px]" />
+          </div>
         </div>
+      </div>
+      <div className="demo mx-auto w-[74%] max-w-[1040px]">
+        <div className="demo-window rounded-xl pt-14"><Bone className="aspect-video w-full" /></div>
       </div>
     </div>
   )

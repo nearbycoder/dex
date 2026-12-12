@@ -68,6 +68,31 @@ html {
   text-size-adjust: 100%;
 }
 
+/* Also available while the public route is loading its own stylesheet. */
+html:has(.dex-site) {
+  color-scheme: light;
+  --paper: #fbfcff;
+  --ink: #0c1932;
+  --sky: #98d2ff;
+  --line: #dbe3ee;
+  background: var(--sky);
+}
+html[data-landing-theme="dark"]:has(.dex-site) {
+  color-scheme: dark;
+  --paper: #080e1c;
+  --ink: #f4f8ff;
+  --sky: #02083c;
+  --line: #253149;
+}
+body:has(.dex-site), .dex-site {
+  background: var(--paper);
+  color: var(--ink);
+}
+.dex-site .dex-bone {
+  background: currentColor;
+  opacity: .1;
+}
+
 body {
   /* No rubber-band bounce or pull-to-refresh on the app frame; inner lists still scroll. */
   overscroll-behavior: none;

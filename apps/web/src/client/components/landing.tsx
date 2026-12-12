@@ -1,6 +1,7 @@
-import { ArrowRight, ArrowUpRight, ChevronDown, Coffee, Menu, Minus, Play, Plus, X } from "lucide-react"
+import { ArrowRight, ArrowUpRight, Blocks, ChevronDown, Coffee, Menu, MessagesSquare, Monitor, Moon, Play, Plus, SlidersHorizontal, Sun, X } from "lucide-react"
 import { useEffect, useLayoutEffect, useRef, useState } from "react"
 import { skeletonPreview } from "~/client/lib/skeleton-preview"
+import { LandingDemo } from "./landing-demo"
 import { LandingSkeleton } from "./skeleton"
 import { GitHubMark } from "./github-mark"
 
@@ -15,6 +16,57 @@ const CHAPTERS = [
 const startAt = (chapter: number) => chapter === 0 ? 0 : chapter * 10 - 5
 const timestamp = (seconds: number) => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`
 type Watch = (chapter?: number) => void
+
+const THEME_KEY = "dex-landing-theme"
+const DARK_QUERY = "(prefers-color-scheme: dark)"
+
+// Apply the saved choice before first paint, without changing the app's own dark theme.
+export const landingThemeScript = `(() => {
+  let saved;
+  try { saved = localStorage.getItem("${THEME_KEY}") } catch {}
+  const dark = saved === "dark" || (saved !== "light" && matchMedia("${DARK_QUERY}").matches);
+  document.documentElement.dataset.landingTheme = dark ? "dark" : "light";
+})()`
+
+function ThemeSwitch() {
+  const [dark, setDark] = useState(false)
+
+  function apply(isDark: boolean) {
+    document.documentElement.dataset.landingTheme = isDark ? "dark" : "light"
+    const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')
+    if (meta) meta.content = getComputedStyle(document.documentElement).getPropertyValue("--sky").trim()
+    setDark(isDark)
+  }
+
+  useLayoutEffect(() => {
+    const system = matchMedia(DARK_QUERY)
+    const sync = () => {
+      let saved
+      try { saved = localStorage.getItem(THEME_KEY) } catch { /* Storage may be disabled. */ }
+      apply(saved === "dark" || (saved !== "light" && system.matches))
+    }
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === THEME_KEY || event.key === null) sync()
+    }
+    sync()
+    system.addEventListener("change", sync)
+    window.addEventListener("storage", onStorage)
+    return () => {
+      system.removeEventListener("change", sync)
+      window.removeEventListener("storage", onStorage)
+    }
+  }, [])
+
+  return (
+    <button type="button" className="theme-switch" aria-label="Dark mode" aria-pressed={dark}
+      title={dark ? "Switch to light mode" : "Switch to dark mode"} onClick={() => {
+        apply(!dark)
+        try { localStorage.setItem(THEME_KEY, dark ? "light" : "dark") } catch { /* Keep the change for this page. */ }
+      }}>
+      <Sun size={20} /><Moon size={19} />
+    </button>
+  )
+}
 
 function Brand() {
   return (
@@ -49,15 +101,17 @@ function Navigation() {
       <nav className="wrap" aria-label="Main">
         <Brand />
         <div id="dex-links" data-open={open} onClick={() => setOpen(false)}>
+          <a href="#demo">Demo</a>
           <a href="#features">Features</a>
           <a href="#apps">Mobile apps</a>
-          <a href="#security">Security</a>
+          <a href="#security">FAQ</a>
           <a href={`${REPO}#readme`}>Docs <ArrowUpRight size={15} /></a>
         </div>
         <div className="nav-actions">
+          <ThemeSwitch />
           <a href={REPO} className="source-link" aria-label="Dex on GitHub"><GitHubMark className="size-5" /><span>GitHub</span></a>
           <a href="/login" className="sign-in">Sign in <ArrowRight size={16} /></a>
-          <button type="button" aria-label={open ? "Close menu" : "Open menu"} ref={toggle} aria-expanded={open}
+          <button type="button" className="menu-toggle" aria-label={open ? "Close menu" : "Open menu"} ref={toggle} aria-expanded={open}
             aria-controls="dex-links" onClick={() => {
               setOpen(!open)
               if (!open) requestAnimationFrame(() => nav.current?.querySelector<HTMLAnchorElement>("#dex-links a")?.focus())
@@ -69,7 +123,28 @@ function Navigation() {
 }
 
 function Deploy() {
-  return <a className="action deploy" href={`${REPO}#deploy`}>Deploy your own <ArrowUpRight size={19} /></a>
+  return <a className="action deploy" href={`${REPO}#deploy`}>Deploy Dex <ArrowUpRight size={19} /></a>
+}
+
+function Hero({ watch }: { watch: Watch }) {
+  return (
+    <section className="intro" aria-labelledby="dex-intro">
+      <div className="mascot" aria-hidden="true">
+        <img src="/landing/dex.svg" alt="" width={84} height={71} />
+        <i /><i /><i />
+      </div>
+      <h1 id="dex-intro" className="intro-title">An AI agent with<br />its own computer.</h1>
+      <p className="intro-copy">Dex browses the web, writes code, and runs tasks for you. <span>It’s open source and self-hosted on Cloudflare.</span></p>
+      <div className="actions">
+        <Deploy />
+        <a className="action watch" href={TOUR} aria-haspopup="dialog" onClick={(event) => {
+          if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
+          event.preventDefault()
+          watch()
+        }}><Play size={16} fill="currentColor" /> Watch tour <span>3:00</span></a>
+      </div>
+    </section>
+  )
 }
 
 const MODELS = [
@@ -77,107 +152,87 @@ const MODELS = [
   ["deepseek", "DeepSeek"], ["xai", "Grok"], ["qwen", "Qwen"]
 ]
 
-function Hero({ watch }: { watch: Watch }) {
+function Models() {
   return (
-    <>
-      <section className="wrap intro">
-        <div>
-          <a href={`${REPO}/blob/main/LICENSE`} className="eyeline"><span className="led" />Open source · MIT license</a>
-          <h1>Your AI agent,<br />with its own<br /><em>computer.</em></h1>
-          <p>Dex browses the web, writes code, and runs tasks on a cloud computer you control. Host Dex on your own Cloudflare account and choose the models it uses.</p>
-          <div className="actions">
-            <Deploy />
-            <a className="action watch" href={TOUR} aria-haspopup="dialog" onClick={(event) => {
-              if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return
-              event.preventDefault()
-              watch()
-            }}><Play size={16} fill="currentColor" /> Watch tour <span>3:00</span></a>
-          </div>
-        </div>
-        <div className="computer">
-          <img src="/landing/computer.webp" width={1536} height={1024} fetchPriority="high"
-            alt="A smiling pixel-art computer with a green screen, a keyboard and a tiny flowering cactus" />
-        </div>
-      </section>
-      <section className="model-row" aria-label="Supported model families">
-        <div className="wrap">
-          <span>Works with</span>
-          <ul>{MODELS.map(([logo, name]) =>
-            <li key={logo}><img src={`/models/${logo}.svg`} width={28} height={28} alt="" />{name}</li>
-          )}</ul>
-        </div>
-      </section>
-    </>
+    <section className="model-row wrap" aria-label="Supported model families">
+      <p>Works with your favorite models</p>
+      <ul>{MODELS.map(([logo, name]) =>
+        <li key={logo}><img src={`/models/${logo}.svg`} width={28} height={28} alt="" />{name}</li>
+      )}</ul>
+    </section>
   )
 }
 
-const FEATURES = [
+const GROUPS = [
   {
-    title: "Chat with your files", chapter: 1, image: "signups",
-    alt: "Dex turns a CSV into a chart of weekly signups with totals by source",
-    body: "Drop in a spreadsheet and ask where new users came from. Dex can answer with interactive charts, tables and forms. Expand a reply to see the tools it used."
+    name: "Chat & voice", icon: MessagesSquare,
+    clips: [
+      [1, "Turn a CSV into an interactive chart and explore the numbers in chat."],
+      [2, "Switch models and choose how much time they spend thinking."],
+      [8, "Give a sidekick a voice, a role and a memory. Call it from a chat."],
+      [16, "Play media in a reply and choose which updates reach your phone."]
+    ]
   },
   {
-    title: "Watch the computer work", chapter: 3, image: "cloud",
-    alt: "The Machine page shows a site preview, the commands Dex ran and a Take control button",
-    body: "When a task needs a desktop, Dex can start an Ubuntu machine on boat.dev. Watch in a floating window, take control of the browser, or inspect each command and code change."
+    name: "Computers & code", icon: Monitor,
+    clips: [
+      [3, "Watch Dex test a site in a live browser. Take control whenever you want."],
+      [4, "Start more computers in parallel or resume a saved disk."],
+      [5, "Inspect files and review the changes Dex made, line by line."],
+      [6, "Connect a GitHub repository and assign a reviewer to your project."]
+    ]
   },
   {
-    title: "Run projects in parallel", chapter: 6, image: "space",
-    alt: "A launch Space with separate threads for checkout, release notes and accessibility checks",
-    body: "Connect GitHub repositories and give an agent a role, like PR reviewer. In a Space, a coordinator splits a goal into parallel chats and collects their results."
+    name: "Tools & teamwork", icon: Blocks,
+    clips: [
+      [7, "Give a coordinator one goal and follow several chats working on it."],
+      [9, "Save a workflow as a skill and call it with a slash command."],
+      [10, "Connect local or remote tools and decide when Dex needs approval."],
+      [11, "Edit shared files, preview Markdown and keep notes across chats."]
+    ]
   },
   {
-    title: "Call a sidekick", chapter: 8, image: "companion",
-    alt: "A conversation with Muse about names for a newsletter",
-    body: "Give each sidekick a face, a voice and a job. Each keeps a conversation and memory you can edit. Speak aloud, interrupt mid-answer or switch back to typing."
-  },
-  {
-    title: "Connect tools and skills", chapter: 9, image: "workspace",
-    alt: "The Workspace with the launch plan open for editing alongside shared files",
-    body: "Type / to use a skill, connect a local or remote MCP server, and keep notes and files across chats. Preview Markdown and HTML or edit the source in your workspace."
-  },
-  {
-    title: "Plan ahead and track usage", chapter: 12, image: "activity",
-    alt: "Usage across model subscriptions, tokens and cloud machine runtime",
-    body: "Queue follow-ups, steer work in progress or snooze a chat. Schedule a daily briefing and get a notification when it’s ready. Check token counts, machine hours and costs by day."
+    name: "Automation & access", icon: SlidersHorizontal,
+    clips: [
+      [12, "Queue a follow-up, steer a running task or snooze a busy chat."],
+      [13, "Schedule a weekday briefing and review pending approvals."],
+      [14, "Save keys by name and choose a VPN for the cloud computer."],
+      [15, "Track tokens, machine hours and spending across providers."]
+    ]
   }
-]
+] as const
 
 function Features({ watch }: { watch: Watch }) {
-  const [selected, select] = useState(0)
-  const feature = FEATURES[selected]!
+  const [group, setGroup] = useState(0)
+  const current = GROUPS[group]!
   return (
-    <section id="features" className="wrap block-space">
-      <div className="section-title">
-        <h2>See Dex <em>in action.</em></h2>
-        <button type="button" className="text-link" onClick={() => watch()}><Play size={14} fill="currentColor" /> Play the full tour</button>
-      </div>
-      <div className="explore">
-        <div>
-          {FEATURES.map(({ title, body, chapter }, index) => {
-            const active = index === selected
-            return (
-              <div key={title} className="feature" data-active={active}>
-                <h3>
-                  <button type="button" aria-expanded={active} aria-disabled={active} aria-controls={`info-${chapter}`} onClick={() => select(index)}>
-                    <span>0{index + 1}</span> {title} {active ? <Minus size={18} /> : <Plus size={18} />}
-                  </button>
-                </h3>
-                <div hidden={!active} id={`info-${chapter}`}>
-                  <p>{body}</p>
-                  <button className="text-link" type="button" onClick={() => watch(chapter)}>
-                    <Play size={13} fill="currentColor" /> Watch from {timestamp(startAt(chapter))}
-                  </button>
-                </div>
-              </div>
-            )
-          })}
+    <section id="features" className="wrap">
+      <div>
+        <h2>Inside Dex</h2>
+        <p>Pick a chapter to see how it works.</p>
+        <div className="groups" role="group" aria-label="Feature categories">
+          {GROUPS.map(({ name, icon: Icon }, i) =>
+            <button key={name} type="button" aria-pressed={i === group} aria-controls="dex-chapters" onClick={() => setGroup(i)}>
+              <Icon size={19} /> {name} <ArrowRight size={18} />
+            </button>
+          )}
         </div>
-        <button className="product" type="button" onClick={() => watch(feature.chapter)} aria-label={`Watch the demo for ${feature.title}`}>
-          <img key={feature.image} src={`/landing/${feature.image}.webp`} width={1280} height={806} alt={feature.alt} loading="lazy" />
-          <span><Play size={22} fill="currentColor" /></span>
-        </button>
+      </div>
+      <div id="dex-chapters">
+        <ul key={current.name} aria-label={current.name}>
+          {current.clips.map(([chapter, body]) =>
+            <li key={chapter}>
+              <button type="button" onClick={() => watch(chapter)} aria-haspopup="dialog">
+                <span className="thumb">
+                  <img src={`/landing/chapters/${chapter}.webp`} alt="" width={320} height={180} loading="lazy" />
+                  <Play size={22} fill="currentColor" />
+                </span>
+                <span className="chapter-copy"><strong>{CHAPTERS[chapter]}</strong>{body}</span>
+                <span className="chapter-time"><Play size={12} fill="currentColor" />{timestamp(startAt(chapter))}</span>
+              </button>
+            </li>
+          )}
+        </ul>
       </div>
     </section>
   )
@@ -185,23 +240,20 @@ function Features({ watch }: { watch: Watch }) {
 
 function Apps({ watch }: { watch: Watch }) {
   return (
-    <section id="apps">
-      <div className="wrap">
-        <div>
-          <span className="eyeline">Web · iOS · Android</span>
-          <h2>Pick up where<br />you <em>left off.</em></h2>
-          <p>Start a task on your laptop. Get a ping when it’s done and review the result on your phone. Your chats, files and machines follow you across devices.</p>
-          <p>Install Dex from your browser, or build the native apps from source.</p>
-          <div className="actions">
-            <a href={`${REPO}/tree/main/apps/ios`} className="text-link">iPhone & iPad <ArrowUpRight size={17} /></a>
-            <a href={`${REPO}/tree/main/apps/android`} className="text-link">Android <ArrowUpRight size={17} /></a>
-          </div>
+    <section id="apps" className="wrap">
+      <div className="mobile-copy">
+        <h2>Take Dex <br />with you.</h2>
+        <p>Start a task on the web and get a ping when it’s ready. Pick up the same chat on your phone or tablet, even while your computer sleeps.</p>
+        <button type="button" className="action deploy" onClick={() => watch(17)}><Play size={15} fill="currentColor" /> Watch mobile demo</button>
+        <div className="platforms">
+          <a href={`${REPO}/tree/main/apps/ios`}>iPhone & iPad <ArrowUpRight size={16} /></a>
+          <a href={`${REPO}/tree/main/apps/android`}>Android <ArrowUpRight size={16} /></a>
         </div>
-        <button className="phones" type="button" onClick={() => watch(17)} aria-label="Watch the mobile app chapter">
-          <img src="/landing/ios-chat.webp" alt="A confirmation card in the iPhone app" width={786} height={1704} loading="lazy" />
-          <img src="/landing/android-chat.webp" alt="A chart in the Android app" width={786} height={1704} loading="lazy" />
-        </button>
       </div>
+      <button className="phones" type="button" onClick={() => watch(17)} aria-label="Watch the mobile app chapter">
+        <img src="/landing/ios-chat.webp" alt="A confirmation card in the iPhone app" width={786} height={1704} loading="lazy" />
+        <img src="/landing/android-chat.webp" alt="A chart in the Android app" width={786} height={1704} loading="lazy" />
+      </button>
     </section>
   )
 }
@@ -217,20 +269,17 @@ const QUESTIONS = [
 
 function Security() {
   return (
-    <section id="security" className="wrap block-space">
-      <div>
-        <span className="eyeline">Hosting & security</span>
-        <h2>Under your<br /><em>control.</em></h2>
-        <a className="text-link" href={`${REPO}#security`}>Read the security guide <ArrowUpRight size={16} /></a>
-      </div>
+    <section id="security" className="wrap">
+      <h2>Common questions</h2>
       <div>
         {QUESTIONS.map(([q, a]) => (
           <details key={q}>
-            <summary>{q}<Plus size={19} /></summary>
+            <summary>{q}<Plus size={20} /></summary>
             <p>{a}</p>
           </details>
         ))}
       </div>
+      <a href={`${REPO}#security`}>Read the security guide <ArrowUpRight size={16} /></a>
     </section>
   )
 }
@@ -238,24 +287,25 @@ function Security() {
 function Footer() {
   return (
     <footer>
-      <div className="wrap">
-        <div className="closing">
-          <h2>Run your own <em>Dex.</em></h2>
-          <div className="actions"><Deploy /><a className="text-link" href="/login">Sign in <ArrowRight size={17} /></a></div>
+      <div className="closing">
+        <h2>Run your own Dex.</h2>
+        <p>Choose your model. Host it on Cloudflare.</p>
+        <div className="actions">
+          <Deploy />
+          <a className="action watch" href={REPO}><GitHubMark className="size-5" /> GitHub</a>
         </div>
-        <div className="foot-links">
-          <Brand />
-          <a href={REPO}>GitHub</a>
-          <a href={`${REPO}#readme`}>Docs</a>
-          <a href={`${REPO}/blob/main/LICENSE`}>MIT License</a>
-          <a href="https://buymeacoffee.com/nearbycoder"><Coffee size={16} /> Buy me a coffee</a>
-        </div>
+      </div>
+      <div className="wrap foot-links">
+        <Brand />
+        <a href="/login">Sign in</a>
+        <a href={`${REPO}#readme`}>Docs</a>
+        <a href={`${REPO}/blob/main/LICENSE`}>MIT License</a>
+        <a href="https://buymeacoffee.com/nearbycoder"><Coffee size={16} /> Buy me a coffee</a>
       </div>
     </footer>
   )
 }
 
-/** The player stays unmounted until requested. Native controls handle scrubbing, fullscreen and captions. */
 function Tour({ chapter, close }: { chapter: number; close: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null)
   const video = useRef<HTMLVideoElement>(null)
@@ -324,9 +374,13 @@ export function Landing() {
   if (preview) return <LandingSkeleton />
   return (
     <div id="top" className="dex-site">
-      <Navigation />
-      <main>
+      <div className="landscape">
+        <Navigation />
         <Hero watch={watch} />
+      </div>
+      <main>
+        <LandingDemo watch={watch} covered={chapter !== null} />
+        <Models />
         <Features watch={watch} />
         <Apps watch={watch} />
         <Security />

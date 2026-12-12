@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 38 32" shape-rendering="crispEdges">
+  <style>
+    @media (prefers-reduced-motion: no-preference) {
+      .eyes { transform-origin: 19px 13px; animation: blink 4.4s infinite steps(1); }
+      @keyframes blink { 0%, 46%, 50%, 96%, 100% { transform: none } 47%, 97% { transform: scaleY(.25) } }
+    }
+  </style>
+  <!-- A tiny floating terminal. -->
+  <path fill="#101d36" d="M6 1h26v2h2v2h2v19h-2v2h-2v2h-5v3h-6v-3h-5v3h-6v-3H6v-2H4v-2H2V5h2V3h2z"/>
+  <path fill="#b2c1d3" d="M6 3h26v2h2v18h-2v2h-2v1H8v-1H6v-2H4V5h2z"/>
+  <path fill="#fff9ed" d="M6 3h25v2h1v17h-2v2H6v-2H4V5h2z"/>
+  <path fill="#fff" d="M6 3h25v2H6v13H4V5h2z"/>
+  <path fill="#8495a4" d="M8 6h21v1h2v12h-2v1H8v-1H6V7h2z"/>
+  <path fill="#0b1b2c" d="M9 7h19v1h2v10h-2v1H9v-1H7V8h2z"/>
+  <path fill="#203d49" d="M9 8h8v1h-2v1h-2v1h-2v1H9z"/>
+  <g fill="#59ffbf">
+    <path class="eyes" d="M13 10h2v4h-2zm9 0h2v4h-2z"/>
+    <path d="M16 15h1v1h3v-1h1v2h-5z"/>
+  </g>
+  <path fill="#172f44" d="M21 21h8v1h-8z"/>
+  <path fill="#00b884" d="M8 21h2v2H8z"/>
+</svg>
