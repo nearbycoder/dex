@@ -1634,10 +1634,16 @@ export class DexAgent extends Agent<Env, DexState> {
   private refreshBoatStatus() {
     const source = this.boatSource()
     const via = source === "user" ? ((this.secret("boat_via") as "oauth" | "key" | undefined) ?? "key") : null
-    const expired = source === "user" && via === "oauth" && this.secret("boat_expired") === "1"
+    const oauthAvailable = this.boatOAuthAvailable()
+    const missingOAuthConfig = source === "user" && via === "oauth" && !oauthAvailable
+    const expired = source === "user" && via === "oauth" && (this.secret("boat_expired") === "1" || missingOAuthConfig)
     const expiredAtRaw = this.secret("boat_expired_at")
-    const expiredAt = expired && expiredAtRaw ? Number(expiredAtRaw) || null : null
-    const expiredReason = expired ? (this.secret("boat_expired_reason") ?? null) : null
+    const expiredAt = expired && !missingOAuthConfig && expiredAtRaw ? Number(expiredAtRaw) || null : null
+    const expiredReason = missingOAuthConfig
+      ? "Sign in with boat.dev is not configured on this deployment (BOAT_CLIENT_ID is missing)."
+      : expired
+        ? (this.secret("boat_expired_reason") ?? null)
+        : null
     const account = source === "user" && via === "oauth" ? (this.secret("boat_account") ?? null) : null
     this.publish({
       vmConfigured: source !== null && !expired,
@@ -1647,7 +1653,7 @@ export class DexAgent extends Agent<Env, DexState> {
         keyHint: source === "user" ? (this.secret("boat_key_hint") ?? null) : null,
         via,
         account,
-        oauthAvailable: this.boatOAuthAvailable(),
+        oauthAvailable,
         expired,
         expiredAt,
         expiredReason
